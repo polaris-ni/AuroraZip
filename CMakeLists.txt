@@ -1,0 +1,115 @@
+# =============================================================================
+# AuroraZip —— 顶层构建脚本（最小可编译骨架）
+#
+# 目标分层（codespec/DESIGN.md §5）：
+#   az_core   引擎核心（纯 C++20，禁止依赖 aurora —— 不变量 I-1）
+#   az_pa     平台抽象层占位
+#   az_api    适配层 C ABI（只依赖 az_core / az_pa）
+#   az_shell  Shell 集成层占位静态库（真实形态为 azshext.dll，见 04 分册 §1）
+#   azcli     aurorazip.exe（CLI 前端，经 au::cli 解析）
+#   azgui     aurorazip-gui.exe（GUI 前端，经 aurora 组件层）
+#
+# aurora 框架的引入方式见 cmake/AddAurora.cmake（默认 FetchContent 拉取
+# https://github.com/polaris-ni/aurora.git 分支 dev-1.0.0-alpha.12）。
+# =============================================================================
+
+cmake_minimum_required(VERSION 3.20)
+
+project(AuroraZip
+        VERSION 0.1.0
+        DESCRIPTION "AuroraZip - cross-platform archive tool (build skeleton)"
+        LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif ()
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(AZ_BUILD_CLI "Build the aurorazip CLI front-end" ON)
+option(AZ_BUILD_GUI "Build the aurorazip GUI front-end" ON)
+option(AZ_BUILD_TESTS "Build skeleton unit tests" ON)
+
+# Windows 消费者须自行声明 NOMINMAX（aurora:BUILD_OPTIONS.md §6/§9.5：aurora 顶层
+# 的 add_compile_definitions 不向下游传播）。这里刻意不用 add_compile_definitions：
+# 它会反向传进 add_subdirectory 引入的 aurora 源码树，与框架自身对
+# WIN32_LEAN_AND_MEAN 等宏的定义相撞（实测触发 netioapi.h 解析失败）。
+set(AZ_WINDOWS_DEFINITIONS "")
+if (WIN32)
+    set(AZ_WINDOWS_DEFINITIONS NOMINMAX)
+endif ()
+
+enable_testing()
+
+# ---- 框架引入（必须先于任何链接 aurora 的目标定义）--------------------------
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(AddAurora)
+
+# ---- 引擎层：零 aurora 依赖 ------------------------------------------------
+add_library(az_core STATIC
+        src/core/version.cpp
+        src/core/jobspec.cpp
+        src/core/error.cpp
+        src/core/codec/codec.cpp
+        src/core/format/format.cpp)
+target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_features(az_core PUBLIC cxx_std_20)
+target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
+
+add_library(az_pa STATIC src/pa/platform.cpp)
+target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(az_pa PUBLIC az_core)
+if (WIN32)
+    target_link_libraries(az_pa PUBLIC bcrypt)
+endif ()
+
+add_library(az_api STATIC src/api/az_api.cpp)
+target_include_directories(az_api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(az_api PUBLIC az_core az_pa)
+
+add_library(az_shell STATIC src/shell/shell_host.cpp)
+target_include_directories(az_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(az_shell PUBLIC az_api)
+
+# ---- 表现层：仅这里触及 aurora ---------------------------------------------
+if (AZ_BUILD_CLI)
+    add_executable(azcli src/cli/main.cpp)
+    set_target_properties(azcli PROPERTIES OUTPUT_NAME "aurorazip")
+    target_link_libraries(azcli PRIVATE az_api az_aurora_interface)
+    az_setup_aurora_consumer(azcli)
+endif ()
+
+if (AZ_BUILD_GUI)
+    add_executable(azgui src/gui/main.cpp)
+    set_target_properties(azgui PROPERTIES OUTPUT_NAME "aurorazip-gui")
+    target_link_libraries(azgui PRIVATE az_api az_aurora_interface)
+    az_setup_aurora_consumer(azgui)
+endif ()
+
+# ---- 测试骨架 --------------------------------------------------------------
+if (AZ_BUILD_TESTS)
+    add_executable(utest_core tests/utest_core.cpp)
+    target_link_libraries(utest_core PRIVATE az_core)
+    add_test(NAME utest_core COMMAND utest_core)
+
+    add_executable(utest_codec tests/utest_codec.cpp)
+    target_link_libraries(utest_codec PRIVATE az_core)
+    add_test(NAME utest_codec COMMAND utest_codec)
+
+    add_executable(utest_api tests/utest_api.cpp)
+    target_link_libraries(utest_api PRIVATE az_api)
+    add_test(NAME utest_api COMMAND utest_api)
+
+    # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
+    find_program(AZ_PYTHON NAMES python python3)
+    if (AZ_PYTHON)
+        add_test(NAME check_core_layer_boundary
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_core_layer_boundary.py")
+    endif ()
+endif ()
+
+az_aurora_configure_summary()

@@ -20,7 +20,7 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 | --- | --- | --- |
 | 一 · 短/长等价混用 | `OptionSchema{long_name, short_name}` 天然等价 | — |
 | 二 · 短指令混合连写，**首位必须是动作** | 短名集群 `-vf` 原生支持 | 集群首位字母必须 ∈ 动作集 {-a,-u,-s,-d,-x,-e,-l,-t,-b,-c,-i,-?}；违例报 `cli-action-required`→退出码 7 |
-| 三 · 取值选项位于连写串末尾并紧随其值 | 「集群首个取值短名吞掉余部作值」近似覆盖（`-l5` 可） | 规则要求的是**末位**取值；校验层拒绝 `-l5n` 这类值后跟字母（au::cli 会整段吞并，校验层对吞并余部做字符集复检）；`--level 5` 空格赋值原生支持 |
+| 三 · 取值选项位于连写串末尾并紧随其值 | 「集群首个取值短名吞掉余部作值」近似覆盖（`-z5` 可） | 规则要求的是**末位**取值；校验层拒绝 `-z5n` 这类值后跟字母（au::cli 会整段吞并，校验层对吞并余部做字符集复检）；`--level 5` 空格赋值原生支持 |
 | 四 · 后出现者为准 + stderr 提示；`--no-` 取反 | 重复出现天然后者覆盖（last-wins）；`--force=false` 式取反原生 | last-wins 时补 stderr 重复告警；`--no-solid` 等布尔长指令在 schema 生成成对 `no_` 项（au::cli 无 `--no-` 前缀语法，需注册别名选项，互斥组 `conflicts_with`） |
 | 五 · `--` 边界；位置参数序「档案→输入…」 | `--` 后原样进 `rest()`；`PositionalSchema` 序固定 | `rest()` 回接到输入路径列表 |
 | 六 · 未定义指令退出码 7 + 最近似建议 | `unknown-option` 带 `Did you mean` | 把 `cli-*` 错误统一映射退出码 7 |
@@ -29,8 +29,9 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 ## 3 指令集（表 6-1/6-2 到 OptionSchema 的落地）
 
-- 动作 12 枚与选项 18+ 枚逐条对应 `OptionSchema`；取值类（`-f/-l/-j/-d/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
-- 仅长指令：`--json / --progress / --log / --password-file / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，登记 `docs/cli-reserved.md`，SRS 规则六）。
+- 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
+- 短名冻结基线（SPEC.md V1.4）：`-l`/`-d` 归动作 `--list`/`--delete`（附录 B.2 迁移锚点）；压缩级别短名为 `-z`；字典大小仅长指令 `--dict`。全部占用位登记 `docs/cli-reserved.md`。
+- 仅长指令：`--dict / --json / --progress / --log / --password-file / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，SRS 规则六）。
 - `--include/--exclude` 可重复：`Arity::value()` + 重复计数 `count()` 收集为数组。
 
 ## 4 输入输出通道（FR-CLI-05）

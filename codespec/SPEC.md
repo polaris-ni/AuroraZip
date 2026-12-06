@@ -46,6 +46,7 @@
 | V1.1 | 2026-12-06 | 根据产品决策关闭 Q1–Q4：平台范围（三平台支持、Windows 优先）、商业模式（完全免费开源）、引擎策略（混合：集成为主+定向优化）、GUI 技术栈（自研跨平台 C++ UI 框架 aurora）；同步更新范围、架构、运行环境、里程碑与开放问题 | 【编制人姓名】 |
 | V1.2 | 2026-12-06 | 根据产品决策关闭 Q7、Q9：产品命名正式确定为 AuroraZip（封面、文档名称、页眉、CLI 命令名 aurorazip、临时目录等品牌位同步换名），产品自身开源许可证确定为 MIT License；同步更新文档摘要、设计与实现约束、法规与合规、里程碑出口标准、风险清单与开放问题清单 | 【编制人姓名】 |
 | V1.3 | 2026-12-06 | 按产品决策重写 6.1 CLI 接口规范：确立「短指令 -a 可混合连写为 -an、长指令 --add 与之等价」的本项目自定义指令体系，不要求与其他软件完全一致；新增语法规则六条，重建表 6-1 动作指令与表 6-2 选项指令，全部示例改写为新规范；同步更新 4.6 FR-CLI-01/02/05/06/10、压缩与解压需求中的参数引用、环境变量 AURORAZIP_OPTIONS 与附录 B.2（含 7-Zip 迁移映射） | 【编制人姓名】 |
+| V1.4 | 2026-12-06 | 修复 6.1 短指令位冲突：动作 -l/--list、-d/--delete 保持不动（附录 B.2 竞品迁移映射锚点，FR-CLI-01 P0）；表 6-2 压缩级别短名由 -l&lt;n&gt; 改为 -z&lt;n&gt;，字典大小取消短名、改为仅 --dict=&lt;size&gt;（符合规则六「增强能力优先长指令」）；同步 FR-CMP-01、FR-CLI-02、规则三示例、常用示例与附录 B.2 迁移映射 | 【编制人姓名】 |
 
 
 # 1 引言
@@ -314,7 +315,7 @@
 
 | 编号 | 需求描述 | 优先级 | 验收标准 |
 | --- | --- | --- | --- |
-| FR-CMP-01 | 压缩级别 1–9 连续可调，并提供极速/均衡/极致三档预设 | P0 | 级别语义与 7-Zip 对齐（本产品写法 -l / --level） |
+| FR-CMP-01 | 压缩级别 1–9 连续可调，并提供极速/均衡/极致三档预设 | P0 | 级别语义与 7-Zip 对齐（本产品写法 -z / --level） |
 | FR-CMP-02 | LZMA2 字典 64KB–1GB 可选，64 位进程均衡档默认 16MB | P0 | 各档位内存占用提示准确 |
 | FR-CMP-03 | Solid 固实模式开关与文件数阈值 | P0 | solid 产出与 7-Zip 互解 |
 | FR-CMP-04 | 多线程：默认等于物理核数，可手动指定；单大文件分块并行 | P0 | 8 核下 LZMA2 并行加速比目标 ≥ 4（源码语料，随基准方案固化） |
@@ -410,7 +411,7 @@ CLI 是本产品面向开发者与企业的核心能力，采用本项目自定�
 | 编号 | 需求描述 | 优先级 | 验收标准 |
 | --- | --- | --- | --- |
 | FR-CLI-01 | 动作指令集：-a/--add、-u/--update、-s/--sync、-d/--delete、-x/--extract、-e/--extract-flat、-l/--list、-t/--test、-b/--benchmark、-c/--checksum、-i/--info、-?/--help（表 6-1） | P0 | 表 6-1 与附录 B 指令逐条自动化用例通过，动作语义与竞品对照测试无差异 |
-| FR-CLI-02 | 选项指令：-n/--yes、-q/--quiet、-v/--verbose、-r/--recursive、-m/--solid、-f/--format、-l/--level、-j/--threads、-d/--dict、-o/--out、-p/--password、--volume、--overwrite、--include/--exclude、--sfx、--stdin/--stdout、--algorithm（表 6-2） | P0 | 同一选项的短写法、长写法与连写形式产出内容哈希一致 |
+| FR-CLI-02 | 选项指令：-n/--yes、-q/--quiet、-v/--verbose、-r/--recursive、-m/--solid、-f/--format、-z/--level、-j/--threads、--dict、-o/--out、-p/--password、--volume、--overwrite、--include/--exclude、--sfx、--stdin/--stdout、--algorithm（表 6-2） | P0 | 同一选项的短写法、长写法与连写形式产出内容哈希一致 |
 | FR-CLI-03 | 退出码遵循 7-Zip 惯例（0/1/2/7/8/255，见表 6-3） | P0 | CI 断言用例覆盖全部退出码 |
 | FR-CLI-04 | 密码三种传递方式：交互、-p 参数、--password-file；文档明示命令行历史泄露风险 | P0 | 密码不出现在进程列表与日志 |
 | FR-CLI-05 | 列表文件 @listfile 批量输入；标准输入/输出管道（--stdin / --stdout） | P0/P1 | 管道与 tar/gz 组合用例通过 |
@@ -557,7 +558,7 @@ CLI 是本产品面向开发者与企业的核心能力，采用本项目自定�
 规则二 · 短指令可混合连写：多个短指令可合并为一个参数，如 -an 等价于 -a -n；连写串首位字母必须为动作指令，其余字母按选项指令解释，一条命令只允许一个动作。
 
 
-规则三 · 取值指令位置：需要带值的选项必须位于连写串末尾并紧随其值，如 -an -l5 等价于 --add --yes --level=5；长指令也可用空格分隔赋值（--level 5）。
+规则三 · 取值指令位置：需要带值的选项必须位于连写串末尾并紧随其值，如 -an -z5 等价于 --add --yes --level=5；长指令也可用空格分隔赋值（--level 5）。
 
 
 规则四 · 冲突与取反：同一选项的短写法与长写法同时出现时，以命令中后出现者为准并在 stderr 给出提示；布尔选项支持 --no- 前缀取反，如 --no-solid。
@@ -599,9 +600,9 @@ CLI 是本产品面向开发者与企业的核心能力，采用本项目自定�
 | -r / --recursive | 递归包含子目录 |
 | -m / --solid | 启用 Solid 固实归档（仅 -a/-u/-s 有效） |
 | -f<type> / --format=<type> | 档案类型（7z/zip/tar/gz/xz/zst/wim/esd），缺省按扩展名推断 |
-| -l<n> / --level=<0-9> | 压缩级别；另支持 --preset=fast\|normal\|max |
-| -j<n\|all> / --threads=<n\|all> | 并行线程数，默认 all |
-| -d<size> / --dict=<size> | 字典大小（如 -d16m、--dict=1g） |
+| -z&lt;n&gt; / --level=&lt;0-9&gt; | 压缩级别；另支持 --preset=fast\|normal\|max（短位由 V1.4 自 -l 改定，避免与动作 -l/--list 冲突） |
+| -j&lt;n\|all&gt; / --threads=&lt;n\|all&gt; | 并行线程数，默认 all |
+| --dict=&lt;size&gt; | 字典大小（如 --dict=16m、--dict=1g；V1.4 起取消短名，避免与动作 -d/--delete 冲突） |
 | -o<dir> / --out=<dir> | 解压输出目录 |
 | -p[<pwd>] / --password[=<pwd>] | 密码；不带值时交互式提示且禁止回显 |
 | --volume=<size> | 分卷大小（如 --volume=100m） |
@@ -630,7 +631,7 @@ CLI 是本产品面向开发者与企业的核心能力，采用本项目自定�
 常用示例如下（短指令连写与长指令写法等价，示例混用两种风格）。
 
 
-aurorazip -am -l5 -j12 backup.7z docs\
+aurorazip -am -z5 -j12 backup.7z docs\
 
 
 aurorazip -ap -fzip secure.zip secret\*
@@ -880,7 +881,7 @@ aurorazip -c --algorithm=sha256 big.bin
 # 创建 7z（均衡级别，12 线程）
 
 
-aurorazip -am -l5 -j12 backup.7z docs\
+aurorazip -am -z5 -j12 backup.7z docs\
 
 
 # 创建加密 zip（交互输入密码）
@@ -928,4 +929,4 @@ aurorazip -c --algorithm=sha256 big.bin
 ## B.2 兼容性边界说明
 
 
-表 6-1 与表 6-2 为项目自定义规范，不要求与 7-Zip、Bandizip 等既有软件一致，本产品不内置 7-Zip 语法兼容别名。7-Zip 脚本迁移映射：命令 a/x/e/l/t/u/d/b 对应动作 -a/-x/-e/-l/-t/-u/-d/-b，哈希命令 h 对应 -c；参数 -mx→-l/--level、-mmt→-j/--threads、-md→-d/--dict、-ms→-m/--solid、-t→-f/--format、-o→-o/--out、-p→-p/--password、-y→-n/--yes、-v{size}→--volume、-ao→--overwrite/--keep-old/--skip、-si/-so→--stdin/--stdout。与既有工具的已知行为差异（默认覆盖策略、注释写入、固实默认值等）在每版发布说明中明示；增强能力（--json、--progress、--log、--password-file、--algorithm 等）仅提供长指令写法。
+表 6-1 与表 6-2 为项目自定义规范，不要求与 7-Zip、Bandizip 等既有软件一致，本产品不内置 7-Zip 语法兼容别名。7-Zip 脚本迁移映射：命令 a/x/e/l/t/u/d/b 对应动作 -a/-x/-e/-l/-t/-u/-d/-b，哈希命令 h 对应 -c；参数 -mx→-z/--level、-mmt→-j/--threads、-md→--dict、-ms→-m/--solid、-t→-f/--format、-o→-o/--out、-p→-p/--password、-y→-n/--yes、-v{size}→--volume、-ao→--overwrite/--keep-old/--skip、-si/-so→--stdin/--stdout。与既有工具的已知行为差异（默认覆盖策略、注释写入、固实默认值等）在每版发布说明中明示；增强能力（--json、--progress、--log、--password-file、--algorithm 等）仅提供长指令写法。
