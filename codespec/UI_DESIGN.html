@@ -1,0 +1,759 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AuroraZip UI 设计稿 v2 · 扁平现代</title>
+<style>
+/* ============ SECTION: tokens ============ */
+:root{
+  --primary:#3B82F6; --on-primary:#FFFFFF; --primary-container:#DBEAFE; --on-primary-container:#1E3A8A;
+  --secondary:#64748B; --secondary-container:#E2E8F0; --on-secondary-container:#334155;
+  --tertiary:#0891B2; --tertiary-container:#CFFAFE; --on-tertiary-container:#164E63;
+  --error:#DC2626; --error-container:#FEE2E2; --on-error-container:#7F1D1D;
+  --success:#16A34A; --warning:#D97706;
+  --surface:#FFFFFF; --surface-dim:#F4F5F8; --bg:#EEF0F5;
+  --sc-lowest:#FFFFFF; --sc-low:#F7F8FB; --sc-container:#F2F3F7; --sc-high:#EBEDF3; --sc-highest:#E4E7EF;
+  --on-surface:#17181C; --on-surface-variant:#646875; --surface-variant:#EDEEF4;
+  --outline:#7A7F8C;
+  --inverse-surface:#2B2D36; --inverse-on-surface:#F2F3F7;
+  --focus-ring:#2563EB; --hover:rgba(23,24,28,.05); --pressed:rgba(23,24,28,.09);
+  --scrim:rgba(0,0,0,.32); --shadow:0 12px 32px rgba(20,22,40,.14);
+  --r-s:8px; --r-m:12px; --r-l:16px;
+  --font:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+}
+.dark-scope{
+  --primary:#60A5FA; --on-primary:#172554; --primary-container:#1E3A5F; --on-primary-container:#BFDBFE;
+  --secondary:#94A3B8; --secondary-container:#2E3B4E; --on-secondary-container:#E2E8F0;
+  --tertiary:#38BDF8; --tertiary-container:#123B4A; --on-tertiary-container:#CFFAFE;
+  --error:#F87171; --error-container:#43222A; --on-error-container:#FECACA;
+  --success:#4ADE80; --warning:#FBBF24;
+  --surface:#17181C; --surface-dim:#131417; --bg:#0B0C0E;
+  --sc-lowest:#1E2027; --sc-low:#1A1B21; --sc-container:#1F2128; --sc-high:#252830; --sc-highest:#2C3040;
+  --on-surface:#ECEDEF; --on-surface-variant:#A6AAB8; --surface-variant:#262933;
+  --outline:#8A8F9D;
+  --inverse-surface:#ECEDEF; --inverse-on-surface:#1B1C22;
+  --focus-ring:#93C5FD; --hover:rgba(255,255,255,.06); --pressed:rgba(255,255,255,.10);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:var(--font);background:#0D0E12;color:#ECEDEF;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+
+/* ============ SECTION: board chrome ============ */
+.board-head{max-width:1240px;margin:0 auto;padding:40px 24px 8px}
+.board-head h1{font-size:22px;font-weight:400;letter-spacing:.2px}
+.board-head p{color:#9AA0B0;margin-top:6px;font-size:13px;max-width:860px}
+.board-head .chips{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.board-chip{font-size:11px;font-weight:500;padding:4px 12px;border-radius:99px;background:#1B1D25;color:#A6AAB8}
+nav.board-nav{position:sticky;top:0;z-index:50;background:rgba(13,14,18,.88);backdrop-filter:blur(12px);margin-top:20px}
+nav.board-nav .inner{max-width:1240px;margin:0 auto;padding:0 24px;display:flex;gap:4px;overflow-x:auto;scrollbar-width:thin}
+nav.board-nav a{color:#9AA0B0;text-decoration:none;font-size:13px;padding:12px;border-radius:8px 8px 0 0;white-space:nowrap}
+nav.board-nav a:hover{color:#ECEDEF;background:#181A21}
+nav.board-nav a.on{color:#ECEDEF;background:#1D1F27}
+section.block{max-width:1240px;margin:0 auto;padding:44px 24px 8px}
+section.block h2{font-size:16px;font-weight:500;display:flex;align-items:center;gap:10px}
+section.block h2::before{content:"";width:3px;height:16px;border-radius:2px;background:#60A5FA}
+section.block .desc{color:#9AA0B0;font-size:13px;margin:6px 0 18px;max-width:860px}
+.note{font-size:12px;color:#7C8294;margin-top:10px;max-width:1200px}
+.note b{color:#A6AAB8;font-weight:500}
+.frame{border-radius:20px;padding:28px;background:#15171E;overflow-x:auto;display:flex;justify-content:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+/* ============ SECTION: window mockup ============ */
+.window{width:1180px;min-width:1180px;border-radius:16px;overflow:hidden;box-shadow:var(--shadow);background:var(--surface);color:var(--on-surface);font-size:14px}
+.window.w-860{width:860px;min-width:860px}
+.window.w-640{width:640px;min-width:640px}
+.window.w-480{width:480px;min-width:480px}
+.titlebar{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--surface)}
+.titlebar .appicon{width:16px;height:16px;color:var(--primary)}
+.titlebar .tt{font-size:12px;color:var(--on-surface-variant)}
+.titlebar .caps{margin-left:auto;display:flex;gap:2px}
+.titlebar .caps span{width:34px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--on-surface-variant);font-size:11px}
+.titlebar .caps span:hover{background:var(--hover)}
+.titlebar .caps span.x:hover{background:var(--error);color:#fff}
+.toolbar{height:48px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--surface)}
+.body{display:flex;min-height:520px;background:var(--surface)}
+.sidebar{width:224px;flex:none;background:var(--sc-low);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.main-col{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--surface)}
+.details{width:288px;flex:none;background:var(--sc-low);padding:18px}
+/* generic controls */
+.btn{height:32px;display:inline-flex;align-items:center;gap:6px;padding:0 15px;border-radius:8px;border:none;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap;color:var(--on-surface);background:transparent}
+.btn svg{width:14px;height:14px}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500}
+.btn.outline{background:var(--sc-high);color:var(--on-surface)}
+.btn.ghost{background:transparent}
+.btn.text-danger{background:transparent;color:var(--error)}
+.btn.hover-demo{background:var(--primary);filter:brightness(.94);color:var(--on-primary);font-weight:500}
+.btn.press-demo{background:var(--primary);filter:brightness(.88);color:var(--on-primary);font-weight:500}
+.btn.focus-demo{background:var(--primary);color:var(--on-primary);font-weight:500;box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--focus-ring)}
+.btn.dis{background:var(--on-surface);opacity:.35;color:var(--surface);cursor:default}
+.tbtn{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--on-surface-variant)}
+.tbtn:hover{background:var(--hover)}
+.tbtn svg{width:16px;height:16px}
+.field{height:32px;display:inline-flex;align-items:center;gap:8px;padding:0 12px;border-radius:10px;background:var(--surface-variant);border:none;color:var(--on-surface-variant);font-size:13px}
+.field svg{width:14px;height:14px;flex:none}
+.field .val{color:var(--on-surface)}
+.field.focus{box-shadow:0 0 0 2px var(--surface),0 0 0 3px var(--focus-ring)}
+/* sidebar */
+.nav-h{font-size:11px;font-weight:500;color:var(--on-surface-variant);padding:12px 8px 5px;letter-spacing:.4px}
+.nav-i{height:30px;display:flex;align-items:center;gap:8px;padding:0 9px;border-radius:8px;font-size:13px;color:var(--on-surface);cursor:default}
+.nav-i svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none}
+.nav-i:hover{background:var(--hover)}
+.nav-i.sel{background:var(--primary-container);color:var(--on-primary-container)}
+.nav-i.sel svg{color:var(--primary)}
+.nav-i .count{margin-left:auto;font-size:11px;color:var(--on-surface-variant)}
+.nav-i.sel .count{color:var(--on-primary-container)}
+/* list */
+.listhead{height:32px;display:flex;align-items:center;font-size:12px;font-weight:500;color:var(--on-surface-variant);padding:0 16px;margin-top:6px}
+.c1{flex:1;min-width:0}.c2{width:92px;text-align:right}.c3{width:92px;text-align:right}.c4{width:104px}.c5{width:28px;text-align:center}
+.rows{padding:0 8px}
+.row{height:32px;display:flex;align-items:center;padding:0 8px;border-radius:8px;font-size:13px;color:var(--on-surface)}
+.row .nm{flex:1;min-width:0;display:flex;align-items:center;gap:7px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row .nm svg{width:16px;height:16px;flex:none;color:var(--on-surface-variant)}
+.row .num{width:92px;text-align:right;font-variant-numeric:tabular-nums}
+.row .pc{width:92px;text-align:right;font-variant-numeric:tabular-nums;color:var(--on-surface-variant);font-size:12px}
+.row .dt{width:104px;color:var(--on-surface-variant);font-size:12px;font-variant-numeric:tabular-nums}
+.row .fl{width:28px;text-align:center;color:var(--warning)}
+.row .fl svg{width:12px;height:12px}
+.row:hover{background:var(--hover)}
+.row.sel{background:var(--primary-container)}
+.row.sel .nm{color:var(--on-primary-container);font-weight:500}
+.row.sel .nm svg{color:var(--primary)}
+.row.sel .num,.row.sel .pc,.row.sel .dt{color:var(--on-primary-container)}
+.list-foot{margin:8px 16px 0;padding:8px 12px;border-radius:10px;background:var(--sc-container);font-size:12px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums}
+.virt{display:flex;align-items:center;gap:6px;padding:10px 16px}
+.virt .rail{flex:1;height:4px;border-radius:2px;background:var(--sc-high);position:relative}
+.virt .rail i{position:absolute;left:0;top:0;bottom:0;width:22%;border-radius:2px;background:var(--scrollbar-thumb,#C6C8D0)}
+/* task dock */
+.dock{background:var(--surface);padding:0 12px 10px}
+.dock-inner{border-radius:14px;background:var(--sc-low);overflow:hidden}
+.dock-head{height:38px;display:flex;align-items:center;gap:8px;padding:0 14px;font-size:12px;font-weight:500;color:var(--on-surface-variant)}
+.dock-head .badge{min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--primary);color:var(--on-primary);font-size:11px;font-weight:500;display:grid;place-items:center}
+.dock-head .more{margin-left:auto;color:var(--tertiary);font-weight:400}
+.trow{min-height:44px;display:flex;align-items:center;gap:10px;padding:4px 14px;font-size:13px}
+.trow svg.st{width:16px;height:16px;flex:none}
+.trow .tn{flex:1;min-width:0;display:flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.trow .pb{width:180px;height:4px;border-radius:2px;background:var(--sc-highest);overflow:hidden;flex:none}
+.trow .pb i{display:block;height:100%;border-radius:2px;background:var(--primary)}
+.trow .pm{width:150px;text-align:right;font-size:12px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums;flex:none}
+.trow .tx{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--on-surface-variant)}
+.trow .tx:hover{background:var(--hover)}
+.trow .tx svg{width:14px;height:14px}
+.trow.ok svg.st{color:var(--success)} .trow.bad svg.st{color:var(--error)}
+.statusbar{height:34px;display:flex;align-items:center;gap:16px;padding:2px 16px 10px;background:var(--surface);font-size:12px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums}
+.statusbar .push{margin-left:auto}
+/* details pane */
+.det-t{font-size:14px;font-weight:500;margin-bottom:12px;display:flex;align-items:center;gap:7px}
+.det-t svg{width:16px;height:16px;color:var(--on-surface-variant)}
+.thumb{height:160px;border-radius:14px;background:linear-gradient(135deg,#38BDF82E,#60A5FA2E),var(--sc-high);display:grid;place-items:center;gap:6px;margin-bottom:18px;color:var(--on-surface-variant);font-size:12px}
+.thumb svg{width:28px;height:28px}
+.kv{display:flex;justify-content:space-between;padding:7px 0;font-size:12px}
+.kv b{font-weight:400;color:var(--on-surface-variant)}
+.kv span{color:var(--on-surface);font-variant-numeric:tabular-nums}
+.chip{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:99px;font-size:11px;font-weight:500}
+.chip.indigo{background:var(--primary-container);color:var(--on-primary-container)}
+.chip.slate{background:var(--secondary-container);color:var(--on-secondary-container)}
+.chip.teal{background:var(--tertiary-container);color:var(--on-tertiary-container)}
+.chip.red{background:var(--error-container);color:var(--on-error-container)}
+.chip.green{background:#DCFCE7;color:#14532D}
+.dark-scope .chip.green{background:#0C2E1A;color:#BBF7D0}
+/* dialog */
+.dlg-head{padding:18px 22px 0}
+.dlg-head h3{font-size:16px;font-weight:500}
+.dlg-head p{font-size:13px;color:var(--on-surface-variant);margin-top:3px}
+.dlg-body{padding:18px 22px}
+.dlg-foot{display:flex;justify-content:flex-end;gap:8px;padding:0 22px 18px}
+/* wizard stepper */
+.steps{display:flex;gap:0;padding:14px 22px 0}
+.step{flex:1;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--on-surface-variant);cursor:pointer}
+.step .dot{width:24px;height:24px;border-radius:99px;background:var(--sc-high);display:grid;place-items:center;font-size:11px;flex:none;color:var(--on-surface-variant)}
+.step.done .dot{background:var(--primary-container);color:var(--on-primary-container)}
+.step.done .dot svg{width:12px;height:12px}
+.step.cur{color:var(--on-surface);font-weight:500}
+.step.cur .dot{background:var(--primary);color:var(--on-primary)}
+.step .bar{flex:1;height:2px;border-radius:1px;background:var(--sc-high);margin:0 8px}
+.step.done .bar{background:var(--primary-container)}
+.fgrid{display:grid;grid-template-columns:96px 1fr;gap:12px 14px;align-items:center;font-size:13px}
+.fgrid label{color:var(--on-surface-variant)}
+.fgrid .ctrl{min-width:0}
+.seg{display:inline-flex;background:var(--surface-variant);border-radius:10px;padding:3px;gap:2px}
+.seg span{height:26px;padding:0 12px;border-radius:7px;display:grid;place-items:center;font-size:12px;color:var(--on-surface-variant)}
+.seg span.on{background:var(--surface);color:var(--on-surface);font-weight:500;box-shadow:0 1px 3px rgba(20,22,40,.10)}
+.sw{width:40px;height:24px;border-radius:99px;background:var(--sc-highest);position:relative;cursor:pointer;flex:none;transition:background .15s}
+.sw i{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:99px;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.sw.on{background:var(--primary)}
+.sw.on i{left:19px}
+.str{display:flex;gap:4px;margin-top:6px}
+.str i{height:3px;flex:1;border-radius:2px;background:var(--sc-highest)}
+.str i.f1{background:var(--error)}.str i.f2{background:var(--warning)}.str i.f3{background:var(--success)}
+.cli-mirror{margin-top:16px;background:var(--sc-low);border-radius:10px;padding:9px 12px;font:12px/1.6 ui-monospace,Consolas,monospace;color:var(--on-surface-variant);overflow-x:auto;white-space:nowrap}
+.cli-mirror b{color:var(--primary);font-weight:500}
+.cb{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--on-surface)}
+.checkbox{width:16px;height:16px;border-radius:5px;background:var(--surface-variant);flex:none;display:grid;place-items:center;color:transparent}
+.checkbox.on{background:var(--primary);color:var(--on-primary)}
+.checkbox svg{width:11px;height:11px}
+.radios{display:flex;flex-direction:column;gap:10px}
+.radio{display:flex;align-items:flex-start;gap:9px;font-size:13px}
+.radio .rd{width:16px;height:16px;border-radius:99px;background:var(--surface-variant);flex:none;margin-top:2px;display:grid;place-items:center}
+.radio.on .rd{background:var(--primary-container)}
+.radio.on .rd::after{content:"";width:8px;height:8px;border-radius:99px;background:var(--primary)}
+.radio small{display:block;color:var(--on-surface-variant);font-size:12px}
+.compare{display:flex;align-items:stretch;gap:12px;margin-bottom:16px}
+.ccard{flex:1;min-width:0;border-radius:12px;padding:12px;background:var(--sc-low)}
+.ccard h4{font-size:11px;font-weight:500;color:var(--on-surface-variant);margin-bottom:8px;letter-spacing:.3px}
+.ccard .fn{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;min-width:0}
+.ccard .fn svg{width:16px;height:16px;color:var(--on-surface-variant);flex:none}
+.ccard .meta{font-size:12px;color:var(--on-surface-variant);margin-top:5px;font-variant-numeric:tabular-nums}
+.ccard .vs{align-self:center;color:var(--on-surface-variant);font-size:12px;flex:none}
+.errrow{display:flex;gap:10px;padding:11px 13px;border-left:3px solid var(--error);background:var(--sc-low);border-radius:0 12px 12px 0;margin-bottom:10px;font-size:13px;align-items:flex-start}
+.errrow.warnl{border-left-color:var(--warning)}
+.errrow .path{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--on-error-container);word-break:break-all}
+.errrow.warnl .path{color:var(--on-secondary-container)}
+.errrow small{display:block;color:var(--on-surface-variant);font-size:12px;margin-top:2px}
+.errrow .tag{margin-left:auto;flex:none}
+.tabs{display:flex;gap:4px;padding:4px 12px 0;background:var(--surface)}
+.tab{height:36px;padding:0 14px;display:grid;place-items:center;font-size:13px;color:var(--on-surface-variant);border-radius:99px;cursor:pointer}
+.tab:hover{background:var(--hover)}
+.tab.on{background:var(--primary-container);color:var(--on-primary-container);font-weight:500}
+.setrow{display:flex;align-items:center;gap:14px;padding:12px 0;font-size:13px}
+.setrow .sl{flex:1;min-width:0}
+.setrow small{display:block;color:var(--on-surface-variant);font-size:12px}
+.setrow .fake-sel{height:32px;border-radius:9px;border:none;background:var(--surface-variant);color:var(--on-surface);font:inherit;font-size:13px;padding:0 10px}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:72px 24px;text-align:center}
+.empty>svg{width:48px;height:48px;color:var(--on-surface-variant)}
+.empty h3{font-size:16px;font-weight:400}
+.empty p{font-size:13px;color:var(--on-surface-variant)}
+.empty .btns{display:flex;gap:8px;margin-top:16px}
+.recent-h{margin-top:32px;font-size:11px;font-weight:500;letter-spacing:.4px;color:var(--on-surface-variant)}
+.recent{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;justify-content:center}
+.recent span{height:30px;padding:0 14px;border-radius:99px;background:var(--sc-container);display:inline-grid;place-items:center;font-size:12px;color:var(--on-surface-variant)}
+/* ============ SECTION: token board ============ */
+.panel{background:#15171E;border-radius:20px;padding:22px}
+.panel h3{font-size:13px;font-weight:500;color:#9AA0B0;margin-bottom:14px;letter-spacing:.3px}
+.swgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.sw-cell{border-radius:10px;padding:10px;font-size:11px;font-family:ui-monospace,Consolas,monospace}
+.sw-cell b{display:block;font-weight:400;font-family:var(--font);font-size:12px}
+.mini{border-radius:12px;background:var(--surface);color:var(--on-surface);padding:14px;font-size:13px}
+.specimen p{margin-bottom:2px}
+.icons{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.ic{border-radius:12px;padding:14px 6px;display:flex;flex-direction:column;align-items:center;gap:8px;background:#1B1D25}
+.ic svg{width:20px;height:20px;color:#ECEDEF}
+.ic span{font:10px ui-monospace,Consolas,monospace;color:#9AA0B0;text-align:center}
+.states-demo{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.stack{display:flex;flex-direction:column;gap:10px}
+.sizes{display:flex;align-items:flex-end;gap:10px}
+.sizes i{background:#60A5FA;border-radius:2px}
+footer.board{max-width:1240px;margin:48px auto 0;padding:20px 24px 40px;color:#7C8294;font-size:12px}
+@media (max-width:760px){.board-head{padding-top:28px}.frame{padding:14px}}
+</style>
+</head>
+<body>
+
+<!-- ============ SECTION: header ============ -->
+<div class="board-head">
+  <h1>AuroraZip · UI 设计稿 v2</h1>
+  <p>扁平现代方向：全面去线化——组件不用描边、区域不用分割线，层级改由色阶深浅与留白表达；圆角整体放大（控件 8–10、卡片 12–14、窗口 16），命中区加宽，投影只保留窗口本体一层。色板与字阶沿用 06-visual.md 标定。</p>
+  <div class="chips">
+    <span class="board-chip">Zero-divider · 留白分层</span>
+    <span class="board-chip">Filled controls 无描边</span>
+    <span class="board-chip">radius 8 / 12 / 16</span>
+    <span class="board-chip">行高 32 · 控件高 32</span>
+    <span class="board-chip">ZA-UI-MOCK v2.0 · 2026-12-06</span>
+  </div>
+</div>
+
+<nav class="board-nav"><div class="inner" id="navbar">
+  <a href="#s-main" class="on">主界面 · 浅色</a>
+  <a href="#s-dark">主界面 · 深色</a>
+  <a href="#s-wizard">压缩向导</a>
+  <a href="#s-tasks">任务中心</a>
+  <a href="#s-dialogs">密码 / 覆盖</a>
+  <a href="#s-errors">错误汇总</a>
+  <a href="#s-settings">设置窗口</a>
+  <a href="#s-empty">空态</a>
+  <a href="#s-tokens">设计令牌</a>
+</div></nav>
+
+<!-- SVG sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<g id="i-extract"><path d="M6 3h8l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M12 10v7m0 0 3-3m-3 3-3-3M9 3v4h6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-add"><path d="M6 3h8l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M12 9v7m-3.5-3.5h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-test"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m8.5 11 2 2 4-4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-search"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m15 15 4.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-folder"><path d="M3.5 6a2 2 0 0 1 2-2H9l2 2.5h6a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-file"><path d="M6.5 3h7L18 7.5V19a2 2 0 0 1-2 2H8.5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-lock"><rect x="5.5" y="10" width="13" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10" fill="none" stroke="currentColor" stroke-width="1.4"/></g>
+<g id="i-close"><path d="m6 6 10 10M16 6 6 16" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-pause"><path d="M8 6v10M14 6v10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></g>
+<g id="i-check"><path d="m5 12 4.5 4.5L17 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>
+<g id="i-warn"><path d="M11.1 3.6 2.9 17.5a1.2 1.2 0 0 0 1 1.8h15.5a1.2 1.2 0 0 0 1-1.8L12.2 3.6a1.2 1.2 0 0 0-1.1 0z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 9v4.5M12 16.6v.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></g>
+<g id="i-error"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m8.5 8.5 5 5m0-5-5 5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-info"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M12 10.5V16M12 7.6v.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></g>
+<g id="i-task"><path d="M4.5 6h15M4.5 12h15M4.5 18h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-gear"><path d="M11 14.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 2.5v2M11 17.5v2M4.9 4.9l1.5 1.5m9.2 9.2 1.5 1.5M2.5 11h2M17.5 11h2M4.9 17.1l1.5-1.5m9.2-9.2 1.5-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+<g id="i-chev"><path d="m8 6 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-eye"><path d="M2.5 11S6 5.5 11 5.5 19.5 11 19.5 11 16 16.5 11 16.5 2.5 11 2.5 11z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="11" r="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/></g>
+<g id="i-app"><rect x="3" y="3" width="16" height="16" rx="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 15l3-8 3 8M9 12.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></g>
+<g id="i-vol"><path d="M5.5 5.5a8 8 0 0 1 0 11M8.5 8a3.8 3.8 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M11.5 13.5v-6h2l3.5-2.5v11L13.5 13.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-archive"><path d="M6 3h8l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9 6.5h4M9 9.5h4M9 12.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></g>
+<g id="i-recent"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 7v4.5l3 1.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></g>
+<g id="i-star"><path d="m11 3.5 2.3 4.9 5.2.6-3.9 3.6 1 5.2-4.6-2.7-4.6 2.7 1-5.2L2.5 9l5.2-.6L11 3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-img"><rect x="3.5" y="4.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8.5" cy="9" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m4.5 16 4.5-4.5 3 3 3-2.5 4 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-play"><path d="M7.5 4.5v13l11-6.5-11-6.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></g>
+<g id="i-theme"><path d="M19 12.5A8 8 0 0 1 9.5 3 8 8 0 1 0 19 12.5z" fill="none" stroke="currentColor" stroke-width="1.4"/></g>
+<g id="i-del"><path d="M5.5 6.5h11M8 6.5V4.5h6v2M7 6.5l.6 11.5h6.8L15 6.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="i-dir"><path d="M3.5 6a2 2 0 0 1 2-2H9l2 2.5h6a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V6z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11 10.5v4m-1.6-2.4L11 14.5l1.6-2.4" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></g>
+</defs></svg>
+
+<!-- ============ SECTION: main light ============ -->
+<section class="block" id="s-main">
+  <h2>主界面 · 浅色档（默认）</h2>
+  <p class="desc">档案浏览主窗口（1180×760 基准）。全窗口零分割线：标题栏 / 工具栏 / 列表区 / 状态栏共用 surface 一色到底，侧栏与详情面板以浅一档色阶自然退后；列表行 32px 圆角块，hover 与选中都是圆角胶囊，行间无分隔。强调色仍仅两处：选中行与主按钮。</p>
+  <div class="frame">
+  <div class="window">
+    <div class="titlebar">
+      <svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg>
+      <span class="tt">photos-2026.7z – AuroraZip</span>
+      <span class="caps"><span>—</span><span>□</span><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span>
+    </div>
+    <div class="toolbar">
+      <button class="btn primary"><svg viewBox="0 0 22 22"><use href="#i-extract"/></svg>解压 ▾</button>
+      <button class="btn outline"><svg viewBox="0 0 22 22"><use href="#i-add"/></svg>添加到压缩包…</button>
+      <button class="btn outline"><svg viewBox="0 0 22 22"><use href="#i-test"/></svg>测试</button>
+      <button class="tbtn" title="删除"><svg viewBox="0 0 22 22"><use href="#i-del"/></svg></button>
+      <span class="field" style="margin-left:auto;width:236px;border-radius:99px"><svg viewBox="0 0 22 22"><use href="#i-search"/></svg>搜索条目…</span>
+      <button class="tbtn" title="任务中心"><svg viewBox="0 0 22 22"><use href="#i-task"/></svg></button>
+      <button class="tbtn" title="设置"><svg viewBox="0 0 22 22"><use href="#i-gear"/></svg></button>
+    </div>
+    <div class="body">
+      <aside class="sidebar">
+        <div class="nav-h">最近使用</div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-recent"/></svg>photos-2026.7z<span class="count">今天</span></div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-recent"/></svg>backup.zip<span class="count">12-04</span></div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-recent"/></svg>项目归档.tar.gz<span class="count">11-30</span></div>
+        <div class="nav-h">收藏</div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-star"/></svg>工作文档.7z</div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-star"/></svg>素材库.zip</div>
+        <div class="nav-h">文件系统</div>
+        <div class="nav-i"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg>数据 (D:)</div>
+        <div class="nav-i" style="padding-left:25px"><svg viewBox="0 0 22 22"><use href="#i-folder"/></svg>Photos</div>
+        <div class="nav-i sel" style="padding-left:25px"><svg viewBox="0 0 22 22"><use href="#i-folder"/></svg>Projects<span class="count">12</span></div>
+        <div class="nav-i" style="padding-left:41px"><svg viewBox="0 0 22 22"><use href="#i-file"/></svg>aurora-zip</div>
+      </aside>
+      <div class="main-col">
+        <div class="listhead"><span class="c1">名称 ▾</span><span class="c2">大小</span><span class="c3">压缩后</span><span class="c4">修改时间</span><span class="c5"></span></div>
+        <div class="rows">
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-chev" style="width:12px;transform:rotate(90deg)"/></svg><svg viewBox="0 0 22 22"><use href="#i-dir"/></svg>raw/</span><span class="num">—</span><span class="pc">—</span><span class="dt">11-28 20:14</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg><svg viewBox="0 0 22 22"><use href="#i-dir"/></svg>edited/</span><span class="num">—</span><span class="pc">—</span><span class="dt">11-30 09:02</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-dir"/></svg>export/</span><span class="num">—</span><span class="pc">—</span><span class="dt">11-27 18:40</span><span class="fl"></span></div>
+        <div class="row sel"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0412.jpg</span><span class="num">8.4 MB</span><span class="pc">3.1 MB</span><span class="dt">11-28 20:14</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0413.jpg</span><span class="num">8.1 MB</span><span class="pc">3.0 MB</span><span class="dt">11-28 20:14</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0414.jpg</span><span class="num">8.5 MB</span><span class="pc">3.2 MB</span><span class="dt">11-28 20:15</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-file"/></svg>notes.txt</span><span class="num">42 KB</span><span class="pc">11 KB</span><span class="dt">11-30 09:02</span><span class="fl"></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg>contracts.zip</span><span class="num">184 MB</span><span class="pc">171 MB</span><span class="dt">11-25 14:08</span><span class="fl"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg></span></div>
+        <div class="row"><span class="nm"><svg viewBox="0 0 22 22"><use href="#i-file"/></svg>README.md</span><span class="num">6 KB</span><span class="pc">2 KB</span><span class="dt">11-24 11:36</span><span class="fl"></span></div>
+        </div>
+        <div class="virt"><div class="rail"><i></i></div><span style="font-size:11px;color:var(--on-surface-variant)">LazyList · 仅物化可见行</span></div>
+        <div class="list-foot">共 1,284 项 · 4.82 GB（压缩后 1.93 GB，−59.9%）· 7z · LZMA2 · solid</div>
+      </div>
+      <aside class="details">
+        <div class="det-t"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0412.jpg</div>
+        <div class="thumb"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>预览（解压至临时目录）</div>
+        <div class="kv"><b>原始大小</b><span>8.4 MB</span></div>
+        <div class="kv"><b>压缩后</b><span>3.1 MB · 63%↓</span></div>
+        <div class="kv"><b>压缩方式</b><span>LZMA2 · 级别 5</span></div>
+        <div class="kv"><b>修改时间</b><span>2026-11-28 20:14</span></div>
+        <div class="kv"><b>路径</b><span>raw/DSC_0412.jpg</span></div>
+        <div class="kv"><b>CRC32</b><span>0x9F3C2A81</span></div>
+        <div style="margin-top:14px"><span class="chip indigo">可预览</span></div>
+      </aside>
+    </div>
+    <div class="dock">
+      <div class="dock-inner">
+      <div class="dock-head"><svg viewBox="0 0 22 22" style="width:14px;height:14px"><use href="#i-task"/></svg>任务中心 <span class="badge">2</span><span class="more">收起 ▾</span></div>
+      <div class="trow"><svg class="st" viewBox="0 0 22 22" style="color:var(--primary)"><use href="#i-extract"/></svg><span class="tn">正在解压 photos-2026.7z → D:\out\photos-2026</span><span class="pb"><i style="width:62%"></i></span><span class="pm">62% · 18.4 MB/s · 剩 0:41</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-pause"/></svg></span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg></span></div>
+      <div class="trow"><svg class="st" viewBox="0 0 22 22" style="color:var(--on-surface-variant)"><use href="#i-add"/></svg><span class="tn" style="color:var(--on-surface-variant)">等待中 · 压缩 backup-1206.zip（3 项）</span><span class="pm" style="width:230px">队列 #2</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg></span></div>
+      </div>
+    </div>
+    <div class="statusbar"><span>已选择 1 项 · 8.4 MB</span><span>D: 剩余 412 GB</span><span class="push">UTF-8 · 无条目错误</span></div>
+  </div>
+  </div>
+  <p class="note"><b>v2 改动：</b>原 5 条 1dp 分割线全部移除（标题栏 / 工具栏 / 表头 / 行间 / 状态栏）；侧栏与详情面板降为 <b>container_low</b> 色阶承接分组；列表行与工具按钮统一圆角 8，搜索框改为胶囊填充式；任务停靠条独立为圆角 14 浮层卡；底部统计改为容器色圆角块。</p>
+</section>
+
+<!-- ============ SECTION: main dark ============ -->
+<section class="block" id="s-dark">
+  <h2>主界面 · 深色档（跟随系统热切换）</h2>
+  <p class="desc">同一布局切至深色标定：容器阶梯反向（越高越亮）、primary #60A5FA；这里展示浏览一个加密档案的状态。深色下去描边方案改用更克制的色阶差，避免灰线脏底。</p>
+  <div class="frame">
+  <div class="window dark-scope">
+    <div class="titlebar">
+      <svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg>
+      <span class="tt">contracts.zip – AuroraZip</span>
+      <span class="caps"><span>—</span><span>□</span><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span>
+    </div>
+    <div class="toolbar">
+      <button class="btn primary"><svg viewBox="0 0 22 22"><use href="#i-extract"/></svg>解压 ▾</button>
+      <button class="btn outline"><svg viewBox="0 0 22 22"><use href="#i-test"/></svg>测试</button>
+      <span class="field" style="margin-left:auto;width:236px;border-radius:99px"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg>输入密码以显示文件名…</span>
+      <button class="tbtn"><svg viewBox="0 0 22 22"><use href="#i-theme"/></svg></button>
+    </div>
+    <div class="body" style="min-height:460px">
+      <div class="main-col">
+        <div class="listhead"><span class="c1">名称</span><span class="c2">大小</span><span class="c3">压缩后</span><span class="c4">修改时间</span><span class="c5"></span></div>
+        <div class="rows">
+        <div class="row"><span class="nm" style="font-family:ui-monospace,Consolas,monospace;color:var(--on-surface-variant)">■■■■■■■■.■■■</span><span class="num">—</span><span class="pc">—</span><span class="dt">—</span><span class="fl" style="color:var(--tertiary)"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg></span></div>
+        <div class="row"><span class="nm" style="font-family:ui-monospace,Consolas,monospace;color:var(--on-surface-variant)">■■■■■■■■■■.■■■■■</span><span class="num">—</span><span class="pc">—</span><span class="dt">—</span><span class="fl" style="color:var(--tertiary)"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg></span></div>
+        <div class="row"><span class="nm" style="font-family:ui-monospace,Consolas,monospace;color:var(--on-surface-variant)">■■■■■■■■■■■■.■</span><span class="num">—</span><span class="pc">—</span><span class="dt">—</span><span class="fl" style="color:var(--tertiary)"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg></span></div>
+        </div>
+        <div style="margin:14px 16px 0;padding:14px 16px;border-radius:12px;background:var(--sc-container);color:var(--on-surface-variant);font-size:13px;display:flex;gap:10px;align-items:flex-start"><svg viewBox="0 0 22 22" style="width:16px;height:16px;color:var(--tertiary);flex:none;margin-top:2px"><use href="#i-info"/></svg><span>该档案启用了文件名加密（crypto-head-encrypted）。输入密码后可列出 128 个条目。</span></div>
+        <div style="padding:16px 16px 0"><button class="btn primary">输入密码</button></div>
+      </div>
+      <aside class="details">
+        <div class="det-t"><svg viewBox="0 0 22 22"><use href="#i-info"/></svg>档案属性</div>
+        <div class="kv"><b>容器</b><span>zip（ZIP64）</span></div>
+        <div class="kv"><b>条目</b><span>128（已隐藏）</span></div>
+        <div class="kv"><b>加密</b><span>AES-256（AE-2）</span></div>
+        <div class="kv"><b>文件名</b><span style="color:var(--warning)">已加密</span></div>
+        <div class="kv"><b>大小</b><span>184.2 MB</span></div>
+        <div class="kv"><b>分卷</b><span>否</span></div>
+        <div style="margin-top:14px"><span class="chip red">弱算法检查通过</span></div>
+      </aside>
+    </div>
+    <div class="statusbar"><span>档案已打开 · 待解锁</span><span class="push">跟随系统：深色</span></div>
+  </div>
+  </div>
+  <p class="note"><b>v2 改动：</b>提示行由"分隔线下的裸文本"升级为圆角 12 信息卡；详情面板属性行去线，靠 7px 呼吸间距分组。</p>
+</section>
+
+<!-- ============ SECTION: wizard ============ -->
+<section class="block" id="s-wizard">
+  <h2>压缩向导（对话框 · 720 档）</h2>
+  <p class="desc">四步 Stepper：目标与格式 → 级别 → 密码 → 分卷与完成。步骤圆点与进度轨全部色块化；分段选择器为"药丸底槽内浮起小块"样式。以下演示第 3 步「密码」，可点击步骤切换。</p>
+  <div class="frame">
+  <div class="window" id="wizard" style="width:720px;min-width:720px">
+    <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">添加到压缩包</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+    <div class="steps" id="stepper">
+      <div class="step done" data-s="1"><span class="dot"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>目标与格式<span class="bar"></span></div>
+      <div class="step done" data-s="2"><span class="dot"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>压缩级别<span class="bar"></span></div>
+      <div class="step cur" data-s="3"><span class="dot">3</span>加密<span class="bar"></span></div>
+      <div class="step" data-s="4"><span class="dot">4</span>分卷与完成</div>
+    </div>
+    <div class="dlg-body" style="padding-top:20px">
+      <div class="wpanel" data-p="1" hidden>
+        <div class="fgrid">
+          <label>输出文件</label><div class="ctrl"><span class="field" style="width:100%"><svg viewBox="0 0 22 22"><use href="#i-archive"/></svg><span class="val">D:\out\photos-2026.zip</span></span></div>
+          <label>容器格式</label><div class="ctrl"><span class="seg"><span class="on">zip</span><span>7z</span><span>tar.gz</span><span>zstd</span></span></div>
+          <label>输入集合</label><div class="ctrl" style="font-size:13px"><span class="val">3 个文件夹 · 1,284 个文件</span>　<a style="color:var(--tertiary);font-size:12px">调整包含/排除规则</a></div>
+        </div>
+      </div>
+      <div class="wpanel" data-p="2" hidden>
+        <div class="fgrid">
+          <label>级别</label><div class="ctrl"><span class="seg"><span>1 极速</span><span>3</span><span class="on">5 均衡</span><span>7</span><span>9 极致</span></span></div>
+          <label>预设</label><div class="ctrl"><span class="seg"><span>fast</span><span class="on">normal</span><span>max</span></span></div>
+          <label>线程</label><div class="ctrl" style="font-size:13px">自动（物理核心数 12）　<a style="color:var(--tertiary);font-size:12px">高级</a></div>
+          <label>固实块</label><div class="ctrl"><span class="sw"><i></i></span></div>
+        </div>
+      </div>
+      <div class="wpanel" data-p="3">
+        <div class="fgrid">
+          <label>加密格式</label><div class="ctrl"><span class="seg"><span class="on">AES-256（AE-2）</span><span>ZipCrypto</span></span>　<span class="chip red" style="vertical-align:2px">ZipCrypto 已不推荐</span></div>
+          <label>密码</label><div class="ctrl"><span class="field" style="width:100%"><span class="val" style="letter-spacing:4px">••••••••••••</span><svg viewBox="0 0 22 22" style="margin-left:auto"><use href="#i-eye"/></svg></span>
+            <div class="str"><i class="f1"></i><i class="f2"></i><i class="f3"></i><i></i></div>
+            <small style="color:var(--on-surface-variant);font-size:11px">强度：较强 —— 建议 12 位以上并混合符号</small></div>
+          <label>确认密码</label><div class="ctrl"><span class="field" style="width:100%"><span class="val" style="letter-spacing:4px">••••••••••••</span><svg viewBox="0 0 22 22" style="color:var(--success);margin-left:auto"><use href="#i-check"/></svg></span></div>
+          <label>选项</label><div class="ctrl stack">
+            <span class="cb"><span class="checkbox on"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>加密文件名（头部加密，仅 AES-256 可用）</span>
+            <span class="cb"><span class="checkbox"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>保存到本次会话（下次输入免提示）</span>
+          </div>
+        </div>
+      </div>
+      <div class="wpanel" data-p="4" hidden>
+        <div class="fgrid">
+          <label>分卷</label><div class="ctrl"><span class="seg"><span class="on">不分卷</span><span>700MB</span><span>4.4GB</span><span>自定义…</span></span></div>
+          <label>完成后</label><div class="ctrl"><span class="fake-sel">无操作 ▾</span></div>
+          <label>注释</label><div class="ctrl"><span class="field" style="width:100%">可选：档案说明（写入容器注释槽）</span></div>
+        </div>
+      </div>
+      <div class="cli-mirror">$ <b>aurorazip</b> -ap <b>-z</b>5 <b>-f</b>zip <b>--level</b>=5 --encrypt=aes256 --encrypt-names <b>"D:\out\photos-2026.zip"</b> raw/ edited/ export/</div>
+    </div>
+    <div class="dlg-foot" style="justify-content:space-between">
+      <button class="btn ghost" style="color:var(--on-surface-variant)">上一步</button>
+      <span style="display:flex;gap:8px"><button class="btn ghost">取消</button><button class="btn primary"><svg viewBox="0 0 22 22"><use href="#i-play"/></svg>开始压缩</button></span>
+    </div>
+  </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: tasks ============ -->
+<section class="block" id="s-tasks">
+  <h2>任务中心（展开态）</h2>
+  <p class="desc">任务行 44px 无边框列表，行间纯留白；完成=success 勾、失败=error，失败行尾徽标直链错误汇总面板（FR-EXT-10 错误零丢失入口）。工具条按钮与筛选改填充式。</p>
+  <div class="frame">
+  <div class="window w-860">
+    <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">任务中心</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+    <div class="toolbar" style="height:44px"><span style="font-size:13px;font-weight:500">今天 · 6 项</span><span class="field" style="margin-left:auto"><span class="val">全部 ▾</span></span><button class="btn outline">全部取消</button><button class="btn outline">清除已完成</button></div>
+    <div style="padding:2px 8px 10px">
+    <div class="trow"><svg class="st" viewBox="0 0 22 22" style="color:var(--primary)"><use href="#i-extract"/></svg><span class="tn">正在解压 photos-2026.7z → D:\out\photos-2026</span><span class="pb"><i style="width:62%"></i></span><span class="pm">62% · 18.4 MB/s · 剩 0:41</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-pause"/></svg></span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg></span></div>
+    <div class="trow"><svg class="st" viewBox="0 0 22 22" style="color:var(--primary)"><use href="#i-add"/></svg><span class="tn">正在压缩 素材库.zip（12,004 项 · solid）</span><span class="pb"><i style="width:8%"></i></span><span class="pm">8% · 46.2 MB/s · 剩 9:12</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-pause"/></svg></span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg></span></div>
+    <div class="trow"><svg class="st" viewBox="0 0 22 22" style="color:var(--on-surface-variant)"><use href="#i-test"/></svg><span class="tn" style="color:var(--on-surface-variant)">等待中 · 测试完整性 backup.zip</span><span class="pm" style="width:230px">队列 #3 · 预计 2 分钟</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg></span></div>
+    <div class="trow bad"><svg class="st" viewBox="0 0 22 22"><use href="#i-error"/></svg><span class="tn">解压 legacy-disk.img 失败 <span class="chip red">查看 3 项错误</span></span><span class="pm" style="width:230px">78% 处中止 · io-volume-missing</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg></span></div>
+    <div class="trow ok"><svg class="st" viewBox="0 0 22 22"><use href="#i-check"/></svg><span class="tn">压缩 报告-12月.zip 完成</span><span class="pm" style="width:230px">312 MB → 88 MB · 21 秒</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg></span></div>
+    <div class="trow ok"><svg class="st" viewBox="0 0 22 22"><use href="#i-check"/></svg><span class="tn">解压 photos-2026.7z 部分完成（2 项跳过）</span><span class="pm" style="width:230px">1,282 / 1,284</span><span class="tx"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg></span></div>
+    </div>
+    <div class="statusbar"><span>并发上限 3 / 队列 10</span><span class="push">完成后通知：开</span></div>
+  </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: dialogs ============ -->
+<section class="block" id="s-dialogs">
+  <h2>密码输入 · 覆盖询问</h2>
+  <p class="desc">左：NeedsPassword 反向交互应答（区分内容加密 / 文件名加密文案）；右：NeedsOverwrite（keep-old 策略 + 应用到全部会话级应答）。对话框去描边，仅靠投影与圆角 16 悬浮于遮罩。</p>
+  <div class="grid2">
+    <div class="frame" style="justify-content:center">
+      <div class="window w-480">
+        <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">输入密码</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+        <div class="dlg-body">
+          <div class="dlg-head" style="padding:0 0 16px"><h3>contracts.zip</h3><p>内容使用 AES-256 加密，文件名已隐藏（crypto-head-encrypted）</p></div>
+          <div class="stack">
+            <span class="field focus" style="width:100%"><span class="val" style="letter-spacing:4px">••••••</span><svg viewBox="0 0 22 22" style="margin-left:auto"><use href="#i-eye"/></svg></span>
+            <span class="cb"><span class="checkbox on"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>本次会话内记住（仅存内存，关闭窗口即清除）</span>
+            <small style="color:var(--on-surface-variant);font-size:12px">密码不会写入日志、任务快照或崩溃转储（不变量 I-4）。</small>
+          </div>
+        </div>
+        <div class="dlg-foot"><button class="btn ghost">取消</button><button class="btn primary">确定</button></div>
+      </div>
+    </div>
+    <div class="frame" style="justify-content:center">
+      <div class="window w-480">
+        <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">已存在同名文件</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+        <div class="dlg-body">
+          <div class="dlg-head" style="padding:0 0 16px"><h3>目标位置存在 1 个同名条目</h3><p>D:\out\photos-2026\raw\DSC_0412.jpg</p></div>
+          <div class="compare">
+            <div class="ccard"><h4>当前文件</h4><div class="fn"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0412.jpg</div><div class="meta">8.4 MB · 2026-11-20 · 较旧</div></div>
+            <div class="vs">对比</div>
+            <div class="ccard"><h4>解压内容</h4><div class="fn"><svg viewBox="0 0 22 22"><use href="#i-img"/></svg>DSC_0412.jpg</div><div class="meta">8.4 MB · 2026-11-28 · 较新</div></div>
+          </div>
+          <div class="radios">
+            <span class="radio on"><span class="rd"></span><span>保留较新的文件<small>按修改时间取新，时间相同则询问</small></span></span>
+            <span class="radio"><span class="rd"></span><span>替换现有文件</span></span>
+            <span class="radio"><span class="rd"></span><span>保留现有文件（跳过本条目）</span></span>
+            <span class="radio"><span class="rd"></span><span>重命名保留两者（DSC_0412 (2).jpg）</span></span>
+          </div>
+          <div class="cb" style="margin-top:14px"><span class="checkbox on"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg></span>应用到全部 37 个冲突</div>
+        </div>
+        <div class="dlg-foot"><button class="btn ghost">取消任务</button><button class="btn primary">继续</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: errors ============ -->
+<section class="block" id="s-errors">
+  <h2>错误汇总面板（批量任务零丢失）</h2>
+  <p class="desc">3dp 左色条是全稿仅存的"线"——它承担状态语义而非布局分割：穿越拦截=danger、可执行告警=warning；行内路径等宽字体；页脚导出日志闭环 FR-EXT-10 / FR-SEC-03。</p>
+  <div class="frame">
+  <div class="window w-640">
+    <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">解压报告 · legacy-disk.img</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+    <div class="dlg-body">
+      <div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap">
+        <span class="chip red">已拦截 2</span><span class="chip slate">告警 1</span><span class="chip green">成功 46,127</span>
+        <span style="margin-left:auto;font-size:12px;color:var(--on-surface-variant)">错误率 0.006% · 全部保留明细</span>
+      </div>
+      <div class="errrow"><div style="min-width:0"><div class="path">../../windows/win.ini</div><small>sanitize_path() 拒绝：包含 .. 上跳段，已重定位至档案根内写入（path-escape-detected）</small></div><span class="chip red tag">拦截</span></div>
+      <div class="errrow"><div style="min-width:0"><div class="path">C:\Users\Public\startup.bat</div><small>绝对路径条目已按相对路径重写到输出目录（FR-CMP-10）</small></div><span class="chip red tag">拦截</span></div>
+      <div class="errrow warnl"><div style="min-width:0"><div class="path">setup.exe · tools/patch.cmd</div><small>可执行内容告警：解压后可在资源管理器中查看，不会自动运行（FR-SEC-08）</small></div><span class="chip slate tag">告警</span></div>
+    </div>
+    <div class="dlg-foot" style="justify-content:space-between"><button class="btn ghost">复制诊断信息</button><span style="display:flex;gap:8px"><button class="btn outline">导出日志</button><button class="btn primary">完成</button></span></div>
+  </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: settings ============ -->
+<section class="block" id="s-settings">
+  <h2>设置窗口（独立窗口 · TabBar）</h2>
+  <p class="desc">页签改为现代胶囊式（选中=primary_container 药丸，不再用下划线+基线）；设置行零分割线，靠 12px 纵向呼吸分组。「即改即生效」由 Preferences watch 驱动。可点击页签切换查看「压缩」页。</p>
+  <div class="frame">
+  <div class="window w-860" id="settings">
+    <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">设置 – AuroraZip</span><span class="caps"><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+    <div class="tabs" id="tabs">
+      <div class="tab">常规</div><div class="tab on">主题与语言</div><div class="tab">压缩</div><div class="tab">解压</div><div class="tab">关联与右键</div><div class="tab">高级</div>
+    </div>
+    <div style="padding:16px 26px;min-height:390px">
+      <div class="spanel">
+        <div class="setrow"><div class="sl">外观主题<small>跟随系统时随 Windows 深浅色实时切换，无需重启</small></div><span class="seg"><span>浅色</span><span>深色</span><span class="on">跟随系统</span></span></div>
+        <div class="setrow"><div class="sl">界面语言<small>即改即生效；当前 zh-CN，词条缺失自动回落 en</small></div><span class="fake-sel">简体中文 ▾</span></div>
+        <div class="setrow"><div class="sl">强调色<small>当前采用品牌默认明蓝；自定义将重算容器色阶梯与对比度校验</small></div><span class="field" style="width:158px"><span class="val">#3B82F6</span><i style="width:16px;height:16px;border-radius:6px;background:#3B82F6;margin-left:auto"></i></span></div>
+        <div class="setrow"><div class="sl">减弱动效<small>开启后所有过渡使用一步到位（联动系统「动画效果」开关）</small></div><span class="sw"><i></i></span></div>
+        <div class="setrow"><div class="sl">高密度列表<small>条目行高 32 → 26；默认关闭以保证触控命中</small></div><span class="sw"><i></i></span></div>
+      </div>
+      <div class="spanel" hidden>
+        <div class="setrow"><div class="sl">默认压缩级别<small>向导与右键快速压缩使用；级别语义对齐 7-Zip</small></div><span class="fake-sel">5 · 均衡 ▾</span></div>
+        <div class="setrow"><div class="sl">默认容器格式<small>拖入未指定格式时使用</small></div><span class="fake-sel">7z ▾</span></div>
+        <div class="setrow"><div class="sl">固实压缩<small>7z 默认开启；zip 默认关闭（跨平台兼容优先）</small></div><span class="sw on"><i></i></span></div>
+        <div class="setrow"><div class="sl">并行线程<small>0 表示自动 = 物理核心数；字典过大时引擎会提示下调</small></div><span class="fake-sel">自动（12）▾</span></div>
+        <div class="setrow"><div class="sl">写入 UTF-8 文件名<small>新建 zip 一律带 UTF-8 标志位（FR-FMT-07）</small></div><span class="sw on"><i></i></span></div>
+      </div>
+    </div>
+    <div class="statusbar"><span>更改自动保存</span><span class="push">便携模式：配置存于程序目录</span></div>
+  </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: empty ============ -->
+<section class="block" id="s-empty">
+  <h2>空态 · 首次运行</h2>
+  <p class="desc">48dp 单色线性图标 + 一句话引导 + 主/次操作 + 最近档案胶囊（填充式，无描边）。</p>
+  <div class="frame">
+  <div class="window w-860">
+    <div class="titlebar"><svg class="appicon" viewBox="0 0 22 22"><use href="#i-app"/></svg><span class="tt">AuroraZip</span><span class="caps"><span>—</span><span>□</span><span class="x"><svg viewBox="0 0 22 22" style="width:11px;height:11px"><use href="#i-close"/></svg></span></span></div>
+    <div class="toolbar"><span class="field" style="margin-left:auto;width:236px;border-radius:99px"><svg viewBox="0 0 22 22"><use href="#i-search"/></svg>搜索…</span><button class="tbtn"><svg viewBox="0 0 22 22"><use href="#i-gear"/></svg></button></div>
+    <div class="empty">
+      <svg viewBox="0 0 22 22"><use href="#i-archive"/></svg>
+      <h3>打开一个档案开始</h3>
+      <p>支持 7z、zip、tar、gz、xz、zstd、RAR（仅解压）等 40+ 格式</p>
+      <div class="btns"><button class="btn primary"><svg viewBox="0 0 22 22"><use href="#i-archive"/></svg>打开档案…</button><button class="btn outline"><svg viewBox="0 0 22 22"><use href="#i-add"/></svg>新建压缩包</button></div>
+      <div class="recent-h">最近使用</div>
+      <div class="recent"><span>photos-2026.7z</span><span>backup.zip</span><span>项目归档.tar.gz</span><span>+ 查看全部</span></div>
+    </div>
+    <div class="statusbar"><span>拖拽档案到窗口，或从资源管理器右键菜单操作</span></div>
+  </div>
+  </div>
+</section>
+
+<!-- ============ SECTION: tokens ============ -->
+<section class="block" id="s-tokens">
+  <h2>设计令牌面板</h2>
+  <p class="desc">v2 令牌修订：色板与字阶沿用 06-visual.md；圆角、控件尺寸、描边策略为本次扁平化后的新标定。实现时直接映射到 aurora <code>ColorRoles</code> / <code>TypeScale</code> / <code>SpacingScale</code> / <code>ShapeScale</code>。</p>
+
+  <div class="panel" style="margin-bottom:16px">
+    <h3>COLOR ROLES · 浅色 / 深色（沿用标定）</h3>
+    <div class="swgrid">
+      <div class="sw-cell" style="background:#3B82F6;color:#fff">primary<b>#3B82F6 / #60A5FA</b></div>
+      <div class="sw-cell" style="background:#DBEAFE;color:#1E3A8A">primary_container<b>#DBEAFE / #1E3A5F</b></div>
+      <div class="sw-cell" style="background:#0891B2;color:#fff">tertiary<b>#0891B2 / #38BDF8</b></div>
+      <div class="sw-cell" style="background:#DC2626;color:#fff">error<b>#DC2626 / #F87171</b></div>
+      <div class="sw-cell" style="background:#16A34A;color:#fff">success (ext)<b>#16A34A / #4ADE80</b></div>
+      <div class="sw-cell" style="background:#D97706;color:#fff">warning (ext)<b>#D97706 / #FBBF24</b></div>
+      <div class="sw-cell" style="background:#FFFFFF;color:#17181C;box-shadow:inset 0 0 0 1px rgba(20,22,40,.06)">surface<b>#FFFFFF / #17181C</b></div>
+      <div class="sw-cell" style="background:#F7F8FB;color:#17181C">container_low<b>#F7F8FB / #1A1B21</b></div>
+      <div class="sw-cell" style="background:#F2F3F7;color:#17181C">container<b>#F2F3F7 / #1F2128</b></div>
+      <div class="sw-cell" style="background:#EBEDF3;color:#17181C">container_high<b>#EBEDF3 / #252830</b></div>
+      <div class="sw-cell" style="background:#E4E7EF;color:#17181C">container_highest<b>#E4E7EF / #2C3040</b></div>
+      <div class="sw-cell" style="background:#17181C;color:#fff">on_surface<b>#17181C / #ECEDEF</b></div>
+      <div class="sw-cell" style="background:#646875;color:#fff">on_surface_variant<b>#646875 / #A6AAB8</b></div>
+      <div class="sw-cell" style="background:#EDEEF4;color:#17181C">surface_variant（填充控件底）<b>#EDEEF4 / #262933</b></div>
+      <div class="sw-cell" style="background:#2563EB;color:#fff">focus_ring<b>#2563EB / #93C5FD</b></div>
+      <div class="sw-cell" style="background:linear-gradient(135deg,#38BDF833,#60A5FA33),#1B1D25;color:#ECEDEF">outline_variant<b>已退役：布局不再用描边</b></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h3>TYPE SCALE · 启用档位</h3>
+      <div class="mini specimen">
+        <p style="font-size:22px">title_large 22 / 400 —— 空态与关于页</p>
+        <p style="font-size:16px;font-weight:500">title_medium 16 / 500 —— 对话框标题、向导步骤</p>
+        <p style="font-size:14px;font-weight:500">title_small 14 / 500 · label_large 14 / 500 —— 按钮、页签</p>
+        <p style="font-size:14px">body_medium 14 / 400 —— 默认档：列表、表单、菜单</p>
+        <p style="font-size:12px;color:var(--on-surface-variant)">body_small 12 · label_medium 12/500 —— 状态栏、表头、徽标</p>
+        <p style="font-size:11px;font-weight:500">label_small 11/500 —— 角标计数</p>
+        <p style="font-size:12px;color:var(--on-surface-variant)">display_* / headline_* 全部禁用（工具软件克制）</p>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>SHAPE · SPACING（v2 修订）</h3>
+      <div class="mini">
+        <div style="display:flex;gap:14px;align-items:center;margin-bottom:16px">
+          <span style="width:46px;height:32px;background:var(--sc-container);border-radius:8px;display:grid;place-items:center;font-size:11px;color:var(--on-surface-variant)">8</span>
+          <span style="width:58px;height:36px;background:var(--sc-container);border-radius:12px;display:grid;place-items:center;font-size:11px;color:var(--on-surface-variant)">12</span>
+          <span style="width:74px;height:44px;background:var(--sc-container);border-radius:16px;display:grid;place-items:center;font-size:11px;color:var(--on-surface-variant)">16</span>
+          <span style="font-size:12px;color:var(--on-surface-variant)">按钮/列表行 8 · 卡片/浮层 12 · 窗口/对话框 16</span>
+        </div>
+        <div class="sizes">
+          <i style="width:4px;height:14px"></i><i style="width:8px;height:14px"></i><i style="width:12px;height:14px"></i><i style="width:16px;height:14px"></i><i style="width:24px;height:14px"></i>
+          <span style="font-size:12px;color:var(--on-surface-variant);margin-left:4px">4 / 8 / 12 / 16 / 24（4dp 网格）</span>
+        </div>
+        <p style="font-size:12px;color:var(--on-surface-variant);margin-top:14px">控件高 32 · 列表行 32 · 任务行 44 · 工具栏 48 · 高密度档 26</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <h3>CONTROLS · 按钮状态矩阵（primary）与填充式次级</h3>
+    <div class="states-demo">
+      <div class="stack" style="align-items:flex-start"><button class="btn">Default</button><span style="font-size:11px;color:#7C8294">默认</span></div>
+      <div class="stack" style="align-items:flex-start"><button class="btn hover-demo">Hover</button><span style="font-size:11px;color:#7C8294">叠色 4% · 100ms</span></div>
+      <div class="stack" style="align-items:flex-start"><button class="btn press-demo">Pressed</button><span style="font-size:11px;color:#7C8294">叠色 8%</span></div>
+      <div class="stack" style="align-items:flex-start"><button class="btn focus-demo">Focus</button><span style="font-size:11px;color:#7C8294">2dp 环 · 唯一允许的"线"</span></div>
+      <div class="stack" style="align-items:flex-start"><button class="btn dis">Disabled</button><span style="font-size:11px;color:#7C8294">α 35%</span></div>
+      <div style="border-left:1px solid #2A2D38;padding-left:18px;display:flex;gap:14px;flex-wrap:wrap">
+        <div class="stack"><button class="btn outline">Tonal 次级</button><span style="font-size:11px;color:#7C8294">填充代替描边</span></div>
+        <div class="stack"><button class="btn text-danger">危险文字档</button><span style="font-size:11px;color:#7C8294">无底无框</span></div>
+        <div class="stack"><button class="btn primary" style="border-radius:99px">胶囊主按钮</button><span style="font-size:11px;color:#7C8294">可选变体</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <h3>ICON REGISTRY · 语义名（ASCII snake_case）</h3>
+    <div class="icons">
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-add"/></svg><span>archive_add</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-extract"/></svg><span>archive_extract</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-archive"/></svg><span>archive_folder</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-file"/></svg><span>file</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-dir"/></svg><span>folder_open</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-search"/></svg><span>search</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-gear"/></svg><span>settings</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-task"/></svg><span>task_center</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-check"/></svg><span>check</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-warn"/></svg><span>warning</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-error"/></svg><span>error</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-info"/></svg><span>info</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-lock"/></svg><span>lock</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-vol"/></svg><span>volume_split</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-theme"/></svg><span>theme_toggle</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-close"/></svg><span>close</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-chev"/></svg><span>chevron_right</span></div>
+      <div class="ic"><svg viewBox="0 0 22 22"><use href="#i-recent"/></svg><span>recent</span></div>
+    </div>
+    <p style="font-size:11px;color:#7C8294;margin-top:10px">线宽 1dp · 导航/工具栏 20 · 行内 16 · 空态 48；上表以 Segoe Fluent Icons 字形为基准绘制近似稿，接入时按子集实测校准。</p>
+  </div>
+</section>
+
+<footer class="board">AuroraZip UI 设计稿 v2（扁平现代修订）· 基线 codespec/specification/06-visual.md · 演示内容均为示例数据 · 2026-12-06</footer>
+
+<script>
+/* SECTION: nav scrollspy */
+(function(){
+  var links=document.querySelectorAll('#navbar a');
+  var secs=[].slice.call(document.querySelectorAll('section.block'));
+  function spy(){
+    var y=window.scrollY+120,cur=secs[0].id;
+    secs.forEach(function(s){ if(s.offsetTop<=y) cur=s.id; });
+    links.forEach(function(a){ a.classList.toggle('on',a.getAttribute('href')==='#'+cur); });
+  }
+  window.addEventListener('scroll',spy,{passive:true});spy();
+})();
+/* SECTION: wizard steps */
+(function(){
+  var steps=document.querySelectorAll('#stepper .step');
+  steps.forEach(function(st){st.addEventListener('click',function(){
+    var n=+st.dataset.s;
+    steps.forEach(function(s2){s2.classList.remove('cur');if(+s2.dataset.s<n)s2.classList.add('done');else s2.classList.remove('done');});
+    st.classList.add('cur');
+    document.querySelectorAll('#wizard .wpanel').forEach(function(p){p.hidden=+p.dataset.p!==n;});
+  });});
+})();
+/* SECTION: settings tabs */
+(function(){
+  var tabs=document.querySelectorAll('#tabs .tab'),panels=document.querySelectorAll('#settings .spanel');
+  tabs.forEach(function(t){t.addEventListener('click',function(){
+    tabs.forEach(function(x){x.classList.remove('on')});t.classList.add('on');
+    var idx=(t.textContent==='压缩')?1:0;
+    panels.forEach(function(p,j){p.hidden=j!==idx;});
+  });});
+})();
+</script>
+</body>
+</html>
