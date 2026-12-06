@@ -1,0 +1,53 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "20",
+        "AZ_BUILD_CLI": "ON",
+        "AZ_BUILD_GUI": "ON",
+        "AZ_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "vs-x64",
+      "displayName": "MSVC x64 (aurora from GitHub)",
+      "description": "Fetches https://github.com/polaris-ni/aurora.git @ dev-1.0.0-alpha.12",
+      "inherits": "base",
+      "generator": "Visual Studio 18 2026",
+      "architecture": { "value": "x64", "strategy": "set" }
+    },
+    {
+      "name": "vs-x64-local",
+      "displayName": "MSVC x64 (local aurora source tree)",
+      "description": "Uses an existing aurora checkout; override AZ_AURORA_SOURCE_DIR as needed",
+      "inherits": "base",
+      "generator": "Visual Studio 18 2026",
+      "architecture": { "value": "x64", "strategy": "set" },
+      "cacheVariables": { "AZ_AURORA_SOURCE_DIR": "D:/Projects/CLionProjects/aurora" }
+    },
+    {
+      "name": "ninja-x64",
+      "displayName": "Ninja + MSVC x64",
+      "inherits": "base",
+      "generator": "Ninja Multi-Config"
+    }
+  ],
+  "buildPresets": [
+    { "name": "vs-x64", "configurePreset": "vs-x64", "configuration": "Release" },
+    { "name": "vs-x64-local", "configurePreset": "vs-x64-local", "configuration": "Release" },
+    { "name": "ninja-x64", "configurePreset": "ninja-x64", "configuration": "Release" }
+  ],
+  "testPresets": [
+    {
+      "name": "vs-x64-local",
+      "configurePreset": "vs-x64-local",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
