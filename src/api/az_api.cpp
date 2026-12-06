@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "az/engine.h"
 #include "az/jobspec.h"
 #include "az/version.h"
 
@@ -97,6 +98,7 @@ az_status az_last_error(az_error_info *err_out) {
 }
 
 az_status az_job_execute(const char *jobspec_json, az_error_info *err_out, az_task *task_out) {
+    az::engine_init();  // install product + third-party codecs once (idempotent)
     clear(err_out);
     if (task_out != nullptr) {
         *task_out = nullptr;

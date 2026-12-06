@@ -49,16 +49,42 @@ enable_testing()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(AddAurora)
 
+# ---- 压缩算法第三方库（容器语义仍归 az_core，见 AZ-DES-03）------------------
+option(AZ_WITH_THIRDPARTY_CODECS "Link battle-tested codec libraries (zlib/bzip2/zstd/lz4)" ON)
+set(AZ_CODEC_COMPILE_DEFS "")
+if (AZ_WITH_THIRDPARTY_CODECS)
+    include(AddThirdParty)
+endif ()
+
 # ---- 引擎层：零 aurora 依赖 ------------------------------------------------
 add_library(az_core STATIC
         src/core/version.cpp
         src/core/jobspec.cpp
         src/core/error.cpp
+        src/core/engine.cpp
         src/core/codec/codec.cpp
+        src/core/codec/backend_thirdparty.cpp
         src/core/format/format.cpp)
 target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(az_core PUBLIC cxx_std_20)
 target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
+
+if (TARGET "${AZ_ZLIB_TARGET}")
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_ZLIB=1)
+    target_link_libraries(az_core PRIVATE "${AZ_ZLIB_TARGET}")
+endif ()
+if (TARGET "${AZ_BZIP2_TARGET}")
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_BZIP2=1)
+    target_link_libraries(az_core PRIVATE "${AZ_BZIP2_TARGET}")
+endif ()
+if (TARGET "${AZ_ZSTD_TARGET}")
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_ZSTD=1)
+    target_link_libraries(az_core PRIVATE "${AZ_ZSTD_TARGET}")
+endif ()
+if (TARGET "${AZ_LZ4_TARGET}")
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_LZ4=1)
+    target_link_libraries(az_core PRIVATE "${AZ_LZ4_TARGET}")
+endif ()
 
 add_library(az_pa STATIC src/pa/platform.cpp)
 target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

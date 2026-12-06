@@ -2,6 +2,7 @@
 /// @brief Engine-owned codec + format registry tests (the layer that must not depend
 ///        on aurora -- codespec/DESIGN.md AZ-DES-03, AGENTS.md rule 1).
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -110,6 +111,65 @@ void test_slug_round_trip() {
 
 }  // namespace
 
+namespace {
+
+/// @brief Round-trip a buffer through whichever registry backend answers.
+///
+/// Runs against whatever third-party links are present (AZ_HAVE_* at az_core build
+/// time); a missing backend simply skips. This is why the test queries the registry
+/// instead of including third-party headers itself.
+void round_trip(az::codec::Algorithm algo, int level, const char *what) {
+    az::codec::register_builtins();
+    az::codec::register_thirdparty();
+    const az::codec::Backend *backend = az::codec::Registry::instance().find(algo);
+    if (backend == nullptr) {
+        std::printf("  skip %s (backend not linked)\n", what);
+        return;
+    }
+    expect(backend->caps.can_encode && backend->caps.can_decode, what);
+
+    // Incompressible-ish but small: round-trip correctness must not depend on
+    // whether the payload actually shrinks.
+    std::vector<uint8_t> data;
+    for (int i = 0; i < 70000; ++i) {
+        data.push_back(static_cast<uint8_t>((i * 31 + (i >> 8)) & 0xFF));
+    }
+    for (int i = 0; i < 4000; ++i) {
+        data.push_back(static_cast<uint8_t>(i & 0x7F));
+    }
+
+    std::vector<uint8_t> packed;
+    auto encoder = backend->create_encoder(level);
+    expect(static_cast<bool>(encoder), "backend encoder builds");
+    if (!encoder.ok()) {
+        return;
+    }
+    const std::size_t half = data.size() / 2;
+    expect(encoder.value()->push(data.data(), half, packed).ok(), "encoder push half");
+    expect(encoder.value()->push(data.data() + half, data.size() - half, packed).ok(), "encoder push rest");
+    expect(encoder.value()->finish(packed).ok(), "encoder finish");
+
+    std::vector<uint8_t> unpacked;
+    auto decoder = backend->create_decoder();
+    expect(static_cast<bool>(decoder), "backend decoder builds");
+    if (!decoder.ok()) {
+        return;
+    }
+    // Feed in awkward small chunks to exercise the streaming paths.
+    for (std::size_t off = 0; off < packed.size(); off += 9973) {
+        const std::size_t n = std::min<std::size_t>(9973, packed.size() - off);
+        auto fed = decoder.value()->push(packed.data() + off, n, unpacked, data.size() + 1);
+        if (!fed.ok()) {
+            expect(false, "decoder push");
+            return;
+        }
+    }
+    expect(decoder.value()->finish(unpacked).ok(), "decoder finish");
+    expect(unpacked == data, "third-party round trip is lossless");
+}
+
+}  // namespace
+
 /// @brief Test entry.
 /// @return Number of failed assertions.
 auto main() -> int {
@@ -119,6 +179,11 @@ auto main() -> int {
     test_probe_magic();
     test_rar_cannot_be_created();
     test_slug_round_trip();
+
+    round_trip(az::codec::Algorithm::Deflate, 5, "deflate");
+    round_trip(az::codec::Algorithm::BZip2, 5, "bzip2");
+    round_trip(az::codec::Algorithm::Zstd, 5, "zstd");
+    round_trip(az::codec::Algorithm::Lz4, 3, "lz4");
 
     if (g_failures == 0) {
         std::printf("utest_codec: all checks passed\n");

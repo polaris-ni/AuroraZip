@@ -118,12 +118,20 @@ class Registry {
     std::vector<std::unique_ptr<Backend>> backends_;
 };
 
-/// @brief Install the built-in backends that need no third_party source.
+/// @brief Install the first-party backends that need no third_party source.
 ///
-/// Idempotent; called from engine initialization. `store` is complete, the rest are
-/// registered as decode-capable placeholders until their third_party links land
-/// (TASK.md T1.3/T1.4), so capability queries answer honestly instead of pretending.
+/// Idempotent. `store` is complete and self-contained; the heavy single-stream
+/// algorithms come from register_thirdparty() below, so capability queries always
+/// answer honestly about what is actually linked into this build.
 void register_builtins();
+
+/// @brief Install third-party algorithm backends (zlib/bzip2/zstd/lz4).
+///
+/// Implemented in src/core/codec/backend_thirdparty.cpp, guarded per library by the
+/// AZ_HAVE_* defines from cmake/AddThirdParty.cmake. Containers stay product code;
+/// only the single-stream algorithms come from battle-tested libraries. These are
+/// not aurora headers -- invariant I-1 is unaffected. Call after register_builtins().
+void register_thirdparty();
 
 /// @brief CRC32 over a buffer (IEEE 802.3, same polynomial as zip/gzip).
 /// @param data Bytes to hash.

@@ -70,7 +70,7 @@ zipcore 自带工作线程池（不依赖 aurora 的线程池，保持零依赖�
 
 ### AZ-DES-03 · 引擎与 aurora 的边界
 
-aurora `core/compression.h` 只提供 gzip/zlib/deflate 字节流**解码**注册表（内置 wuffs 解码器，`can_compress()` 恒假，无 zip 容器语义）。结论：**zipcore 自持完整的容器与编解码栈**，不与该注册表耦合；HTTP `Content-Encoding` 等 aurora 内消费方与本产品互不影响。aurora 在产品中只承担：GUI 全套、CLI 的 argv 解析（`au::cli`）、JSON 值容器（`au::json`，CLI `--json` 输出与 JobSpec 序列化）、i18n/theming/preferences/拖放/剪贴板/文件对话框/系统通知/最近文档等平台门面。
+aurora `core/compression.h` 只提供 gzip/zlib/deflate 字节流**解码**注册表（内置 wuffs 解码器，`can_compress()` 恒假，无 zip 容器语义）。结论：**容器语义与任务/加密/流水线由 zipcore 自研；单流压缩算法接入成熟第三方库**（zlib deflate、bzip2、zstd、lz4，经 `cmake/AddThirdParty.cmake` 引入，注册进产品自己的 `az::codec::Registry`；LZMA/LZMA2 走 7z SDK、br 走 brotli，接入时机见 TASK.md T1.3/T1.4）。zipcore 不耦合 aurora 的注册表；HTTP `Content-Encoding` 等 aurora 内消费方与本产品互不影响。第三方库均非 aurora 头文件，引擎边界（不变量 I-1）不受影响，由 `tools/check_core_layer_boundary.py` 静态门禁持续证明。aurora 在产品中只承担：GUI 全套、CLI 的 argv 解析（`au::cli`）、JSON 值容器（`au::json`，CLI `--json` 输出与 JobSpec 序列化）、i18n/theming/preferences/拖放/剪贴板/文件对话框/系统通知/最近文档等平台门面。许可登记见 `LICENSES/third-party-notices.md`（AGENTS.md 规则 13）。
 
 ### AZ-DES-04 · 交付物形态
 
