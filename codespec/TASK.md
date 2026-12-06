@@ -1,0 +1,108 @@
+# AuroraZip 开发任务清单（TASK.md）
+
+> 依据：[SPEC.md](SPEC.md)（需求基线 V1.3）+ [codespec/](codespec/DESIGN.md)（软件设计）。
+> 里程碑口径沿用 SRS §9：M0 设计验证 → M1 MVP（P0 全量）→ M2 完整版（P1）→ M3 扩展版（P2 + macOS/Linux）。
+> 用法：勾选推进；每任务标注需求编号（验证见 [codespec/TRACEABILITY.md](codespec/TRACEABILITY.md)）与设计落点。
+
+## T0 · 仓库与工程骨架（M0）
+
+- [ ] T0.1 目录骨架：`include/az/`、`src/core/`、`src/api/`、`src/cli/`、`src/gui/`、`src/shell/`、`src/pa/`、`tests/`、`third_party/`、`cmake/`、`tools/`（落点：codespec/DESIGN.md §5）
+- [ ] T0.2 CMake 工程：接入 aurora（`find_package(Aurora)` 安装态 + `add_subdirectory` 联调态双模式）、对象库分组（core/api/cli/gui/shell）、x64/ARM64 × MSVC/Clang 预设（落点：04 §6.1；FR-DEP-01）
+- [ ] T0.3 CI 流水线：构建 + ctest + 分层门禁脚本（引擎禁 include aurora 头等，I-1/I-2）、覆盖率统计口径 `src/core/**`（FR-* / NFR-MNT）
+- [ ] T0.4 合规骨架：`LICENSES/` 第三方许可文本、SBOM 生成（cyclonedx）、MIT 头（NFR-LEG / 04 §6.5）
+
+## T1 · 核心引擎 zipcore（M0 PoC → M1 主体）
+
+- [ ] T1.1 基础件：`Result<T>`/错误码表/`EventStream`/日志通道（01 §1、ARCH §5/§6）
+- [ ] T1.2 格式注册表与 `IArchiveReader/IArchiveWriter`、`FormatCaps`、`probe()` 嗅探（01 §2 AZ-CORE-01/02；FR-FMT-01/04/05）
+- [ ] T1.3 7z 读写（LZMA/LZMA2/BCJ2/solid，集成 7z SDK 默认轨）（FR-FMT-01/03；01 §3.1 双轨）
+- [ ] T1.4 zip 读写（Deflate/BZip2、UTF-8 标志、ZIP64）（FR-FMT-01/07；01 §8）
+- [ ] T1.5 tar 族 + 单流 gz/xz/zst/bz2 读写（FR-FMT-01/08；01 §2）
+- [ ] T1.6 解压宽格式集 reader（cab/iso/wim/chm/nsis/inno/dmg/rpm/deb/vhd… 按附录 A 分批）（FR-FMT-05，P1 项可滑入 M2）
+- [ ] T1.7 RAR4/RAR5 解压（unRAR 只读，无 writer 注册）（FR-FMT-04）
+- [ ] T1.8 压缩流水线：两级并行、solid 分组、有界队列背压、预扫描估算（FR-CMP-01…04/13；01 §3）
+- [ ] T1.9 档案更新五模式（add/update/sync/delete/copy）（FR-CMP-09；01 §3.2）
+- [ ] T1.10 输入侧：通配、列表文件 @listfile（10 万行 ≤2 s）、链接策略（FR-CMP-05/08/11）
+- [ ] T1.11 解压侧：智能解压判据、覆盖策略机、暂停/取消状态机（≤1 s）、尽力恢复（FR-EXT-01…07；01 §4）
+- [ ] T1.12 代码页处理：UTF-8 标志→启发式（置信度 0.85）→ANSI，`--codepage` 显式指定（FR-EXT-04；01 §7）
+- [ ] T1.13 I/O 层：缓冲/分卷 VolumeStream/临时目录与空间预检/UNC 与占位符（FR-FMT-02/06；01 §6/§8）
+- [ ] T1.14 交互事件机制 AZ-CORE-05（NeedsPassword/NeedsOverwrite/NeedsCodepage）（01 §5、ARCH §3.1）
+- [ ] T1.15 工具集：benchmark/批量哈希/完整性测试/zip 修复/注释读写（FR-TOOL-01…07；01 §10）
+
+## T2 · 安全（与 T1 并行，M1 门槛）
+
+- [ ] T2.1 7z AES-256 + 头部加密；zip AE-1/AE-2 写入；ZipCrypto 仅读+告警（FR-SEC-01/02；05 §1）
+- [ ] T2.2 路径净化单点 `sanitize_path()` + 安全样本集 100% 拦截 CI 门禁（FR-SEC-03；05 §3）
+- [ ] T2.3 `SecureBuffer` 密码生命周期 + 日志/转储/事件流排除审计（FR-SEC-05；05 §4、I-4）
+- [ ] T2.4 CSPRNG 接入 pa 层（SRS §3.4）
+- [ ] T2.5 P1/P2：密码强度指示、可执行告警清单、DPAPI 密码库、临时擦除（FR-SEC-04/06/07/08；05 §2/§5/§6/§7）
+
+## T3 · azapi 适配层（M1）
+
+- [ ] T3.1 C ABI：`az_job_from_json/validate/execute/cancel/answer`、句柄与 UTF-8 约定（ARCH §3.2）
+- [ ] T3.2 JobSpec Schema `az.jobspec.v1` 评审冻结 + 双向序列化器（DESIGN AZ-DES-01）
+- [ ] T3.3 COM 薄封装（供 azshext）（ARCH §3.2）
+
+## T4 · CLI（M1）
+
+- [ ] T4.1 au::cli 声明表（动作互斥组 + 12 动作 + 18 选项）+ `validate(spec)`（02 §2/§3；FR-CLI-01/02）
+- [ ] T4.2 规则校验层：连写首位动作、末位取值复检、last-wins 告警、`--no-` 别名对（02 §2 表；SRS 6.1 规则二/三/四）
+- [ ] T4.3 退出码映射表 + 全码触发用例（FR-CLI-03；02 §5）
+- [ ] T4.4 密码三途径（交互回显禁用/--password-file/-p WARN）（FR-CLI-04；02 §6）
+- [ ] T4.5 @listfile、--stdin/--stdout、--json（schema 版本化）、--progress/--log（FR-CLI-05/06/07；02 §4）
+- [ ] T4.6 UTF-8 控制台输出与 UTF-8 argv 重取（FR-CLI-09）
+- [ ] T4.7 短指令保留字登记表 `docs/cli-reserved.md`（02 §3；SRS 规则六）
+- [ ] T4.8 AURORAZIP_OPTIONS 注入（P2）（FR-CLI-10；02 §7）
+- [ ] T4.9 GUI/CLI 一致性回归：双路径 SHA-256 对比进 CI（FR-CLI-08；02 §8）
+
+## T5 · GUI（M1）
+
+- [ ] T5.1 应用骨架：App 启动、单实例、关窗闸门、主题钉档与跟随系统（03 §1；FR-GUI-08）
+- [ ] T5.2 主窗口布局：侧栏 TreeView + 条目区 Splitter + 详情面板（03 §2；FR-GUI-01）
+- [ ] T5.3 LazyList 虚拟列表 + 排序 permutation + 增量搜索（10 万条目验收）（03 §3 AZ-GUI-02；FR-GUI-02）
+- [ ] T5.4 压缩向导（Stepper 分区 + CLI 命令反显 + 高级折叠）（03 §4；FR-GUI-04）
+- [ ] T5.5 任务中心 TaskDock（进度/ETA/暂停/取消/并发队列）（03 §5；FR-GUI-05）
+- [ ] T5.6 密码弹窗/覆盖对话框（交互事件对接，双错误码文案）（03 §4；FR-EXT-09/03）
+- [ ] T5.7 拖出即解压/拖入即压缩（begin_system_drag + on_drop）（03 §4；FR-GUI-03）
+- [ ] T5.8 错误汇总面板 + 通知（1000 文件零丢失聚合器）（03 §5；FR-EXT-10）
+- [ ] T5.9 设置中心全页签（关联/右键/路径/线程/语言/主题）（03 §6；FR-GUI-07）
+- [ ] T5.10 i18n：MessageId 词表（zh-CN/en），语言即改即生效（03 §7；FR-GUI-09、NFR-L10N）
+- [ ] T5.11 无障碍：键盘链 + UIA 语义 + 对比度令牌（03 §7；FR-GUI-12、NFR-ACC）
+- [ ] T5.12 P1：预览窗格、最近/收藏、崩溃恢复对账 UI、属性面板、空态文案（FR-GUI-06/10/11/13/14）
+
+## T6 · Shell 集成与平台层（M1）
+
+- [ ] T6.1 azshext.dll：COM 出口骨架、动态加载 azapi、explorer 内禁重活（04 §1、ARCH §1）
+- [ ] T6.2 经典右键菜单全项（含多选/混合选择 500 项无超时）（04 §2；FR-SHL-01/03）
+- [ ] T6.3 Win11 IExplorerCommand 二级 + 图标 + 回退（04 §3；FR-SHL-02）
+- [ ] T6.4 文件关联声明候选（不抢默认）+ 拖程序图标（04 §4；FR-SHL-04/05、SRS §6.3）
+- [ ] T6.5 pa 门面：时间戳/扩展属性/CSPRNG/DPAPI/通知/占位符（04 §5）
+- [ ] T6.6 P2：IPreviewHandler、任务工作进程隔离（04 §4、ARCH §1）
+
+## T7 · 部署与更新（M1 尾 → M2）
+
+- [ ] T7.1 MSI（x64/ARM64、Per-user/machine、/S 静默）+ 便携版目录包（04 §6.4；FR-DEP-01/02/03）
+- [ ] T7.2 卸载清理序（关联→COM→journal→配置询问保留）（04 §6.4；FR-DEP-05）
+- [ ] T7.3 updater 进程 + 清单验签 + 企业策略键（04 §6.4；FR-DEP-04）
+- [ ] T7.4 崩溃报告/匿名统计模块（默认关、可编译期移除）（ARCH §6；FR-DEP-06/08）
+- [ ] T7.5 包体门禁：安装包 ≤ 20 MB 构建期断言（DESIGN §7.3）
+
+## T8 · 质量与验收（贯穿）
+
+- [ ] T8.1 引擎单测 ≥ 70%，golden 交叉互解语料对（01 §9；表 2-3/8.2）
+- [ ] T8.2 互操作矩阵自动化（7-Zip/WinRAR/Bandizip/内置 zip × 格式）（SRS 8.2）
+- [ ] T8.3 模糊测试：每格式 72 h 基线（azfuzz 接入 CI 夜间）（SRS 8.4）
+- [ ] T8.4 性能基准：表 5-1 全部指标 + 三档机型 + Silesia/中文语料（01 §10、ARCH §9）
+- [ ] T8.5 安全走查与代码页样本回归进发布门槛（SRS 8.5）
+
+## T9 · M2/M3 追加项
+
+- [ ] T9.1 SFX 创建（图标/提示注入）（FR-FMT-03；01 §8）
+- [ ] T9.2 zip 分卷/恢复记录完善、格式转换、分卷合并（01 §10；FR-TOOL-05/06）
+- [ ] T9.3 NTFS ACL、注释写入、完成后动作、病毒扫描钩子（FR-CMP-07/12/14、FR-EXT-08）
+- [ ] T9.4 macOS/Linux pa 与 Shell 对应集成、同源构建矩阵扩展（04 §5/6.1；Q1 M3）
+- [ ] T9.5 繁中/日/韩语料（FR-GUI-09 P1）
+
+## 推荐推进顺序
+
+T0 → T1.1–T1.4 + T2.1–T2.4 + T3（引擎+安全+ABI 是其余一切的依赖根）→ T4 与 T5 并行（一致性回归 T4.9 紧随其后）→ T6 → T7 → T8 持续。每里程碑出口标准按 SRS 表 9-1。

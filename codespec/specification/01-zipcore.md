@@ -1,0 +1,143 @@
+# 分册 01 · 核心引擎 zipcore 设计
+
+> 上位：[../DESIGN.md](../DESIGN.md)、[../ARCHITECTURE.md](../ARCHITECTURE.md)。
+> 覆盖需求：FR-FMT-*、FR-CMP-*、FR-EXT-*（引擎侧）、SRS §7。
+> 不变量：零 UI 依赖（I-1）；一切失败经 `Result<T>`（无异常跨 ABI）。
+
+---
+
+## 1 内部结构
+
+```text
+src/core/
+  include/az/
+    jobspec.h  task.h  events.h  error.h  result.h
+    format/    # 容器抽象与注册表
+    codec/     # 算法封装
+    crypto/    # 加解密（分册 05）
+    fs/        # 路径净化、通配、代码页、长路径、链接策略
+    io/        # 缓冲流、分卷流、临时空间、进度计量
+  format/  codec/  fs/  io/  task/   # 实现
+```
+
+目录布局镜像 aurora 的「公共头只放声明、实现下沉 src/」约束（aurora:SPECIFICATIONS.md §4.3）。
+
+## 2 容器抽象与格式注册表（FR-FMT）
+
+### AZ-CORE-01 · 双向抽象
+
+```cpp
+// 读侧
+class IArchiveReader {
+public:
+  virtual Result<std::vector<EntryInfo>> list() = 0;          // 条目元信息
+  virtual Result<DecompressSink> open_entry(size_t idx, const PasswordRef&) = 0;
+  virtual Result<ArchiveMeta> meta() const = 0;               // -i/--info 数据源
+  virtual bool supports_repair() const;
+};
+// 写侧
+class IArchiveWriter {
+public:
+  virtual Result<void> add(const EntryInfo&, ByteReader&) = 0;
+  virtual Result<void> finish() = 0;                          // 中央目录/收尾
+};
+```
+
+`FormatRegistry` 以字符串格式 ID 注册（`7z/zip/tar/gz/…`），嗅探入口 `probe(header_bytes, path_hint)` 按魔数→扩展名次序。设计与 aurora `core/compression.h` 的注册表同构但相互独立（DESIGN.md AZ-DES-03 结论）。
+
+- **RAR 只有 reader 实现**，注册表类型系统上不存在 `rar` 的 writer 条目——「不支持创建 RAR」（SRS 表 3-4/Q5）在结构上不可表达，而非运行时拒绝。
+- 解压宽格式集（FR-FMT-05 附录 A 的 40 余种）多数只注册 reader。
+
+### AZ-CORE-02 · 能力矩阵
+
+每个格式以 `FormatCaps` 声明能力：`can_encrypt_content / can_encrypt_names / solid / volumes / metadata_acl / max_entry / streaming`。上层（向导、CLI 参数校验）据此做参数合法性预检——如 `-p` 对 tar 报 `option-unsupported-for-format`（退出码 7）。
+
+## 3 压缩流水线（FR-CMP）
+
+### 3.1 数据流
+
+```text
+枚举(通配/列表文件/链接策略) → 过滤(排除/隐藏/系统) → 预扫描(估算/内存配比)
+  → 输入调度(solid 分组 / 单文件分块) → 过滤器链(BCJ2 等按格式) → codec 并行压缩
+  → 加密层(AES-256) → 容器封装 → 输出(分卷切割/临时目录/直接目标)
+```
+
+- **两级并行**（FR-CMP-04）：多文件按 solid 块粒度并行（worker=file×chunk）；单大文件按字典窗口分块并行压缩后拼接（LZMA2 天然支持 chunk；zstd 用独立帧）。8 核加速比 ≥ 4 的目标通过「分块边界对齐压缩块 + 无共享热锁」达成；线程默认=物理核数，`-j` 可覆盖。
+- **背压**：流水线各级为有界队列（深度=线程数×2），I/O 线程与压缩线程分离，内存占用可控（NFR-PER ≤ 512 MB 稳态；1 GB 字典档在预扫描时按 `dict × threads × 1.2` 提示，FR-CMP-02）。
+- **集成/自研双轨**（SRS Q3 混合策略）：codec 层对每个算法定义 `ICodecBackend { builtin, optimized }` 两实现，编译期 feature 宏 + 运行期开关选择；MVP 全部走 builtin（7z SDK/zstd/lz4/brotli 官方实现），ARM64 NEON 与 zstd 容器打包优化在 M2 起按基准结果逐项替换。
+
+### 3.2 参数语义（对齐 7-Zip，写法走本项目规范）
+
+| JobSpec 字段 | 需求 | 默认 |
+| --- | --- | --- |
+| `format` | FR-FMT-01/02 | 按扩展名推断 |
+| `level` 0–9 + `preset fast/normal/max` | FR-CMP-01 | normal(=5) |
+| `dict` 64KB–1GB | FR-CMP-02 | 64 位均衡档 16MB |
+| `solid` bool + `solid_block` 文件数阈值 | FR-CMP-03 | 7z 开、zip 关 |
+| `threads` | FR-CMP-04 | 物理核数 |
+| `include/exclude` 通配 | FR-CMP-05 | — |
+| `store_mtime` | FR-CMP-06 | 开 |
+| `acl`(NTFS P2) / `follow_links`(P1，默认跳过并计数) | FR-CMP-07/08 | — |
+| `path_mode`：相对/去盘符，禁绝对 | FR-CMP-10 | 相对 |
+| `listfile` @语法，UTF-8/UTF-16 BOM 自动识别 | FR-CMP-11 | 10 万行 ≤ 2 s（mmap+行索引） |
+| `comment` 读写(P2) | FR-CMP-12 | — |
+| `estimate` 预扫描采样估算(P1) | FR-CMP-13 | 误差 ≤ 10% |
+| `post_action none/shutdown/sleep/exit`(P2) | FR-CMP-14 | none，触发前确认 |
+
+档案更新五模式（FR-CMP-09：add/update/sync/delete/+copy）实现为「重写出新档」与「原位追加」两条路径：zip 尾部 EOCD 重写可原位；7z 头部编码需整档重写则走临时文件+原子替换。
+
+## 4 解压流水线（FR-EXT）
+
+- **智能解压**（FR-EXT-01）：`extract_mode = smart | here | named_dir | flat`。smart 判据：列目录后统计根级条目——单根目录（目录名与档案名无关也算）→ 直接平移到目标；多根 → 建 `<档案名>/` 中转。判定只用条目名，不需读数据，O(条目数)。
+- **覆盖策略机**（FR-EXT-03）：策略枚举 `ask/skip/overwrite/rename/keep-newer`，会话级「应用到全部」；`rename` 生成 `name (2).ext`。ask 走 §AZ-CORE-05 反向交互事件。
+- **尽力恢复**（FR-EXT-07）：reader 抛 `format-corrupt` 时，task 层按条目隔离失败、记录到错误清单、继续后续条目；zip 走「目录丢失→全扫描 local header 重建」修复路径（FR-TOOL-04，能力如实上报）。
+- **暂停/取消**（FR-EXT-05）：任务状态机 `Running ⇌ Paused → Cancelling → Cancelled`；取消在块边界检查，≤ 1 s；暂停保留已压缩块。
+- **病毒扫描钩子**（FR-EXT-08，P2）：可选调用 `MpCmdRun`，超时 60 s 或不可得即跳过并 WARN，不阻断。
+- **可执行内容告警**（FR-SEC-08）：解压前按扩展名列表（可配置）产生 `Warning` 事件，GUI 汇总展示。
+
+## 5 交互事件机制（AZ-CORE-05）
+
+见 [../ARCHITECTURE.md](../ARCHITECTURE.md) §3.1。设计要点：交互点在**条目粒度**挂起（不阻塞其他任务），应答超时策略由宿主决定（CLI 非交互 `-n` 时自动应答默认值；无人值守且无 `-n` 返回退出码 1+警告）。
+
+## 6 I/O 与临时空间（SRS §7.4）
+
+- 读写均经 4 MB 环形缓冲 + 顺序预读；网络路径（UNC）自动降并发并提示 OneDrive 按需文件（`io-cloud-placeholder`，NFR-COM）。
+- 临时目录 `%TEMP%\AuroraZip\{taskid}\`（可配）；启动时清扫孤儿目录（持有互斥锁的除外）；空间预检 = 估算输出 + 最大单文件解压展开；加密任务临时文件任务结束即覆写清零（FR-SEC-07 的默认子集）。
+
+## 7 文件名代码页处理（FR-EXT-04 / SRS §7.2）
+
+优先级链：UTF-8 标志位 → 启发式检测 → 系统 ANSI 代码页。
+
+- 启发式：对候选代码页（GBK/Big5/Shift_JIS/EUC-KR）逐条解码 + 双因子打分（合法码点比例、字频模型 n-gram 匹配度）；档案级聚合取最高分，置信度 < 0.85 触发 `NeedsCodepage` 交互事件（GUI 下拉/CLI 提示，`--codepage=<cp>` 长指令可显式指定并跳过检测）。
+- 新建档案一律 UTF-8 + 标志位（FR-FMT-07）；zip 老档写 UTF-8 flag，tar 用 PAX `path` 扩展。
+- 回归样本库 `testdata/codepages/`（中日韩各 ≥ 200 档）纳入 CI（乱码率 0 验收）。
+
+## 8 容量与边界（SRS §7.3 / 7.2 表）
+
+| 项 | 实现要点 |
+| --- | --- |
+| ≥ 1 TB 档案 / ZIP64 | 全部尺寸量 `int64_t`；zip 写侧按条目数/尺寸自动升级 ZIP64 EOCD |
+| 路径 ≥ 4096 | `fs::Path` 内部统一加 `\\?\` 前缀（Win），UI 层剥回展示形态 |
+| 分卷 ≥ 100 | `VolumeStream` 写侧滚动切分（`.001/.z01`），读侧按命名模板探测邻卷，缺卷报 `io-volume-missing` |
+| SFX | 模板 exe + 7z 载荷附加段；图标/提示语资源注入经 PE 资源编辑（P1，仅 Windows） |
+| 符号链接 | 默认策略 skip+计数；`--follow-links` 时展开，展开后的写入路径仍过分册 05 §3 净化 |
+
+## 9 可测试性
+
+- 每格式 reader/writer 均有 golden 语料对（本实现 ⇄ 7-Zip 26.06 交叉互解，FR-FMT-01 验收）。
+- 模糊测试入口 `azfuzz <format> <file>`（CLI 目标之一，8.4 节每格式 72 h 基线）。
+- 覆盖率 ≥ 70%（2.4 节）统计口径限定 `src/core/**`。
+
+## 10 工具集支撑（FR-TOOL，引擎侧）
+
+| 工具 | 设计落点 |
+| --- | --- |
+| 基准测试（FR-TOOL-01，`-b`） | 合成语料（可压/不可压/混合三块）在流水线全栈跑分：压缩 MB/s、解压 MB/s，线程数参数化；结果结构体可导出 JSON/CSV；量级对照 7-Zip Benchmark 口径（同语料同档位） |
+| 批量哈希（FR-TOOL-02，`-c`） | `codec::digest` 注册表：CRC32/CRC64（容器自带复用）、MD5/SHA-1/SHA-256（7z SDK 或公共域实现）、BLAKE2sp（并行 SIMD 候选，对标 -c --algorithm=blake3 长指令，SRS 表 6-2 列 blake3 则实现 blake3，以附录为准入清单逐项对齐标准测试向量） |
+| 完整性测试（FR-TOOL-03，`-t`） | 全条目解码丢弃输出、校验 CRC/头部 MAC；损坏定位到条目索引（错误清单含偏移） |
+| zip 修复（FR-TOOL-04，P1） | reader `supports_repair()` 路径：EOCD 丢失→全文件扫 local header 重建索引→按分块重压；输出修复报告，文案不承诺全部恢复 |
+| 格式转换（FR-TOOL-05，P2） | reader→writer 流式管道（保目录结构与时间戳，参数经新 JobSpec 声明目标格式） |
+| 分卷合并（FR-TOOL-06，P2） | `VolumeStream` 读侧展开为单逻辑流 + 重切分写出 |
+| 注释查看/编辑（FR-TOOL-07，P1） | 各容器注释槽统一 `ArchiveMeta::comment`；zip 写 Extra/7z 头部注释，互操作经 WinRAR/7-Zip 抽样 |
+
+GUI 侧工具入口：基准测试窗口、哈希工具页（设置中心旁挂）、属性面板注释页；CLI 侧 `-b/-c/-t` 直接映射（分册 02 §3）。

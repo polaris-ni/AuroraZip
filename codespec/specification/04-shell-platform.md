@@ -1,0 +1,54 @@
+# 分册 04 · Shell 集成、平台层与部署
+
+> 覆盖需求：FR-SHL-01…06、FR-DEP-01…08、SRS §6.2/6.3/6.4、NFR-COM 平台侧。
+
+---
+
+## 1 azshext.dll 总则
+
+- 单 DLL 承载全部 COM 出口（IContextMenu3 / IExplorerCommand / IDropTarget / IPreviewHandler P2），注册表按能力分键指向同一模块，减少安装项。
+- 进程内**禁止**静态链引擎（../ARCHITECTURE.md §1）；仅 `LoadLibrary("azapi.dll")` 动态获取 C ABI；`DllRegisterServer` 由安装器调用。
+- 任何异常不得越过 COM 边界；菜单查询回调 O(选中数) 内返回（≤ 500 项多选无超时，FR-SHL-03：仅缓存路径指针数组，延迟到 Invoke 才物化 JobSpec）。
+
+## 2 经典右键菜单（FR-SHL-01）
+
+`IContextMenu::QueryContextMenu` 插入顶级分组项 **AuroraZip ▸**：`解压到当前位置 / 智能解压 / 解压到 "<档案名>\" / 列出并预览 / 压缩为 ZIP / 压缩为 7z / 添加到压缩包…(向导) / 测试完整性`。多选与混合选择（文件夹+文件）统一编译 JobSpec 输入集合（FR-SHL-03）。`Invoke` 执行策略（AZ-SHL-01）：轻任务（解压到指定目录、非加密）直接 `az_job_execute` 并 `SystemTray` 进度气泡；向导类与重任务 `CreateProcess` 移交 GUI（`--job <base64-jobspec>`）——explorer 进程内不长任务。
+
+## 3 Windows 11 新式菜单（FR-SHL-02）
+
+`IExplorerCommand` 双级结构：一级 4 项（智能解压/解压到…/压缩为 ZIP/添加到压缩包…），二级「更多选项」Flyout 承接全量；`GetFlags` 依选中项动态显隐（档案/文件夹/多选判定用 `SHGetPropertyForKey` 读扩展名+属性）。`IsEnabled/GetState` 缓存探测结果 100 ms 防抖。注册：`HKLM\SOFTWARE\Classes\CLSID\{...}\InprocServer32` + `Windows.ShellExt` 关联；24H2 抽样验收；注册失败或 OS < Win11 自动回退经典路径（SRS §6.2 回退要求）。Shift 调传统菜单为 OS 内建行为（「其他选项」），文案引导。
+
+## 4 文件关联与拖放（FR-SHL-04/05 / SRS §6.3）
+
+- 关联：设置中心调 `app/file_association.h`（HKCU ProgID 声明候选，**不抢默认**，符合 6.3「遵循 UserChoice 不劫持」）；双击经 URL 方案/`-k` 打开参数进入 GUI 主窗口。卸载清理见 §6.4。
+- 拖到程序图标（FR-SHL-04，P1）：`IDropTarget`（快捷方式目标）与 GUI 窗口共用「拖入即按默认设置压缩/解压」逻辑，默认值读 Preferences。
+- 预览处理器（FR-SHL-06，P2）：`IPreviewHandler` zip/7z 清单页；冲突检测：仅注册自己 ProgID 下。
+
+## 5 平台层（pa）
+
+`src/pa/` 接口 + win32/darwin/linux 实现，为 zipcore `az::pa` 注入点与 GUI/Shell 系统能力提供统一门面：文件系统扩展属性/时间戳精度、CSPRNG（`BCryptGenRandom`）、DPAPI、通知、注册表/HKCU 策略键、Defender 调用（P2）、OneDrive 占位符检测（`io-cloud-placeholder`）。macOS/Linux 在 M3 交付同源构建（Q1）：Linux 侧对应 `.desktop` + `mimeapps.list`（aurora file_association 已覆盖）、Wayland/X11 集成由 aurora Surface 承担；SFX 仅 Windows，扩展平台降级为自解压脚本模板（P2 评估）。
+
+## 6 构建与部署（FR-DEP）
+
+### 6.1 引入 aurora
+
+方式 A（发布构建）：`find_package(Aurora REQUIRED)` + `target_link_libraries(aurorazip-gui PRIVATE Aurora::aurora)`，feature 宏经 INTERFACE 自动传播；消费者自行声明 `NOMINMAX`。方式 B（联调）：`add_subdirectory` + `aurora_setup_consumer_target`，六项构建开关前置关闭（aurora:BUILD_OPTIONS.md）。CI 双矩阵：x64/ARM64（Q6 待定项以 x64 基线先行）× {MSVC, Clang}。
+
+### 6.2 引擎构建开关
+
+zipcore 每算法独立 CMake option（`AZ_CODEC_*`），安装包按平台剪裁（≤ 20 MB，NFR-PER）；压缩能力恒编入不受 aurora 开关影响。
+
+### 6.3 CLI 体积与冷启动
+
+CLI 目标只链 `core/api/cli` 对象库分组（DESIGN §7.3）：排除窗口/渲染/i18n 词表全量/图像解码，链接 `/PROFILE` 后实测 ≤ 0.3 s 预算（§../ARCHITECTURE.md 9）。
+
+### 6.4 安装包
+
+- WiX MSI（Per-machine/Per-user 双模式，FR-DEP-01；ARM64 单独 MSI）+ 静默 `/S` 与 MSI 属性面（FR-DEP-03，SCCM/Intune 抽样）。
+- 便携版（FR-DEP-02）：目录包，`portable.flag` 触发 `Preferences::with_location(exe_dir)`，配置就地、数据隔离，与安装版并存（HKCU 键位带 `Portable` 后缀实例区分）。
+- 卸载（FR-DEP-05）：卸载序：停任务→清关联（仅摘本应用声明）→反注册 COM→删 journal/临时→询问保留配置。
+- 更新（FR-DEP-04）：独立 `aurorazip-updater.exe`；清单 HTTPS+验签（SRS §6.4，端点待定）；双重校验（Authenticode+摘要）失败即中止；企业策略键可整体禁用；EV 签名纳入发布门槛（表 8-2）。
+
+### 6.5 合规产物
+
+SBOM（cyclonedx 自动生成）+ `LICENSES/` 第三方许可文本（LGPL/unRAR/BSD/MIT 原文）随安装包 `legal/` 目录分发（NFR-LEG / SRS 表 3-4）。

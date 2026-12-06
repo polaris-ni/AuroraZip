@@ -1,0 +1,109 @@
+# AuroraZip 架构设计
+
+> 上位文档：[DESIGN.md](DESIGN.md)；分册：`specification/01…05`。
+> 本文定义进程与线程模型、层间契约、错误处理、日志与配置持久化、启动预算与设计不变量。
+
+---
+
+## 1 进程模型
+
+| 进程 | 生命周期 | 与引擎的关系 |
+| --- | --- | --- |
+| `aurorazip-gui.exe` | 用户会话内常驻可选；多实例经 `SingleInstance` 归并（aurora:specification/06-app-platform.md §8.13） | 链接 `zipcore`（静态）+ `azapi` |
+| `aurorazip.exe` | 单命令即走即退 | 同上；无窗口/Surface 后端 |
+| `azshext.dll` | 注入资源管理器进程（`explorer.exe`） | **禁止**静态内嵌引擎；仅经 `azapi.dll` 动态调用，保证引擎单版本 |
+| 任务工作进程（可选，P2） | GUI 崩溃隔离用；MVP 不启用 | — |
+
+Shell 扩展运行在第三方进程内，约束其稳定性预算：`azshext.dll` 自身不做重活，右键菜单点击后通过 `azapi` 起任务，或由 Shell 直接 `CreateProcess` 拉起 `aurorazip-gui.exe --job <base64>` 把执行移交主程序（AZ-ARCH-11，MVP 采用后者，避免 explorer 内长任务）。
+
+## 2 线程模型
+
+### 2.1 GUI 进程
+
+- **UI 主线程**：aurora 单线程 UI 不变量——widget 树、`State::set`、事件处理只在主线程（aurora:ARCHITECTURE.md §3.1）。
+- **引擎工作线程**：zipcore 内部线程池（任务级 worker + I/O 线程），数量由 JobSpec `threads` 决定（默认物理核数，FR-CMP-04）。
+- **回投**：进度/完成事件经 `au::async` 回投 `MainQueue`，由 `Application::run` 值班循环排水；订阅方在 `Subscription` 析构时自动解绑（aurora:specification/02-state.md）。
+- **禁止事项**：`on_click` 等 UI 回调内不得阻塞等待任务结果；跨线程读写 `State` 是设计违例（评审门禁项，见 §8 不变量 I-3）。
+
+### 2.2 CLI 进程
+
+无主循环：解析 → 编译 JobSpec → `az_job_execute`（引擎线程内跑）→ 主线程 `blocking_wait` + 定期向 stdout 写进度。Ctrl+C 处理线程置取消标志，引擎在块边界检查（取消响应 ≤ 1 s，FR-EXT-05 / FR-CLI 退出码 255）。
+
+### 2.3 Shell 扩展
+
+`azshext.dll` 内仅做参数组装与进程拉起，无任务线程。
+
+## 3 层间契约
+
+### 3.1 zipcore → 上层：事件流
+
+引擎向上以事件流上报（`az::EventStream`，与 aurora `core/event_stream.h` 同构语义但独立定义）：
+
+```cpp
+enum class AzEventKind { Started, Progress, ItemDone, Warning, Error, NeedsPassword, NeedsOverwrite, Finished, Cancelled };
+struct AzEvent { AzEventKind kind; uint64_t task_id; double done, total; // 字节进度
+                 std::wstring item; AzErrorCode code; /*…*/ };
+using AzSubscriber = std::function<void(const AzEvent&)>;   // 线程：引擎侧线程，接收方自行回投
+```
+
+`NeedsPassword` / `NeedsOverwrite` 为**反向交互事件**：任务挂起在该条目，上层应答（`az_task_answer`）后继续；GUI 弹密码框/覆盖对话框、CLI 走交互提示或按 `-n/--yes` 与 `--overwrite` 策略自动应答、非交互无应答即按退出码 1 跳过。这一机制同时服务 FR-EXT-03/09 与 FR-CLI 规则四。
+
+### 3.2 azapi（C ABI）
+
+```c
+AZ_API az_status az_last_error(az_error_info* out);          // code/message/suggestion
+AZ_API az_task   az_job_execute(const char* jobspec_json,
+                                az_event_cb cb, void* ud, az_status* st);
+AZ_API az_status az_task_cancel(az_task);                    // ≤1s 生效
+AZ_API az_status az_task_answer(az_task, az_answer_kind, const char* payload);
+AZ_API const char* az_version(void);                          // "zipcore/azapi" 双版本
+```
+
+句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑。
+
+### 3.3 平台抽象（引擎侧）
+
+zipcore 不直接调 Win32：文件、时间戳、重解析点、CSPRNG、DPAPI 经 `az::pa` 接口注入；macOS/Linux 实现在 M3 补齐，Windows 优先。这是 SRS 表 3-3「平台层」在引擎内部的投影。
+
+## 4 任务调度
+
+- 任务队列：全局单调度器（GUI 内对应「任务中心」数据源），并发上限可配（默认 3，FR-GUI-05 要求 10 并发无相互阻塞——以队列+独立线程组实现，10 个任务允许时分片轮转）。
+- 每任务资源账本：预估内存（字典×线程，FR-CMP-02 内存提示）、临时空间预检（SRS §7.4，不足即 `az-space-insufficient` 中止）。
+- 后台低优先级（FR-EXT-06）：Win 下任务线程组降 `BELOW_NORMAL`，I/O 走 IOPriorityHint。
+- 崩溃恢复（FR-GUI-11）：活动任务快照（JobSpec + 游标）持久化于 `%LOCALAPPDATA%\AuroraZip\journal\`，启动时对账恢复；快照不含密码（见 `05-security.md` §4）。
+
+## 5 错误处理架构
+
+- zipcore 内部错误码注册表单源 `az::ErrorCode`（slug 化，如 `format-corrupt`、`path-escape-detected`、`crypto-wrong-password`、`io-disk-full`、`cancel-by-user`），每条携带 `suggestion` 与文档锚点——沿用 aurora「AI 友好错误 + 降级而非中止」原则（aurora:SPECIFICATIONS.md §2）。
+- 错误→退出码映射集中在 CLI 一处（表见 `02-cli.md` §5），GUI 错误→文案经 i18n 词条映射，Shell 错误→通知气泡；三处都从同一错误码表派生，禁止各自散落映射。
+- 模糊测试基线（NFR-SEC/8.4）：解析器对损坏输入必须返回 `format-corrupt*` 系错误而非崩溃；`Result` 为唯一失败通道，禁用异常跨 ABI 边界。
+
+## 6 日志与诊断
+
+- 引擎日志：分级 + 通道（format/task/crypto），`--log=<file>` 由 CLI 注入文件 sink；GUI 写 `%LOCALAPPDATA%\AuroraZip\logs\`（滚动 5×2 MB）。
+- **硬约束**：日志、错误消息、事件流中不得出现密码明文与解密后的敏感内容（FR-SEC-05）；日志器带红字过滤器（password 字段类型化排除，非字符串打码）。
+- 匿名统计/崩溃上报默认关闭、明示同意（FR-DEP-06），实现为独立 `diagnostics` 模块，可编译期整体移除。
+
+## 7 配置与持久化
+
+| 存储 | 内容 | 载体 |
+| --- | --- | --- |
+| Preferences | 设置中心键值（主题、语言、默认解压路径、右键菜单定制、线程数、完成后动作） | aurora `Preferences`（JSON 原子写 + 响应式 `watch`，aurora:specification/06-app-platform.md）；便携模式经 `with_location` 指向程序目录（FR-DEP-02/07） |
+| journal | 任务快照、崩溃恢复 | 自管 JSON |
+| recent | 最近打开档案 | aurora `recent_documents`（应用内 store + OS 投影，FR-GUI-10 可清理） |
+| vault(P2) | 密码库 | DPAPI 封装，见 `05-security.md` §6 |
+
+企业策略注入点：`AURORAZIP_OPTIONS` 环境变量（FR-CLI-10）在 CLI 解析前追加注入且优先级低于显式参数；注册表策略键 `HKLM\SOFTWARE\Policies\AuroraZip`（禁用更新、禁用遥测）由 `pa` 读取。
+
+## 8 设计不变量（评审与 CI 守护项）
+
+- **I-1** `src/core/**` 不含任何 `#include "aurora/..."`；由脚本门禁（复用 aurora 分层门禁思路，aurora:ARCHITECTURE.md §2）。
+- **I-2** GUI/CLI/Shell 不实现任何压缩逻辑；对 `zipcore` 的调用一律经 `azapi`/JobSpec。
+- **I-3** 引擎回调触碰 UI 前必须经 `MainQueue` 回投；UI 线程禁止阻塞在 `az_task` 上（`blocking_wait` 仅限 CLI 入口一处）。
+- **I-4** 密码明文只存在于 `SecureBuffer` 类型中（RAII 清零 + 禁拷贝日志，`05-security.md` §4），任何持久化结构序列化时按类型剔除。
+- **I-5** 写盘路径必经 `sanitize_path()`（穿越防护单点，`05-security.md` §3）。
+- **I-6** 面向用户字符串零 CJK 硬编码字面量（走 `LocalizedString`/词表），镜像 aurora `check_no_cjk_literals` 门禁。
+
+## 9 启动预算分解（NFR-PER）
+
+GUI ≤ 1.5 s：进程加载 ≤ 200 ms（延迟加载 shell32 等）→ aurora 首帧+主题解算 ≤ 400 ms（显式钉 `ThemeStyle::Windows`，避免风格探测；字体子集）→ 上会话状态恢复 ≤ 300 ms（异步）→ 首屏场景（无档案则空态）即可交互；档案列表数据 `Resource` 异步加载，不计入冷启动。CLI ≤ 0.3 s：解析+引擎单例初始化 ≤ 80 ms，其余留给 I/O。

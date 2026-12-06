@@ -1,0 +1,74 @@
+# 分册 02 · CLI 设计（aurorazip.exe）
+
+> 覆盖需求：FR-CLI-01…10、SRS §6.1（六条语法规则均为 P0 验收项）、退出码表 6-3。
+> 底座：aurora `au::cli` 声明表驱动解析器（aurora:specification/09-cli.md），纯逻辑零 I/O。
+
+---
+
+## 1 总体管道
+
+```text
+argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则校验层
+     → JobSpec 编译 → az_job_execute → 输出渲染(文本/JSON) + 退出码
+```
+
+`CommandSpec.name = "aurorazip"`，无子命令树（动作即选项，见 §2），`validate(spec)` 在 `main` 早期一次性执行；解析结果经**借用声明表**，故声明表为 `static` 全局或改用 `parse_owned`（aurora:specification/09-cli.md 生命周期陷阱）。
+
+## 2 SRS 6.1 规则 → au::cli 能力映射（AZ-CLI-01）
+
+| SRS 规则 | au::cli 原生支持 | 需自研的「规则校验层」 |
+| --- | --- | --- |
+| 一 · 短/长等价混用 | `OptionSchema{long_name, short_name}` 天然等价 | — |
+| 二 · 短指令混合连写，**首位必须是动作** | 短名集群 `-vf` 原生支持 | 集群首位字母必须 ∈ 动作集 {-a,-u,-s,-d,-x,-e,-l,-t,-b,-c,-i,-?}；违例报 `cli-action-required`→退出码 7 |
+| 三 · 取值选项位于连写串末尾并紧随其值 | 「集群首个取值短名吞掉余部作值」近似覆盖（`-l5` 可） | 规则要求的是**末位**取值；校验层拒绝 `-l5n` 这类值后跟字母（au::cli 会整段吞并，校验层对吞并余部做字符集复检）；`--level 5` 空格赋值原生支持 |
+| 四 · 后出现者为准 + stderr 提示；`--no-` 取反 | 重复出现天然后者覆盖（last-wins）；`--force=false` 式取反原生 | last-wins 时补 stderr 重复告警；`--no-solid` 等布尔长指令在 schema 生成成对 `no_` 项（au::cli 无 `--no-` 前缀语法，需注册别名选项，互斥组 `conflicts_with`） |
+| 五 · `--` 边界；位置参数序「档案→输入…」 | `--` 后原样进 `rest()`；`PositionalSchema` 序固定 | `rest()` 回接到输入路径列表 |
+| 六 · 未定义指令退出码 7 + 最近似建议 | `unknown-option` 带 `Did you mean` | 把 `cli-*` 错误统一映射退出码 7 |
+
+**动作建模**：动作建模为 `ValueKind::Bool` 的互斥选项组（`group="action"`, `required=true`, `conflicts_with=组内其余`），恰好一条命令一个动作；`matched_command()` 不适用（无子命令）。`-?` 的 `?` 短名与 `--usage` 别名按 schema 直接注册。
+
+## 3 指令集（表 6-1/6-2 到 OptionSchema 的落地）
+
+- 动作 12 枚与选项 18+ 枚逐条对应 `OptionSchema`；取值类（`-f/-l/-j/-d/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
+- 仅长指令：`--json / --progress / --log / --password-file / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，登记 `docs/cli-reserved.md`，SRS 规则六）。
+- `--include/--exclude` 可重复：`Arity::value()` + 重复计数 `count()` 收集为数组。
+
+## 4 输入输出通道（FR-CLI-05）
+
+| 能力 | 设计 |
+| --- | --- |
+| `@listfile` | 位置参数值以 `@` 开头 → 引擎 `fs::ListFile`（UTF-8/16 BOM 自动识别，FR-CMP-11） |
+| `--stdin/--stdout` | `-x archive.zip --stdout` 走解压到 stdout（管道 tar/gz 组合）；`-a out.zip --stdin` 从 stdin 读流；与 `--json` 互斥 |
+| `--json` | 仅 `-l/-t/-i` 允许（其余报 `cli-option-conflict` 7）；schema `az.list.v1 / az.test.v1 / az.info.v1`，随 FR-CLI-06 版本化 |
+| `--progress none|bar` | 默认 tty 检测：非 tty 自动 none（CI 无污染，FR-CLI-07） |
+| Unicode | Win 控制台 `SetConsoleOutputCP(CP_UTF8)` + UTF-8 argv 重取（`GetCommandLineW`→自转），中文文件名回显正确（FR-CLI-09） |
+
+## 5 退出码与错误映射（FR-CLI-03 / 表 6-3）
+
+| 退出码 | 触发源 |
+| --- | --- |
+| 0 | 成功（含非阻断提示） |
+| 1 | 警告级完成：部分跳过/需交互而未得应答/恢复性解压产出部分结果 |
+| 2 | 引擎致命错误（`format-corrupt-fatal`、`io-*`）|
+| 7 | `cli-*` 全部、JobSpec 校验失败、动作冲突 |
+| 8 | 预检/运行时 OOM（`az-oom`，字典×线程超配在预扫描即拒并建议 `-j/-d` 下调） |
+| 255 | 用户取消（Ctrl+C / `NeedsOverwrite` 应答 abort） |
+
+映射表单源 `cli_exit_map.h`，CI 断言用例对每码构造触发场景（8.1 节 RTM）。
+
+## 6 密码传递（FR-CLI-04）
+
+优先级 `--password-file` > `-p<pwd>`（进程列表泄露，文档+stderr 一次性 WARN 明示）> 交互提示。`--password-file` 读入即 `SecureBuffer` 装载、句柄关闭即清零；三种途径最终都归一为 `PasswordRef`（分册 05 §4），保证与 GUI 同一密码生命周期策略。
+
+## 7 AURORAZIP_OPTIONS（FR-CLI-10，P2）
+
+解析前置注入：环境值按 shell 式分词后**拼接在真实 argv 之后**（用户显式参数靠后 → 天然 last-wins，满足「不与用户显式参数冲突」），动作类指令在环境值中出现则拒绝（`cli-option-conflict`）。取值须符合 §6.1 语法，违规报 7。
+
+## 8 GUI 一致性（FR-CLI-08）
+
+- CLI 不直接调引擎内部函数，唯一路径 `JobSpec → az_job_execute`（I-2）；GUI 向导「复制等价 CLI 命令」按钮由同一 JobSpec 反向渲染（JobSpec→argv 序列化器，也用于 `--log` 头部落档与任务详情展示）。
+- 一致性回归：每条 CLI 用例跑两遍（CLI / 等价 JobSpec 经测试宿主模拟 GUI 提交），比对输出档案 SHA-256 与退出码；用例集即 RTM 中 FR-CLI-08 行。
+
+## 9 帮助与补全
+
+`--help` 由 `help_text(spec, {})` 派生（两列分块 + `[default:]`）；不内置 shell 补全（au::cli 非目标）；附录 B.2 迁移映射表以 `aurorazip --help migrate` 静态词条呈现。

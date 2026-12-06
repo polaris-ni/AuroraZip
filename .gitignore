@@ -1,0 +1,14 @@
+# 构建产物（AGENTS.md §2：build*/ 不入 Git）
+build*/
+out/
+cmake-build-*/
+
+# 本地环境与 IDE
+.claude/settings.local.json
+.idea/workspace.xml
+.idea/tasks.xml
+.vs/
+*.user
+
+# 运行期资料
+*.log
