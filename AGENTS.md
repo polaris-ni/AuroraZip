@@ -51,6 +51,7 @@ ctest --test-dir build         # 全量测试 + check_* 门禁
 | GUI：界面结构、响应式状态、虚拟列表、任务中心 | `codespec/specification/03-gui.md` |
 | Shell 集成、平台层、构建部署更新 | `codespec/specification/04-shell-platform.md` |
 | 加密、路径安全、密码生命周期、供应链 | 权威 `codespec/specification/05-security.md` |
+| 视觉规范：色板、字阶、间距圆角、动效、组件细则、图标、无障碍 | 权威 `codespec/specification/06-visual.md` |
 | 需求 → 设计 → 验证对应关系 | `codespec/TRACEABILITY.md` |
 | 推进顺序与任务拆分 | `TASK.md`（进度入口，里程碑出口标准以 SPEC.md 表 9-1 为准） |
 | aurora 框架契约（对接时查） | `D:\Projects\CLionProjects\aurora\codespec\`（引用格式 `aurora:<文件> §N`；只读，勿在本仓库复制其内容） |

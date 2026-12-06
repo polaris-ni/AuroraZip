@@ -103,7 +103,8 @@ aurora `core/compression.h` 只提供 gzip/zlib/deflate 字节流**解码**注�
 4. [specification/03-gui.md](specification/03-gui.md) — GUI：界面结构、响应式状态、任务中心、大列表、拖放、主题与本地化
 5. [specification/04-shell-platform.md](specification/04-shell-platform.md) — Shell 集成、平台层、安装部署与更新
 6. [specification/05-security.md](specification/05-security.md) — 加密、路径安全、密码生命周期、隐私
-7. [TRACEABILITY.md](TRACEABILITY.md) — 需求追踪矩阵（FR/NFR → 设计条目）
+7. [specification/06-visual.md](specification/06-visual.md) — 视觉规范：色板、字阶、间距圆角动效、组件细则、图标与无障碍红线
+8. [TRACEABILITY.md](TRACEABILITY.md) — 需求追踪矩阵（FR/NFR → 设计条目）
 
 ## 7 横切设计决议
 
