@@ -30,31 +30,8 @@ if (AZ_AURORA_FIND_PACKAGE)
     set(_az_aurora_mode "find_package(Aurora)")
 
 else ()
-    if (AZ_AURORA_SOURCE_DIR)
-        # ---- 模式 1：本地源码树 ---------------------------------------------
-        if (NOT IS_DIRECTORY "${AZ_AURORA_SOURCE_DIR}")
-            message(FATAL_ERROR "AZ_AURORA_SOURCE_DIR is not a directory: ${AZ_AURORA_SOURCE_DIR}")
-        endif ()
-        set(_az_aurora_src "${AZ_AURORA_SOURCE_DIR}")
-        set(_az_aurora_mode "local source tree: ${_az_aurora_src}")
-    else ()
-        # ---- 模式 3：远端拉取（默认，满足「通过 CMake 引入 aurora」）---------
-        FetchContent_Declare(
-                aurora
-                GIT_REPOSITORY "${AZ_AURORA_GIT_REPOSITORY}"
-                GIT_TAG        "${AZ_AURORA_GIT_TAG}"
-                GIT_SHALLOW    TRUE
-                GIT_PROGRESS   TRUE
-                SYSTEM         TRUE)
-        FetchContent_GetProperties(aurora)
-        if (NOT aurora_POPULATED)
-            FetchContent_Populate(aurora)
-        endif ()
-        set(_az_aurora_src "${aurora_SOURCE_DIR}")
-        set(_az_aurora_mode "FetchContent ${AZ_AURORA_GIT_REPOSITORY} @ ${AZ_AURORA_GIT_TAG}")
-    endif ()
-
-    # ① 六项产物 / 门禁开关必须在 add_subdirectory **之前**预置为缓存值：
+    # ① 六项产物 / 门禁开关必须在任何源码树挂载（add_subdirectory /
+    #    FetchContent_MakeAvailable）**之前**预置为缓存值：
     #    option() 只在缓存不存在时写默认值，写在之后无效（aurora:BUILD_OPTIONS.md §9.5）。
     set(AURORA_BUILD_TESTS        OFF CACHE STRING "aurora: skeleton consumes the library only" FORCE)
     set(AURORA_BUILD_DEMOS        OFF CACHE BOOL   "" FORCE)
@@ -64,8 +41,53 @@ else ()
     set(AURORA_ENABLE_CLANG_TIDY  OFF CACHE BOOL  "" FORCE)
     set(AURORA_ENABLE_CCACHE      OFF CACHE BOOL   "" FORCE)
 
-    # ② 再挂源码树；第二参数给独立构建子目录，避免 aurora 产物散进本仓构建根。
-    add_subdirectory("${_az_aurora_src}" "${CMAKE_CURRENT_BINARY_DIR}/_aurora" SYSTEM)
+    if (AZ_AURORA_SOURCE_DIR)
+        # ---- 模式 1：本地源码树 ---------------------------------------------
+        if (NOT IS_DIRECTORY "${AZ_AURORA_SOURCE_DIR}")
+            message(FATAL_ERROR "AZ_AURORA_SOURCE_DIR is not a directory: ${AZ_AURORA_SOURCE_DIR}")
+        endif ()
+        set(_az_aurora_src "${AZ_AURORA_SOURCE_DIR}")
+        set(_az_aurora_mode "local source tree: ${_az_aurora_src}")
+        # 第二参数给独立构建子目录，避免 aurora 产物散进本仓构建根。
+        add_subdirectory("${_az_aurora_src}" "${CMAKE_CURRENT_BINARY_DIR}/_aurora" SYSTEM)
+    else ()
+        # ---- 模式 3：远端拉取（默认，满足「通过 CMake 引入 aurora」）---------
+        FetchContent_Declare(
+                aurora
+                GIT_REPOSITORY "${AZ_AURORA_GIT_REPOSITORY}"
+                GIT_TAG        "${AZ_AURORA_GIT_TAG}"
+                GIT_SHALLOW    TRUE
+                GIT_PROGRESS   TRUE
+                SYSTEM         TRUE)
+
+        # zlib 自愈守卫：aurora 树的 third_party/zlib 用三个**全局缓存标志**
+        # （ZLIB_CONF_WRITTEN / ZLIB_DEF_WRITTEN / ZLIB_MAP_WRITTEN）守卫
+        # zconf.h.cmakein 等模板的生成，而 configure_file 的输入是
+        # ${zlib_BINARY_DIR}（= 本构建目录下的 aurora-build/third_party/zlib）。
+        # 一旦标志为 TRUE 而当前挂载树里模板不存在——典型触发：构建目录改名/
+        # 布局变化（cmake-build-debug 与 build/vs-x64 的 _deps 结构不同）后复用
+        # 旧缓存——configure_file 即报 "does not exist" 且重配无法自愈。
+        # 这里在挂载 aurora 之前检测并清掉陈旧标志，让 aurora 重新生成模板。
+        # FetchContent 默认 SOURCE_DIR/BINARY_DIR 为 _deps/aurora-{src,build}；
+        # 模板由 aurora 的 zlib 子项目 file(WRITE) 生成在 *build* 目录侧。
+        set(_az_zlib_tp "${CMAKE_CURRENT_BINARY_DIR}/_deps/aurora-build/third_party/zlib")
+        foreach (_az_tpl zconf.h.cmakein zlib.def.cmakein zlib.map.cmakein)
+            if (NOT EXISTS "${_az_zlib_tp}/${_az_tpl}")
+                if (_az_tpl STREQUAL "zconf.h.cmakein")
+                    set(ZLIB_CONF_WRITTEN FALSE CACHE BOOL "" FORCE)
+                elseif (_az_tpl STREQUAL "zlib.def.cmakein")
+                    set(ZLIB_DEF_WRITTEN FALSE CACHE BOOL "" FORCE)
+                else ()
+                    set(ZLIB_MAP_WRITTEN FALSE CACHE BOOL "" FORCE)
+                endif ()
+            endif ()
+        endforeach ()
+        # CMP0169：FetchContent_Populate 直接调用已弃用，改用 MakeAvailable
+        # （内部完成 populate + add_subdirectory，开关已在上方前置）。
+        FetchContent_MakeAvailable(aurora)
+        set(_az_aurora_src "${aurora_SOURCE_DIR}")
+        set(_az_aurora_mode "FetchContent ${AZ_AURORA_GIT_REPOSITORY} @ ${AZ_AURORA_GIT_TAG}")
+    endif ()
 
     # 源码树模式 aurora 只导出裸目标名 `aurora`（`Aurora::aurora` 别名由
     # AuroraConfig.cmake 在安装态提供）。本仓用一层 INTERFACE 包装统一两种模式，

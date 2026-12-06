@@ -18,7 +18,7 @@ cmake_minimum_required(VERSION 3.20)
 project(AuroraZip
         VERSION 0.1.0
         DESCRIPTION "AuroraZip - cross-platform archive tool (build skeleton)"
-        LANGUAGES CXX)
+        LANGUAGES CXX C) # C 用于 az_bzip2 等 .c 三方源目标（Ninja 生成器必须显式启用）
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

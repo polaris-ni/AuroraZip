@@ -34,7 +34,8 @@ if (AZ_WITH_ZLIB)
         set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(
                 az_zlib
-                URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz)
+                URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
         FetchContent_MakeAvailable(az_zlib)
         set(AZ_ZLIB_TARGET zlibstatic)
         message(STATUS "AuroraZip: zlib fetched standalone (v1.3.1)")
@@ -48,8 +49,19 @@ endif ()
 if (AZ_WITH_BZIP2)
     FetchContent_Declare(
             az_bzip2
-            URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz)
+            URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    # Upstream has no CMakeLists.txt at all, so MakeAvailable (which forces an
+    # add_subdirectory) cannot be used; we only need the sources.  Download with
+    # the legacy populate path, scoped to CMP0169 OLD to silence CMake 4.4+.
+    if (POLICY CMP0169)
+        cmake_policy(PUSH)
+        cmake_policy(SET CMP0169 OLD)
+    endif ()
     FetchContent_Populate(az_bzip2)
+    if (POLICY CMP0169)
+        cmake_policy(POP)
+    endif ()
     add_library(az_bzip2 STATIC
             "${az_bzip2_SOURCE_DIR}/blocksort.c"
             "${az_bzip2_SOURCE_DIR}/huffman.c"
@@ -75,10 +87,11 @@ if (AZ_WITH_ZSTD)
     set(ZSTD_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
             az_zstd
-            URL https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6)
-    FetchContent_Populate(az_zstd)
-    add_subdirectory("${az_zstd_SOURCE_DIR}/build/cmake" "${CMAKE_CURRENT_BINARY_DIR}/_thirdparty/zstd"
-                     EXCLUDE_FROM_ALL)
+            URL https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR build/cmake
+            EXCLUDE_FROM_ALL TRUE)
+    FetchContent_MakeAvailable(az_zstd)
     if (NOT TARGET libzstd_static)
         message(FATAL_ERROR "zstd tarball did not define libzstd_static; check build/cmake layout")
     endif ()
@@ -94,10 +107,11 @@ if (AZ_WITH_LZ4)
     set(LZ4_BUILD_STATIC   ON  CACHE BOOL "" FORCE)
     FetchContent_Declare(
             az_lz4
-            URL https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.10.0)
-    FetchContent_Populate(az_lz4)
-    add_subdirectory("${az_lz4_SOURCE_DIR}/build/cmake" "${CMAKE_CURRENT_BINARY_DIR}/_thirdparty/lz4"
-                     EXCLUDE_FROM_ALL)
+            URL https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.10.0
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR build/cmake
+            EXCLUDE_FROM_ALL TRUE)
+    FetchContent_MakeAvailable(az_lz4)
     if (NOT TARGET lz4_static)
         message(FATAL_ERROR "lz4 tarball did not define lz4_static; check build/cmake layout")
     endif ()
