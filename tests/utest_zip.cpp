@@ -16,6 +16,7 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "az/codec/codec.h"
@@ -32,8 +33,8 @@
 
 namespace {
 
-int g_failures = 0;
-bool g_reader_linked = false;
+int g_failures = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): 断言计数按本测试框架惯例集中一处
+bool g_reader_linked = false;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): 注册探测结果供后续用例共用
 
 void expect(bool condition, const char *what) {
     if (!condition) {
@@ -121,7 +122,7 @@ void test_cross_decode() {
         return;
     }
     std::FILE *probe = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&probe, corpus_path().c_str(), "rb");
 #else
     probe = std::fopen(corpus_path().c_str(), "rb");
@@ -151,10 +152,10 @@ void test_cross_decode() {
         std::string path;
         std::vector<uint8_t> bytes;
     };
-    const std::vector<Expect> want = {{"alpha.txt", alpha_bytes()},
-                                      {"beta.txt", beta_bytes()},
-                                      {"sub/gamma.dat", gamma_bytes()},
-                                      {utf8_name(), utf8_name_bytes()}};
+    const std::vector<Expect> want = {{.path="alpha.txt", .bytes=alpha_bytes()},
+                                      {.path="beta.txt", .bytes=beta_bytes()},
+                                      {.path="sub/gamma.dat", .bytes=gamma_bytes()},
+                                      {.path=utf8_name(), .bytes=utf8_name_bytes()}};
     for (const auto &exp : want) {
         size_t idx = entries.size();
         for (size_t i = 0; i < entries.size(); ++i) {
@@ -169,7 +170,7 @@ void test_cross_decode() {
             continue;
         }
         expect(entries[idx].kind == az::format::EntryKind::File, "file entries typed as files");
-        expect(entries[idx].size == static_cast<int64_t>(exp.bytes.size()), "declared size matches payload");
+        expect(std::cmp_equal(entries[idx].size ,exp.bytes.size()), "declared size matches payload");
 
         auto sink = reader->open_entry(idx, nullptr);
         if (!sink.ok()) {
@@ -228,7 +229,7 @@ void test_honest_refusals() {
 
     // Unencrypted entries ignore the password reference (archive.h, 05 §4); the
     // sentinel pointer is never dereferenced because no crypto path exists.
-    auto with_password = reader->open_entry(0, reinterpret_cast<const az::SecureBuffer *>(1));
+    auto with_password = reader->open_entry(0, reinterpret_cast<const az::SecureBuffer *>(1));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): 哨兵指针从不解引用
     expect(with_password.ok(), "password on a plain entry is ignored, not fatal");
 }
 
@@ -239,7 +240,7 @@ void test_damaged_archive() {
     // Keep only the first local header: no EOCD, so the parser must refuse with an
     // error code, never crash or hang (01 §9, ARCH §5).
     std::FILE *in = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&in, corpus_path().c_str(), "rb");
 #else
     in = std::fopen(corpus_path().c_str(), "rb");
@@ -254,7 +255,7 @@ void test_damaged_archive() {
 
     const std::string cut = std::string{AZ_INTEROP_DIR} + "/zip_truncated.zip";
     std::FILE *out = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&out, cut.c_str(), "wb");
 #else
     out = std::fopen(cut.c_str(), "wb");
@@ -318,6 +319,9 @@ void roundtrip(const std::string &name, const std::string &codec, bool solid, co
         expect(static_cast<bool>(added), "writer add succeeds");
     }
     auto finished = created.value()->finish();
+    if (!finished.ok()) {
+        std::fprintf(stderr, "FAIL: finish detail: %s\n", finished.error().message.c_str());
+    }
     expect(static_cast<bool>(finished), "writer finish succeeds");
     created.value().reset();
 
@@ -340,7 +344,7 @@ void roundtrip(const std::string &name, const std::string &codec, bool solid, co
         const auto &entry = listed.value()[i];
         expect(entry.path == records[i].path, "entry name survives write/read");
         expect(entry.kind == records[i].kind, "entry kind survives write/read");
-        expect(entry.size == static_cast<int64_t>(records[i].bytes.size()), "entry size survives write/read");
+        expect(std::cmp_equal(entry.size ,records[i].bytes.size()), "entry size survives write/read");
         // zip always carries a CRC in the central directory, directories included.
         expect(entry.has_crc && entry.crc32 == az::codec::crc32(records[i].bytes.data(), records[i].bytes.size()),
                "entry CRC survives write/read");
@@ -373,10 +377,10 @@ void test_writer_roundtrip() {
         return;
     }
     const std::vector<Record> records = {
-        {"alpha.txt", az::format::EntryKind::File, alpha_bytes(), {}},
-        {"beta.txt", az::format::EntryKind::File, beta_bytes(), {}},
-        {"sub", az::format::EntryKind::Directory, {}, {}},
-        {"sub/gamma.dat", az::format::EntryKind::File, gamma_bytes(), {}},
+        {.path="alpha.txt", .kind=az::format::EntryKind::File, .bytes=alpha_bytes(), .link_target={}},
+        {.path="beta.txt", .kind=az::format::EntryKind::File, .bytes=beta_bytes(), .link_target={}},
+        {.path="sub", .kind=az::format::EntryKind::Directory, .bytes={}, .link_target={}},
+        {.path="sub/gamma.dat", .kind=az::format::EntryKind::File, .bytes=gamma_bytes(), .link_target={}},
     };
     // Every codec in both solid modes; zip has no solid concept, so the flag must be
     // harmlessly ignored rather than rejected (01 §3.2 defaults differ per format).
@@ -388,11 +392,22 @@ void test_writer_roundtrip() {
     // Empty files and symlinks exercise the attribute/external-attr paths. Kept out of
     // the interop set: foreign tools materialise symlinks inconsistently on Windows.
     const std::vector<Record> specials = {
-        {"empty.txt", az::format::EntryKind::File, {}, {}},
-        {"data.txt", az::format::EntryKind::File, beta_bytes(), {}},
-        {"link", az::format::EntryKind::Symlink, std::vector<uint8_t>{'t', 'a', 'r', 'g', 'e', 't'}, "target"},
+        {.path="empty.txt", .kind=az::format::EntryKind::File, .bytes={}, .link_target={}},
+        {.path="data.txt", .kind=az::format::EntryKind::File, .bytes=beta_bytes(), .link_target={}},
+        {.path="link", .kind=az::format::EntryKind::Symlink, .bytes=std::vector<uint8_t>{'t', 'a', 'r', 'g', 'e', 't'}, .link_target="target"},
     };
     roundtrip("specials", "deflate", true, specials);
+
+    // 64 entries: pushes the pipeline window (threads x 2) through several refill
+    // rounds and verifies central-directory order equals submission order.
+    std::vector<Record> many;
+    many.reserve(64);
+for (int i = 0; i < 64; ++i) {
+        many.push_back(Record{.path="bulk/file_" + std::to_string(i) + ".bin",
+                              .kind=az::format::EntryKind::File,
+                              .bytes=repeat_text("AuroraZip bulk entry payload. ", 2000 + i), .link_target={}});
+    }
+    roundtrip("many-entries", "deflate", false, many);
 }
 
 void test_writer_refusals() {

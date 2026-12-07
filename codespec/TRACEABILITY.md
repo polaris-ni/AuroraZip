@@ -15,10 +15,10 @@
 | FR-FMT-06 分卷解压 | P0 | 01 §8 VolumeStream | .001/.z01 首卷与主文件双入口 |
 | FR-FMT-07 ZIP64+UTF-8 | P0 | 01 §8、§7 | 写侧按需 ZIP64 升级（尺寸 4 GiB/条目数 65535/偏移阈值触发 EOCD64 对）；UTF-8 标志位（`zip_py_5files.zip` 非 ASCII 名 + `utest_zip` 断言）；tar 侧长名/非 ASCII 名走 PAX `path`（`tar_la_pax_6files.tar` + `utest_tar`）；4 GB 级大档实档用例待 T8 互操作矩阵 |
 | FR-FMT-08 zstd/lz4/brotli 单流解压 | P1 | 01 §3.1 双轨 | zst 单流读写已随 T1.5 落地（`tests/corpus/streams_la_delta.bin.zst`，`utest_streams` + `check_streams_interop`，bsdtar/libzstd 交叉）；lz4/br 单流待后续批次，官方参考实现交叉 |
-| FR-CMP-01 级别 1–9+预设 | P0 | 01 §3.2 参数表 | 与 7-Zip 档位对齐断言 |
-| FR-CMP-02 字典 64KB–1GB | P0 | 01 §3.1 内存账本、../ARCHITECTURE.md §4 | 内存提示实测 |
-| FR-CMP-03 Solid | P0 | 01 §3.2 | 互解 |
-| FR-CMP-04 多线程/单文件分块 | P0 | 01 §3.1 | 8 核加速比 ≥4（基准固化） |
+| FR-CMP-01 级别 1–9+预设 | P0 | 01 §3.2 参数表 | 各 writer `level` 校验 + 越界拒绝（utest_7z/utest_zip）；与 7-Zip 档位对齐断言待 T8 基准 |
+| FR-CMP-02 字典 64KB–1GB | P0 | 01 §3.1 内存账本、../ARCHITECTURE.md §4 | `CreateOptions.dict_size` 范围校验（64 KiB..1 GiB，越界拒绝）；estimate 内存提示 `dict × threads × 1.2`（utest_pipeline 断言公式）；实测内存提示展示待 CLI 接线 |
+| FR-CMP-03 Solid | P0 | 01 §3.2 | 7z solid/solid_block 分组（utest_7z 全 codec × solid 回环 + libarchive 互解） |
+| FR-CMP-04 多线程/单文件分块 | P0 | 01 §3.1 | 有界流水线（`az/pipeline.h`，窗口 = threads×2，utest_pipeline 断言顺序/背压/错误传播）；7z 块间并行 + 单大文件 2 MiB LZMA2 分片并行（`lzma2_chunked.7z` 结构断言 ≥2 chunk + libarchive/bsdtar 交叉解码）；8 核加速比 ≥4 的基准固化待 T8/T1.15 |
 | FR-CMP-05 通配/隐藏排除 | P0 | 01 §3.2、fs 模块 | 语义对照 |
 | FR-CMP-06 mtime | P0 | 01 §3.2、05 pa 时间戳 | 往返误差 0 |
 | FR-CMP-07 NTFS ACL | P2 | 05 §5 pa 扩展属性 | 抽样 |
@@ -27,7 +27,7 @@
 | FR-CMP-10 相对路径存储 | P0 | 01 §3.2、05 §3 写侧 | 路径安全 |
 | FR-CMP-11 列表文件 | P0 | 01 §3.2、02 §4 | 10 万行 ≤2 s |
 | FR-CMP-12 注释读写 | P2 | 01 §10 工具集 | 竞品可读 |
-| FR-CMP-13 体积估算 | P1 | 01 §3.1 预扫描 | 误差 ≤10% |
+| FR-CMP-13 体积估算 | P1 | 01 §3.1 预扫描 | `az::pipeline::estimate_size` 采样估算（≤16 个均匀锚点 × 头部 64 KiB，按大小序插值外推）+ 内存提示；确定性语料断言（utest_pipeline）；真实误差 ≤10% 验收待多样本语料调参（T8） |
 | FR-CMP-14 完成后动作 | P2 | 01 §3.2、03 §6 设置 | 二次确认 |
 | FR-EXT-01 智能解压 | P0 | 01 §4 AZ 判据 | 两类样本 |
 | FR-EXT-02 here/named | P0 | 01 §4、03 §4 | 双入口 |

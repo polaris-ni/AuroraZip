@@ -9,8 +9,10 @@
 /// validate the archive without a header-decoding step.
 ///
 /// Scope: no AES (T2.1), no volumes, no comments. Unknown codec slugs are rejected
-/// rather than silently downgraded. Large archives are buffered in memory until
-/// finish(); the streaming pipeline (T1.8) will introduce bounded spill-to-disk.
+/// rather than silently downgraded. Encoding runs on the bounded pipeline (01 §3.1):
+/// solid/non-solid blocks and, for single large LZMA2 files, 2 MiB dictionary slices
+/// are compressed by the worker pool with backpressure; payloads are still buffered
+/// until finish(), and bounded spill-to-disk remains with the I/O layer (T1.13).
 
 #include <algorithm>
 #include <array>
@@ -19,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,8 +29,9 @@
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
 #include "az/logger.h"
+#include "az/pipeline.h"
 
-#if defined(AZ_HAVE_7Z_CONTAINER)
+#ifdef AZ_HAVE_7Z_CONTAINER
 
 #include <7z.h>
 #include <7zAlloc.h>
@@ -41,45 +45,45 @@ namespace az::format::sevenzip {
 namespace {
 
 // NIDs from DOC/7zFormat.txt.
-constexpr Byte kNidEnd = 0x00;
-constexpr Byte kNidHeader = 0x01;
-constexpr Byte kNidMainStreamsInfo = 0x04;
-constexpr Byte kNidFilesInfo = 0x05;
-constexpr Byte kNidPackInfo = 0x06;
-constexpr Byte kNidUnpackInfo = 0x07;
-constexpr Byte kNidSubStreamsInfo = 0x08;
-constexpr Byte kNidSize = 0x09;
-constexpr Byte kNidCrc = 0x0A;
-constexpr Byte kNidFolder = 0x0B;
-constexpr Byte kNidCodersUnpackSize = 0x0C;
-constexpr Byte kNidNumUnpackStream = 0x0D;
-constexpr Byte kNidEmptyStream = 0x0E;
-constexpr Byte kNidEmptyFile = 0x0F;
-constexpr Byte kNidName = 0x11;
-constexpr Byte kNidMTime = 0x14;
-constexpr Byte kNidWinAttributes = 0x15;
+constexpr Byte AURORA_K_NID_END = 0x00;
+constexpr Byte AURORA_K_NID_HEADER = 0x01;
+constexpr Byte AURORA_K_NID_MAIN_STREAMS_INFO = 0x04;
+constexpr Byte AURORA_K_NID_FILES_INFO = 0x05;
+constexpr Byte AURORA_K_NID_PACK_INFO = 0x06;
+constexpr Byte AURORA_K_NID_UNPACK_INFO = 0x07;
+constexpr Byte AURORA_K_NID_SUB_STREAMS_INFO = 0x08;
+constexpr Byte AURORA_K_NID_SIZE = 0x09;
+constexpr Byte AURORA_K_NID_CRC = 0x0A;
+constexpr Byte AURORA_K_NID_FOLDER = 0x0B;
+constexpr Byte AURORA_K_NID_CODERS_UNPACK_SIZE = 0x0C;
+constexpr Byte AURORA_K_NID_NUM_UNPACK_STREAM = 0x0D;
+constexpr Byte AURORA_K_NID_EMPTY_STREAM = 0x0E;
+constexpr Byte AURORA_K_NID_EMPTY_FILE = 0x0F;
+constexpr Byte AURORA_K_NID_NAME = 0x11;
+constexpr Byte AURORA_K_NID_M_TIME = 0x14;
+constexpr Byte AURORA_K_NID_WIN_ATTRIBUTES = 0x15;
 
-constexpr uint64_t kSignatureHeaderSize = 32;
-constexpr uint64_t kEpochShiftTicks = 11644473600ull * 10000000ull;
+constexpr uint64_t AURORA_K_SIGNATURE_HEADER_SIZE = 32;
+constexpr uint64_t AURORA_K_EPOCH_SHIFT_TICKS = 11644473600ULL * 10000000ULL;
 
-const ISzAlloc kAlloc{SzAlloc, SzFree};
-const ISzAlloc kAllocBig{SzAllocTemp, SzFreeTemp};
+const ISzAlloc AURORA_K_ALLOC{.Alloc=SzAlloc, .Free=SzFree};
+const ISzAlloc AURORA_K_ALLOC_BIG{.Alloc=SzAllocTemp, .Free=SzFreeTemp};
 
 void write_u16(std::vector<Byte> &out, uint16_t value);
 
 /// @brief 7z UINT64 variable-length number (DOC/7zFormat.txt).
 void write_number(std::vector<Byte> &out, uint64_t value) {
     for (unsigned i = 0; i < 7; ++i) {
-        const uint64_t limit = 1ull << (7 - i);
+        const uint64_t limit = 1ULL << (7 - i);
         if (value < limit) {
-            out.push_back(static_cast<Byte>((0xFFu << (8 - i)) | (value >> (8 * i))));
+            out.push_back(static_cast<Byte>((0xFFU << (8 - i)) | (value >> (8 * i))));
             for (unsigned j = 0; j < i; ++j) {
                 out.push_back(static_cast<Byte>(value >> (8 * j)));
             }
             return;
         }
     }
-    if (value < (1ull << 56)) {
+    if (value < (1ULL << 56)) {
         out.push_back(0xFE);
         for (unsigned j = 0; j < 7; ++j) {
             out.push_back(static_cast<Byte>(value >> (8 * j)));
@@ -113,30 +117,30 @@ auto utf8_to_utf16(const std::string &text) -> std::vector<Byte> {
         const auto lead = static_cast<unsigned char>(text[i]);
         uint32_t cp = 0;
         size_t width = 1;
-        if (lead < 0x80u) {
+        if (lead < 0x80U) {
             cp = lead;
-        } else if ((lead & 0xE0u) == 0xC0u && i + 1 < text.size()) {
-            cp = ((lead & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+        } else if ((lead & 0xE0U) == 0xC0U && i + 1 < text.size()) {
+            cp = ((lead & 0x1FU) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3FU);
             width = 2;
-        } else if ((lead & 0xF0u) == 0xE0u && i + 2 < text.size()) {
-            cp = ((lead & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+        } else if ((lead & 0xF0U) == 0xE0U && i + 2 < text.size()) {
+            cp = ((lead & 0x0FU) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 6) |
+                 (static_cast<unsigned char>(text[i + 2]) & 0x3FU);
             width = 3;
-        } else if ((lead & 0xF8u) == 0xF0u && i + 3 < text.size()) {
-            cp = ((lead & 0x07u) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
-                 ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+        } else if ((lead & 0xF8U) == 0xF0U && i + 3 < text.size()) {
+            cp = ((lead & 0x07U) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3FU) << 12) |
+                 ((static_cast<unsigned char>(text[i + 2]) & 0x3FU) << 6) |
+                 (static_cast<unsigned char>(text[i + 3]) & 0x3FU);
             width = 4;
         } else {
-            cp = 0xFFFDu;
+            cp = 0xFFFDU;
         }
         i += width;
-        if (cp < 0x10000u) {
+        if (cp < 0x10000U) {
             write_u16(out, static_cast<uint16_t>(cp));
         } else {
-            cp -= 0x10000u;
-            write_u16(out, static_cast<uint16_t>(0xD800u + (cp >> 10)));
-            write_u16(out, static_cast<uint16_t>(0xDC00u + (cp & 0x3FFu)));
+            cp -= 0x10000U;
+            write_u16(out, static_cast<uint16_t>(0xD800U + (cp >> 10)));
+            write_u16(out, static_cast<uint16_t>(0xDC00U + (cp & 0x3FFU)));
         }
     }
     write_u16(out, 0);
@@ -152,29 +156,29 @@ void write_bits(std::vector<Byte> &out, const std::vector<bool> &flags) {
     out.assign((flags.size() + 7) / 8, 0);
     for (size_t i = 0; i < flags.size(); ++i) {
         if (flags[i]) {
-            out[i / 8] |= static_cast<Byte>(0x80u >> (i % 8));
+            out[i / 8] |= static_cast<Byte>(0x80U >> (i % 8));
         }
     }
 }
 
 /// @brief SDK ISeqOutStream adapter appending into a vector.
 struct VectorOutStream {
-    ISeqOutStream vt;
+    ISeqOutStream vt{};
     std::vector<Byte> bytes;
 
     VectorOutStream() { vt.Write = &write; }
 
     static auto write(ISeqOutStreamPtr self, const void *buffer, size_t size) -> size_t {
-        auto *stream = reinterpret_cast<VectorOutStream *>(const_cast<ISeqOutStream *>(self));
+        auto *stream = reinterpret_cast<VectorOutStream *>(const_cast<ISeqOutStream *>(self));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-type-const-cast): SDK C 回调以 void* 传递宿主指针
         const auto *begin = static_cast<const Byte *>(buffer);
-        stream->bytes.insert(stream->bytes.end(), begin, begin + size);
+        stream->bytes.insert(stream->bytes.end(), begin, std::next(begin, static_cast<std::ptrdiff_t>(size)));
         return size;
     }
 };
 
 /// @brief SDK ISeqInStream adapter over an in-memory block.
 struct MemoryInStream {
-    ISeqInStream vt;
+    ISeqInStream vt{};
     const Byte *data = nullptr;
     size_t size = 0;
     size_t pos = 0;
@@ -182,11 +186,11 @@ struct MemoryInStream {
     MemoryInStream() { vt.Read = &read; }
 
     static auto read(ISeqInStreamPtr self, void *buffer, size_t *size) -> SRes {
-        auto *stream = reinterpret_cast<MemoryInStream *>(const_cast<ISeqInStream *>(self));
+        auto *stream = reinterpret_cast<MemoryInStream *>(const_cast<ISeqInStream *>(self));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-type-const-cast): SDK C 回调以 void* 传递宿主指针
         const size_t remaining = stream->size - stream->pos;
         const size_t take = std::min(*size, remaining);
         if (take != 0) {
-            std::memcpy(buffer, stream->data + stream->pos, take);
+            std::memcpy(buffer, std::next(stream->data, static_cast<std::ptrdiff_t>(stream->pos)), take);
             stream->pos += take;
         }
         *size = take;
@@ -196,17 +200,17 @@ struct MemoryInStream {
 
 /// @brief SDK IByteOut adapter for the PPMD range encoder.
 struct ByteOutStream {
-    IByteOut vt;
+    IByteOut vt{};
     std::vector<Byte> bytes;
 
     ByteOutStream() { vt.Write = &write; }
 
     static void write(IByteOutPtr self, Byte value) {
-        reinterpret_cast<ByteOutStream *>(const_cast<IByteOut *>(self))->bytes.push_back(value);
+        reinterpret_cast<ByteOutStream *>(const_cast<IByteOut *>(self))->bytes.push_back(value);  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-type-const-cast): SDK C 回调以 void* 传递宿主指针
     }
 };
 
-enum class Method : int { Copy, Lzma1, Lzma2, Ppmd, Bcj2 };
+enum class Method : uint8_t { Copy, Lzma1, Lzma2, Ppmd, Bcj2 };
 
 struct Coder {
     Method method = Method::Copy;
@@ -257,44 +261,52 @@ auto method_bytes(Method method) -> std::vector<Byte> {
 
 auto encode_copy(const std::vector<Byte> &input) -> std::vector<Byte> { return input; }
 
-auto encode_lzma(const std::vector<Byte> &input, int level, std::vector<Byte> &props) -> std::vector<Byte> {
+auto encode_lzma(const std::vector<Byte> &input, int level, std::vector<Byte> &props, uint32_t dict_size = 0)
+    -> std::vector<Byte> {
     CLzmaEncProps enc_props;
     LzmaEncProps_Init(&enc_props);
     enc_props.level = std::clamp(level, 0, 9);
-    CLzmaEncHandle encoder = LzmaEnc_Create(&kAlloc);
+    if (dict_size != 0) {
+        enc_props.dictSize = dict_size;
+    }
+    CLzmaEncHandle encoder = LzmaEnc_Create(&AURORA_K_ALLOC);
     if (encoder == nullptr) {
         return {};
     }
     if (LzmaEnc_SetProps(encoder, &enc_props) != SZ_OK) {
-        LzmaEnc_Destroy(encoder, &kAlloc, &kAllocBig);
+        LzmaEnc_Destroy(encoder, &AURORA_K_ALLOC, &AURORA_K_ALLOC_BIG);
         return {};
     }
     Byte props_buf[16] = {};
     SizeT props_size = sizeof(props_buf);
     if (LzmaEnc_WriteProperties(encoder, props_buf, &props_size) != SZ_OK) {
-        LzmaEnc_Destroy(encoder, &kAlloc, &kAllocBig);
+        LzmaEnc_Destroy(encoder, &AURORA_K_ALLOC, &AURORA_K_ALLOC_BIG);
         return {};
     }
-    props.assign(props_buf, props_buf + props_size);
+    props.assign(props_buf, std::next(props_buf, static_cast<std::ptrdiff_t>(props_size)));
 
     VectorOutStream out;
     MemoryInStream in;
     in.data = input.data();
     in.size = input.size();
-    const SRes res = LzmaEnc_Encode(encoder, &out.vt, &in.vt, nullptr, &kAlloc, &kAllocBig);
-    LzmaEnc_Destroy(encoder, &kAlloc, &kAllocBig);
+    const SRes res = LzmaEnc_Encode(encoder, &out.vt, &in.vt, nullptr, &AURORA_K_ALLOC, &AURORA_K_ALLOC_BIG);
+    LzmaEnc_Destroy(encoder, &AURORA_K_ALLOC, &AURORA_K_ALLOC_BIG);
     if (res != SZ_OK) {
         return {};
     }
     return std::move(out.bytes);
 }
 
-auto encode_lzma2(const std::vector<Byte> &input, int level, std::vector<Byte> &props) -> std::vector<Byte> {
+auto encode_lzma2(const std::vector<Byte> &input, int level, std::vector<Byte> &props, uint32_t dict_size = 0)
+    -> std::vector<Byte> {
     CLzma2EncProps enc_props;
     Lzma2EncProps_Init(&enc_props);
     enc_props.lzmaProps.level = std::clamp(level, 0, 9);
+    if (dict_size != 0) {
+        enc_props.lzmaProps.dictSize = dict_size;
+    }
     Lzma2EncProps_Normalize(&enc_props);
-    CLzma2EncHandle encoder = Lzma2Enc_Create(&kAlloc, &kAllocBig);
+    CLzma2EncHandle encoder = Lzma2Enc_Create(&AURORA_K_ALLOC, &AURORA_K_ALLOC_BIG);
     if (encoder == nullptr) {
         return {};
     }
@@ -317,28 +329,28 @@ auto encode_lzma2(const std::vector<Byte> &input, int level, std::vector<Byte> &
 }
 
 auto encode_ppmd(const std::vector<Byte> &input, int level, std::vector<Byte> &props) -> std::vector<Byte> {
-    constexpr unsigned kOrder = 6;
-    const uint32_t memory = level <= 3 ? (1u << 16) : (level <= 5 ? (1u << 20) : (level <= 7 ? (1u << 22) : (1u << 24)));
-    CPpmd7 *model = static_cast<CPpmd7 *>(ISzAlloc_Alloc(&kAlloc, sizeof(CPpmd7)));
+    constexpr unsigned k_order = 6;
+    const uint32_t memory = level <= 3 ? (1U << 16) : (level <= 5 ? (1U << 20) : (level <= 7 ? (1U << 22) : (1U << 24)));
+    auto *model = static_cast<CPpmd7 *>(ISzAlloc_Alloc(&AURORA_K_ALLOC, sizeof(CPpmd7)));
     if (model == nullptr) {
         return {};
     }
     Ppmd7_Construct(model);
-    if (!Ppmd7_Alloc(model, memory, &kAlloc)) {
-        ISzAlloc_Free(&kAlloc, model);
+    if (Ppmd7_Alloc(model, memory, &AURORA_K_ALLOC) == 0) {
+        ISzAlloc_Free(&AURORA_K_ALLOC, model);
         return {};
     }
-    Ppmd7_Init(model, kOrder);
+    Ppmd7_Init(model, k_order);
     ByteOutStream out;
-    model->rc.enc.Stream = &out.vt;
+    model->rc.enc.Stream = &out.vt;  // NOLINT(cppcoreguidelines-pro-type-union-access): SDK CPpmd7 的 range encoder 是 union 成员
     Ppmd7z_Init_RangeEnc(model);
-    Ppmd7z_EncodeSymbols(model, input.data(), input.data() + input.size());
+    Ppmd7z_EncodeSymbols(model, input.data(), std::next(input.data(), static_cast<std::ptrdiff_t>(input.size())));
     Ppmd7z_Flush_RangeEnc(model);
-    Ppmd7_Free(model, &kAlloc);
-    ISzAlloc_Free(&kAlloc, model);
+    Ppmd7_Free(model, &AURORA_K_ALLOC);
+    ISzAlloc_Free(&AURORA_K_ALLOC, model);
 
     props.clear();
-    props.push_back(static_cast<Byte>(kOrder));
+    props.push_back(static_cast<Byte>(k_order));
     write_u32(props, memory);
     return std::move(out.bytes);
 }
@@ -349,34 +361,36 @@ auto encode_bcj2_streams(const std::vector<Byte> &input) -> std::array<std::vect
     if (input.empty()) {
         return streams;
     }
-    constexpr size_t kBufferSize = 1u << 16;
+    constexpr size_t k_buffer_size = 1U << 16;
     std::array<std::vector<Byte>, 4> buffers;
     for (auto &buffer : buffers) {
-        buffer.resize(kBufferSize);
+        buffer.resize(k_buffer_size);
     }
     CBcj2Enc encoder;
     Bcj2Enc_Init(&encoder);
     for (unsigned i = 0; i < 4; ++i) {
-        encoder.bufs[i] = buffers[i].data();
-        encoder.lims[i] = buffers[i].data() + kBufferSize;
+        encoder.bufs[i] = buffers[i].data();  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): SDK CBcj2Enc 的 C 数组按流号索引
+        encoder.lims[i] = std::next(buffers[i].data(),  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): 同上
+                                    static_cast<std::ptrdiff_t>(k_buffer_size));
     }
     encoder.src = input.data();
-    encoder.srcLim = input.data() + input.size();
+    encoder.srcLim = std::next(input.data(), static_cast<std::ptrdiff_t>(input.size()));
     encoder.finishMode = BCJ2_ENC_FINISH_MODE_END_STREAM;
     encoder.relatLimit = BCJ2_ENC_RELAT_LIMIT_DEFAULT;
     Bcj2Enc_SET_FileSize(&encoder, input.size());
 
     // Each pass either consumes input or drains a full output buffer; the bound
     // prevents a malformed SDK state from spinning forever.
-    const size_t max_passes = input.size() * 2 + 64;
+    const size_t max_passes = (input.size() * 2) + 64;
     for (size_t pass = 0; pass < max_passes && !Bcj2Enc_IsFinished(&encoder); ++pass) {
         Bcj2Enc_Encode(&encoder);
         for (unsigned i = 0; i < 4; ++i) {
-            const size_t used = static_cast<size_t>(encoder.bufs[i] - buffers[i].data());
+            const auto used = static_cast<size_t>(std::distance(buffers[i].data(), encoder.bufs[i]));  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): SDK CBcj2Enc 的 C 数组按流号索引
             if (used != 0) {
-                streams[i].insert(streams[i].end(), buffers[i].begin(), buffers[i].begin() + static_cast<std::ptrdiff_t>(used));
-                encoder.bufs[i] = buffers[i].data();
-                encoder.lims[i] = buffers[i].data() + kBufferSize;
+                streams[i].insert(streams[i].end(), buffers[i].begin(), std::next(buffers[i].begin(), static_cast<std::ptrdiff_t>(used)));  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): 同上
+                encoder.bufs[i] = buffers[i].data();  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): SDK C 数组按流号索引
+                encoder.lims[i] = std::next(buffers[i].data(),  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): 同上
+                                            static_cast<std::ptrdiff_t>(k_buffer_size));
             }
         }
         if (encoder.state < BCJ2_NUM_STREAMS) {
@@ -414,8 +428,8 @@ auto next_method(const std::string &slug, int level) -> Method {
 }
 
 /// @brief Emit one folder description; payload bytes are appended to `packets`.
-auto encode_folder(const std::vector<Byte> &input, Method method, int level, std::vector<std::vector<Byte>> &packets)
-    -> Folder {
+auto encode_folder(const std::vector<Byte> &input, Method method, int level, std::vector<std::vector<Byte>> &packets,
+                   uint32_t dict_size = 0) -> Folder {
     Folder folder;
     switch (method) {
     case Method::Copy:
@@ -430,10 +444,10 @@ auto encode_folder(const std::vector<Byte> &input, Method method, int level, std
             payload = encode_copy(input);
             break;
         case Method::Lzma1:
-            payload = encode_lzma(input, level, coder.props);
+            payload = encode_lzma(input, level, coder.props, dict_size);
             break;
         case Method::Lzma2:
-            payload = encode_lzma2(input, level, coder.props);
+            payload = encode_lzma2(input, level, coder.props, dict_size);
             break;
         case Method::Ppmd:
             payload = encode_ppmd(input, level, coder.props);
@@ -500,11 +514,77 @@ auto encode_folder(const std::vector<Byte> &input, Method method, int level, std
     return folder;
 }
 
+/// @brief LZMA2 dictionary props byte: smallest index whose representable dictionary
+///        covers `dict_size` (mirrors SDK Lzma2Enc_WriteProperties, which the folder
+///        header carries; the decoder expands it via LZMA2_DIC_SIZE_FROM_PROP).
+auto lzma2_dict_byte(uint32_t dict_size) -> Byte {
+    for (unsigned i = 0; i < 40; ++i) {
+        const uint32_t representable = (2U | (i & 1U)) << ((i / 2U) + 11U);
+        if (dict_size <= representable) {
+            return static_cast<Byte>(i);
+        }
+    }
+    return 40;  // decoder maps 40 to 0xFFFFFFFF
+}
+
+/// @brief Default dictionary the SDK picks for a level (LzmaEncProps_Normalize).
+auto level_dict_size(int level) -> uint32_t {
+    CLzmaEncProps props;
+    LzmaEncProps_Init(&props);
+    props.level = std::clamp(level, 0, 9);
+    LzmaEncProps_Normalize(&props);
+    return props.dictSize;
+}
+
+/// @brief LZMA1-encode one dictionary-aligned slice and wrap it as a self-contained
+///        LZMA2 chunk (control 0xE0: dict reset + new props + state reset).
+///
+/// Mirrors the SDK's Lzma2Enc chunk emitter (Lzma2Enc.c): an LZMA chunk carries at
+/// most 2 MiB unpacked and 64 KiB packed, and a slice that compresses poorly falls
+/// back to uncompressed chunks (0x01 with dict reset first, then 0x02). Because every
+/// chunk is independent, the encoder here is a fresh LzmaEnc per slice -- the parallel
+/// unit of the second pipeline level (01 §3.1, single-large-file chunking).
+auto encode_lzma2_chunk(const std::vector<Byte> &slice, int level, uint32_t dict_size) -> std::vector<Byte> {
+    std::vector<Byte> props;
+    const std::vector<Byte> stream = encode_lzma(slice, level, props, dict_size);
+    if (stream.empty() || props.empty()) {
+        return {};
+    }
+    const uint64_t unpack = slice.size();
+    const uint64_t packed = stream.size();
+    std::vector<Byte> out;
+    if (packed + 2 < unpack && packed <= 0x10000ULL) {
+        out.reserve(6 + stream.size());
+        out.push_back(static_cast<Byte>(0xE0U | ((unpack - 1) >> 16)));
+        out.push_back(static_cast<Byte>(((unpack - 1) >> 8) & 0xFFU));
+        out.push_back(static_cast<Byte>((unpack - 1) & 0xFFU));
+        out.push_back(static_cast<Byte>(((packed - 1) >> 8) & 0xFFU));
+        out.push_back(static_cast<Byte>((packed - 1) & 0xFFU));
+        out.push_back(props[0]);  // LZMA2 chunk props: the LZMA1 lc/lp/pb byte
+        out.insert(out.end(), stream.begin(), stream.end());
+        return out;
+    }
+    // Incompressible slice: uncompressed chunks of at most 64 KiB each.
+    constexpr std::size_t k_copy_chunk = 0x10000;
+    out.reserve(unpack + (3 * ((unpack / k_copy_chunk) + 1)));
+    std::size_t offset = 0;
+    while (offset < slice.size()) {
+        const std::size_t take = std::min(k_copy_chunk, slice.size() - offset);
+        out.push_back(offset == 0 ? Byte{0x01} : Byte{0x02});
+        out.push_back(static_cast<Byte>(((take - 1) >> 8) & 0xFFU));
+        out.push_back(static_cast<Byte>((take - 1) & 0xFFU));
+        out.insert(out.end(), slice.begin() + static_cast<std::ptrdiff_t>(offset),
+                   slice.begin() + static_cast<std::ptrdiff_t>(offset + take));
+        offset += take;
+    }
+    return out;
+}
+
 void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
     write_number(out, folder.coders.size());
     for (const Coder &coder : folder.coders) {
         const auto id = method_bytes(coder.method);
-        Byte flags = static_cast<Byte>(id.size() & 0x0Fu);
+        Byte flags = static_cast<Byte>(id.size() & 0x0FU);
         if (coder.num_in != 1 || coder.num_out != 1) {
             flags |= 0x10;
         }
@@ -513,7 +593,7 @@ void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
         }
         out.push_back(flags);
         out.insert(out.end(), id.begin(), id.end());
-        if (flags & 0x10) {
+        if ((flags & 0x10) != 0) {
             write_number(out, coder.num_in);
             write_number(out, coder.num_out);
         }
@@ -540,9 +620,9 @@ void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
 /// @brief Build the complete uncompressed header (01 §3.1, DOC/7zFormat.txt).
 auto build_header(const std::vector<Folder> &folders, const std::vector<FileRecord> &files) -> std::vector<Byte> {
     std::vector<Byte> header;
-    header.push_back(kNidHeader);
-    header.push_back(kNidMainStreamsInfo);
-    header.push_back(kNidPackInfo);
+    header.push_back(AURORA_K_NID_HEADER);
+    header.push_back(AURORA_K_NID_MAIN_STREAMS_INFO);
+    header.push_back(AURORA_K_NID_PACK_INFO);
     // PackPos is relative to the byte after the signature header, where the packed
     // streams start. The SDK checks PackPos + sum(sizes) <= StartHeader.NextHeaderOffset.
     write_number(header, 0);
@@ -551,29 +631,29 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
         packet_count += folder.pack_sizes.size();
     }
     write_number(header, packet_count);
-    header.push_back(kNidSize);
+    header.push_back(AURORA_K_NID_SIZE);
     for (const Folder &folder : folders) {
         for (uint64_t size : folder.pack_sizes) {
             write_number(header, size);
         }
     }
-    header.push_back(kNidCrc);
+    header.push_back(AURORA_K_NID_CRC);
     header.push_back(1);  // all CRCs defined
     for (const Folder &folder : folders) {
         for (uint32_t crc : folder.pack_crcs) {
             write_u32(header, crc);
         }
     }
-    header.push_back(kNidEnd);
+    header.push_back(AURORA_K_NID_END);
 
-    header.push_back(kNidUnpackInfo);
-    header.push_back(kNidFolder);
+    header.push_back(AURORA_K_NID_UNPACK_INFO);
+    header.push_back(AURORA_K_NID_FOLDER);
     write_number(header, folders.size());
     header.push_back(0);  // external = 0, folders are stored inline
     for (const Folder &folder : folders) {
         serialize_folder(folder, header);
     }
-    header.push_back(kNidCodersUnpackSize);
+    header.push_back(AURORA_K_NID_CODERS_UNPACK_SIZE);
     for (const Folder &folder : folders) {
         for (uint64_t size : folder.unpack_sizes) {
             write_number(header, size);
@@ -581,10 +661,10 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
     }
     // No folder-level CRC: every substream carries its own CRC below, which is
     // what the SDK reader expects when FolderCRCs is absent.
-    header.push_back(kNidEnd);
+    header.push_back(AURORA_K_NID_END);
 
-    header.push_back(kNidSubStreamsInfo);
-    header.push_back(kNidNumUnpackStream);
+    header.push_back(AURORA_K_NID_SUB_STREAMS_INFO);
+    header.push_back(AURORA_K_NID_NUM_UNPACK_STREAM);
     for (const Folder &folder : folders) {
         write_number(header, folder.files.size());
     }
@@ -595,24 +675,24 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
         }
     }
     if (has_sizes) {
-        header.push_back(kNidSize);
+        header.push_back(AURORA_K_NID_SIZE);
         for (const Folder &folder : folders) {
             for (size_t i = 0; i + 1 < folder.files.size(); ++i) {
                 write_number(header, files[folder.files[i]].size);
             }
         }
     }
-    header.push_back(kNidCrc);
+    header.push_back(AURORA_K_NID_CRC);
     header.push_back(1);
     for (const FileRecord &file : files) {
         if (!file.empty_stream) {
             write_u32(header, file.crc);
         }
     }
-    header.push_back(kNidEnd);
-    header.push_back(kNidEnd);  // end of MainStreamsInfo
+    header.push_back(AURORA_K_NID_END);
+    header.push_back(AURORA_K_NID_END);  // end of MainStreamsInfo
 
-    header.push_back(kNidFilesInfo);
+    header.push_back(AURORA_K_NID_FILES_INFO);
     write_number(header, files.size());
     std::vector<bool> empty_stream(files.size(), false);
     std::vector<bool> empty_file(files.size(), false);
@@ -625,7 +705,7 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
     if (any_empty) {
         std::vector<Byte> bits;
         write_bits(bits, empty_stream);
-        header.push_back(kNidEmptyStream);
+        header.push_back(AURORA_K_NID_EMPTY_STREAM);
         write_number(header, bits.size());
         header.insert(header.end(), bits.begin(), bits.end());
         // kEmptyFile is indexed by the *empty streams only*, not by every file.
@@ -636,7 +716,7 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
             }
         }
         write_bits(bits, empty_file_bits);
-        header.push_back(kNidEmptyFile);
+        header.push_back(AURORA_K_NID_EMPTY_FILE);
         write_number(header, bits.size());
         header.insert(header.end(), bits.begin(), bits.end());
     }
@@ -646,36 +726,42 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
         const auto encoded = utf8_to_utf16(file.path);
         names.insert(names.end(), encoded.begin(), encoded.end());
     }
-    header.push_back(kNidName);
+    header.push_back(AURORA_K_NID_NAME);
     write_number(header, names.size() + 1);
     header.push_back(0);  // external = 0
     header.insert(header.end(), names.begin(), names.end());
 
     if (!files.empty()) {
-        header.push_back(kNidMTime);
-        write_number(header, 2 + files.size() * 8);
+        header.push_back(AURORA_K_NID_M_TIME);
+        write_number(header, 2 + (files.size() * 8));
         header.push_back(1);  // all defined
         header.push_back(0);  // external = 0
         for (const FileRecord &file : files) {
             write_u64(header, file.mtime);
         }
-        header.push_back(kNidWinAttributes);
-        write_number(header, 2 + files.size() * 4);
+        header.push_back(AURORA_K_NID_WIN_ATTRIBUTES);
+        write_number(header, 2 + (files.size() * 4));
         header.push_back(1);
         header.push_back(0);
         for (const FileRecord &file : files) {
             write_u32(header, file.attributes);
         }
     }
-    header.push_back(kNidEnd);  // end of FilesInfo
-    header.push_back(kNidEnd);  // end of Header
+    header.push_back(AURORA_K_NID_END);  // end of FilesInfo
+    header.push_back(AURORA_K_NID_END);  // end of Header
     return header;
 }
 
 class SevenZipWriter final : public IArchiveWriter {
   public:
-    SevenZipWriter(std::string path, CreateOptions options) : path_(std::move(path)), options_(std::move(options)) {
-#if defined(_WIN32)
+    SevenZipWriter(const SevenZipWriter &) = delete;
+    auto operator=(const SevenZipWriter &) -> SevenZipWriter & = delete;
+    SevenZipWriter(SevenZipWriter &&) = delete;
+    auto operator=(SevenZipWriter &&) -> SevenZipWriter & = delete;
+
+    SevenZipWriter(std::string path, CreateOptions options)
+        : path_(std::move(path)), options_(std::move(options)), pool_(options_.threads) {
+#ifdef _WIN32
         fopen_s(&file_, path_.c_str(), "wb");
 #else
         file_ = std::fopen(path_.c_str(), "wb");
@@ -699,10 +785,10 @@ class SevenZipWriter final : public IArchiveWriter {
         FileRecord record;
         record.path = info.path;
         record.kind = info.kind;
-        record.attributes = info.kind == EntryKind::Directory ? 0x10u : 0x20u;
+        record.attributes = info.kind == EntryKind::Directory ? 0x10U : 0x20U;
         // EntryInfo.mtime is Unix seconds; 7z stores FILETIME ticks since 1601.
         const uint64_t unix_seconds = options_.store_mtime ? info.mtime : 0;
-        record.mtime = (unix_seconds * 10000000ull) + kEpochShiftTicks;
+        record.mtime = (unix_seconds * 10000000ULL) + AURORA_K_EPOCH_SHIFT_TICKS;
         record.empty_stream = info.kind == EntryKind::Directory;
         record.empty_file = info.kind != EntryKind::Directory;
 
@@ -728,9 +814,12 @@ class SevenZipWriter final : public IArchiveWriter {
         }
 
         if (!options_.solid) {
-            return flush_block({file_index}, std::move(payload));
+            if (worth_chunking(payload)) {
+                return submit_chunked(file_index, std::move(payload));
+            }
+            return submit_block({file_index}, std::move(payload));
         }
-        block_.push_back({file_index, std::move(payload)});
+        block_.push_back({.file=file_index, .bytes=std::move(payload)});
         const size_t threshold = options_.solid_block == 0 ? std::numeric_limits<size_t>::max() : options_.solid_block;
         if (block_.size() >= threshold) {
             return flush_pending();
@@ -750,6 +839,10 @@ class SevenZipWriter final : public IArchiveWriter {
         if (!flushed) {
             return Result<void>::failure(flushed.error());
         }
+        auto collected = collect_blocks();
+        if (!collected) {
+            return Result<void>::failure(collected.error());
+        }
 
         // Packets were accumulated in encode order; flatten them so PackInfo offsets
         // stay deterministic and match the per-folder sizes written in the header.
@@ -766,7 +859,7 @@ class SevenZipWriter final : public IArchiveWriter {
         write_u32(start, az::codec::crc32(header.data(), header.size()));
         std::vector<Byte> signature;
         const Byte magic[6] = {'7', 'z', 0xBC, 0xAF, 0x27, 0x1C};
-        signature.insert(signature.end(), magic, magic + 6);
+        signature.insert(signature.end(), magic, std::next(magic, 6));
         signature.push_back(0);  // major
         signature.push_back(4);  // minor
         write_u32(signature, az::codec::crc32(start.data(), start.size()));
@@ -791,7 +884,7 @@ class SevenZipWriter final : public IArchiveWriter {
 
     static auto read_all(ByteReader &source) -> Result<std::vector<Byte>> {
         std::vector<Byte> out;
-        std::array<uint8_t, 1u << 16> buffer{};
+        std::array<uint8_t, 1U << 16> buffer{};
         for (;;) {
             size_t got = 0;
             auto result = source.read(buffer.data(), buffer.size(), got);
@@ -806,20 +899,138 @@ class SevenZipWriter final : public IArchiveWriter {
         return Result<std::vector<Byte>>::success(std::move(out));
     }
 
-    auto flush_block(const std::vector<size_t> &indices, const std::vector<Byte> &bytes) -> Result<void> {
+    /// @brief Single-large-file chunking trigger: LZMA2, more than one worker, and
+    ///        enough payload that several 2 MiB slices amortise the fan-out (01 §3.1
+    ///        second parallelism level). Solid blocks stay whole: their LZMA2 stream
+    ///        must keep cross-entry match context.
+    [[nodiscard]] bool worth_chunking(const std::vector<Byte> &payload) const {
+        return next_method(options_.codec, options_.level) == Method::Lzma2 && pool_.thread_count() > 1 &&
+               payload.size() >= static_cast<std::size_t>(AURORA_K_CHUNK_SIZE) * 4U;
+    }
+
+    /// @brief Effective per-slice dictionary: min(configured-or-level default, chunk).
+    [[nodiscard]] uint32_t chunk_dict() const {
+        const uint32_t base =
+            options_.dict_size != 0 ? static_cast<uint32_t>(options_.dict_size) : level_dict_size(options_.level);
+        return std::min<uint32_t>(base, AURORA_K_CHUNK_SIZE);
+    }
+
+    /// @brief Queue one solid/non-solid block for parallel encoding.
+    ///
+    /// Blocks are submitted in folder order; finish() collects results by that order,
+    /// so packet layout stays deterministic. Backpressure: submit() blocks while the
+    /// uncollected window (threads × 2) is full.
+    auto submit_block(std::vector<size_t> indices, std::vector<Byte> bytes) -> Result<void> {
         const Method method = next_method(options_.codec, options_.level);
-        std::vector<std::vector<Byte>> new_packets;
-        Folder folder = encode_folder(bytes, method, options_.level, new_packets);
-        if (folder.unpack_sizes.empty()) {
-            return Result<void>::failure(
-                make_error(AzErrorCode::FormatUnsupported, "7z codec failed: " + options_.codec,
-                           "choose copy, lzma, lzma2, ppmd or bcj2"));
+        auto job = [bytes = std::move(bytes), method, level = options_.level,
+                    dict = static_cast<uint32_t>(options_.dict_size)]() -> Result<EncodedBlock> {
+            EncodedBlock out;
+            out.folder = encode_folder(bytes, method, level, out.packets, dict);
+            if (out.folder.unpack_sizes.empty()) {
+                return Result<EncodedBlock>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                                "7z codec failed",
+                                                                "choose copy, lzma, lzma2, ppmd or bcj2"));
+            }
+            return Result<EncodedBlock>::success(std::move(out));
+        };
+        PendingBlock pending;
+        pending.indices = std::move(indices);
+        pending.job_id = pool_.submit(std::move(job));
+        pending_.push_back(std::move(pending));
+        return Result<void>::success();
+    }
+
+    /// @brief Slice one large file into self-contained LZMA2 chunks (parallel jobs).
+    ///
+    /// Slices are submitted in order and, once the window fills, the oldest slice is
+    /// taken eagerly so a huge file never parks more than `window` encoded slices in
+    /// the pool (backpressure, 01 §3.1).
+    auto submit_chunked(size_t file_index, std::vector<Byte> bytes) -> Result<void> {
+        const uint32_t dict = chunk_dict();
+        PendingBlock pending;
+        pending.indices = {file_index};
+        pending.chunked = true;
+        pending.unpack_total = bytes.size();
+        for (std::size_t offset = 0; offset < bytes.size(); offset += AURORA_K_CHUNK_SIZE) {
+            const std::size_t take = std::min<std::size_t>(AURORA_K_CHUNK_SIZE, bytes.size() - offset);
+            std::vector<Byte> slice(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                                    bytes.begin() + static_cast<std::ptrdiff_t>(offset + take));
+            auto job = [slice = std::move(slice), level = options_.level, dict]() -> Result<EncodedBlock> {
+                EncodedBlock out;
+                out.packets.push_back(encode_lzma2_chunk(slice, level, dict));
+                if (out.packets.back().empty()) {
+                    return Result<EncodedBlock>::failure(
+                        make_error(AzErrorCode::FormatUnsupported, "7z LZMA2 chunk encode failed"));
+                }
+                Coder coder;
+                coder.method = Method::Lzma2;
+                coder.props = {lzma2_dict_byte(dict)};
+                out.folder.coders.push_back(std::move(coder));
+                return Result<EncodedBlock>::success(std::move(out));
+            };
+            if (pending.chunk_ids.size() - pending.collected.size() >= pool_.window()) {
+                auto chunk = pool_.take(pending.chunk_ids[pending.collected.size()]);
+                if (!chunk) {
+                    return Result<void>::failure(chunk.error());
+                }
+                pending.collected.push_back(std::move(chunk.value()));
+            }
+            pending.chunk_ids.push_back(pool_.submit(std::move(job)));
         }
-        folder.files = indices;
-        for (auto &packet : new_packets) {
-            packets_.push_back(std::move(packet));
+        pending_.push_back(std::move(pending));
+        return Result<void>::success();
+    }
+
+    /// @brief Collect submitted blocks in folder order; materialises folders/packets.
+    auto collect_blocks() -> Result<void> {
+        for (PendingBlock &pending : pending_) {
+            if (pending.chunked) {
+                Folder folder;
+                folder.files = pending.indices;
+                Coder coder;
+                coder.method = Method::Lzma2;
+                coder.props = {lzma2_dict_byte(chunk_dict())};
+                folder.coders.push_back(std::move(coder));
+                folder.unpack_sizes.push_back(pending.unpack_total);
+                std::vector<Byte> stream;
+                for (std::size_t i = 0; i < pending.chunk_ids.size(); ++i) {
+                    std::optional<EncodedBlock> chunk;
+                    if (i < pending.collected.size()) {
+                        chunk = std::move(pending.collected[i]);
+                    } else {
+                        auto taken = pool_.take(pending.chunk_ids[i]);
+                        if (!taken) {
+                            return Result<void>::failure(taken.error());
+                        }
+                        chunk = std::move(taken.value());
+                    }
+                    const std::vector<Byte> &pieces = chunk->packets[0];
+                    stream.insert(stream.end(), pieces.begin(), pieces.end());
+                }
+                stream.push_back(0x00);  // LZMA2 end-of-data marker; the SDK decoder
+                                         // waits for it even with exact sizes known
+                folder.pack_sizes.push_back(stream.size());
+                folder.pack_crcs.push_back(az::codec::crc32(stream.data(), stream.size()));
+                packets_.push_back(std::move(stream));
+                folders_.push_back(std::move(folder));
+                continue;
+            }
+            auto block = pool_.take(pending.job_id);
+            if (!block) {
+                return Result<void>::failure(block.error());
+            }
+            if (block.value().folder.unpack_sizes.empty()) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                        "7z codec failed: " + options_.codec,
+                                                        "choose copy, lzma, lzma2, ppmd or bcj2"));
+            }
+            block.value().folder.files = pending.indices;
+            for (auto &packet : block.value().packets) {
+                packets_.push_back(std::move(packet));
+            }
+            folders_.push_back(std::move(block.value().folder));
         }
-        folders_.push_back(std::move(folder));
+        pending_.clear();
         return Result<void>::success();
     }
 
@@ -834,8 +1045,28 @@ class SevenZipWriter final : public IArchiveWriter {
             joined.insert(joined.end(), item.bytes.begin(), item.bytes.end());
         }
         block_.clear();
-        return flush_block(indices, joined);
+        return submit_block(std::move(indices), std::move(joined));
     }
+
+    /// @brief One pipeline job result: folder metadata plus its packed streams.
+    struct EncodedBlock {
+        Folder folder;
+        std::vector<std::vector<Byte>> packets;
+    };
+
+    /// @brief A submitted block, awaiting collection in finish().
+    struct PendingBlock {
+        std::vector<size_t> indices;
+        bool chunked = false;
+        uint64_t job_id = 0;                 ///< non-chunked path: the block job
+        std::vector<uint64_t> chunk_ids;     ///< chunked path: slice jobs in slice order
+        std::vector<EncodedBlock> collected; ///< chunked: slices already taken in order
+        uint64_t unpack_total = 0;           ///< chunked: folder unpack size (whole file)
+    };
+
+    /// @brief LZMA2 chunk cap from the format: unpacked size is 5 control bits + 16
+    ///        bits, so 2 MiB per chunk (Lzma2Dec.c header grammar).
+    static constexpr uint32_t AURORA_K_CHUNK_SIZE = 1U << 21;
 
     std::string path_;
     CreateOptions options_;
@@ -845,12 +1076,19 @@ class SevenZipWriter final : public IArchiveWriter {
     std::vector<BlockItem> block_;
     std::vector<Folder> folders_;
     std::vector<std::vector<Byte>> packets_;
+    pipeline::JobPipeline<EncodedBlock> pool_;
+    std::vector<PendingBlock> pending_;
 };
 
 auto create_writer(const std::string &path, const CreateOptions &options) -> Result<std::unique_ptr<IArchiveWriter>> {
     if (options.level < 0 || options.level > 9) {
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
             make_error(AzErrorCode::JobspecInvalid, "compression level out of range", "use 0-9"));
+    }
+    if (options.dict_size != 0 &&
+        (options.dict_size < std::size_t{64} * 1024U || options.dict_size > std::size_t{1024} * 1024U * 1024U)) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(make_error(
+            AzErrorCode::JobspecInvalid, "7z dictionary size out of range", "use 0 (container default) or 64 KiB..1 GiB"));
     }
     const std::string &codec = options.codec;
     if (!codec.empty() && codec != "copy" && codec != "store" && codec != "lzma" && codec != "lzma1" &&

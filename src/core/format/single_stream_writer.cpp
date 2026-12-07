@@ -24,7 +24,7 @@
 
 #if defined(AZ_HAVE_ZLIB) || defined(AZ_HAVE_BZIP2) || defined(AZ_HAVE_ZSTD) || defined(AZ_HAVE_LZMA_XZ)
 
-#if defined(AZ_HAVE_LZMA_XZ)
+#ifdef AZ_HAVE_LZMA_XZ
 #include <lzma.h>
 #endif
 
@@ -34,7 +34,7 @@ namespace {
 class SingleWriterBase : public IArchiveWriter {
   public:
     SingleWriterBase(std::string path, CreateOptions options) : path_(std::move(path)), options_(std::move(options)) {
-#if defined(_WIN32)
+#ifdef _WIN32
         fopen_s(&file_, path_.c_str(), "wb");
 #else
         file_ = std::fopen(path_.c_str(), "wb");
@@ -52,6 +52,8 @@ class SingleWriterBase : public IArchiveWriter {
 
     SingleWriterBase(const SingleWriterBase &) = delete;
     auto operator=(const SingleWriterBase &) -> SingleWriterBase & = delete;
+    SingleWriterBase(SingleWriterBase &&) = delete;
+    auto operator=(SingleWriterBase &&) -> SingleWriterBase & = delete;
 
     auto add(const EntryInfo &info, ByteReader &source) -> Result<void> override {
         if (file_ == nullptr) {
@@ -64,7 +66,7 @@ class SingleWriterBase : public IArchiveWriter {
                            "create one archive per file"));
         }
         added_ = true;
-        std::array<uint8_t, 1u << 16> buffer{};
+        std::array<uint8_t, 1U << 16> buffer{};
         for (;;) {
             size_t got = 0;
             auto result = source.read(buffer.data(), buffer.size(), got);
@@ -124,6 +126,11 @@ auto check_common(const CreateOptions &options) -> Result<void> {
         return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid, "single-stream containers take no codec slug",
                                                 "the container name selects the algorithm"));
     }
+    if (options.dict_size != 0) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "single-stream containers take no dictionary override",
+                       "the presets fix each algorithm's window; leave dict_size 0"));
+    }
     if (!options.volume_size.empty()) {
         return Result<void>::failure(
             make_error(AzErrorCode::FormatUnsupported, "single-stream volumes are not implemented",
@@ -137,7 +144,7 @@ auto check_common(const CreateOptions &options) -> Result<void> {
     return Result<void>::success();
 }
 
-#if defined(AZ_HAVE_ZLIB)
+#ifdef AZ_HAVE_ZLIB
 
 class GzipWriter final : public SingleWriterBase {
   public:
@@ -169,10 +176,10 @@ class GzipWriter final : public SingleWriterBase {
         std::vector<uint8_t> out;
         out.reserve(18 + member.size());
         const uint8_t header[10] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3};  // OS = Unix
-        out.insert(out.end(), header, header + 10);
+        out.insert(out.end(), header, std::next(header, 10));
         out.insert(out.end(), member.begin(), member.end());
         const uint32_t crc = az::codec::crc32(payload.data(), payload.size());
-        const uint32_t isize = static_cast<uint32_t>(payload.size() & 0xFFFFFFFFull);
+        const auto isize = static_cast<uint32_t>(payload.size() & 0xFFFFFFFFULL);
         for (unsigned i = 0; i < 4; ++i) {
             out.push_back(static_cast<uint8_t>(crc >> (8 * i)));
         }
@@ -185,7 +192,7 @@ class GzipWriter final : public SingleWriterBase {
 
 #endif  // AZ_HAVE_ZLIB
 
-#if defined(AZ_HAVE_BZIP2)
+#ifdef AZ_HAVE_BZIP2
 
 class BZip2Writer final : public SingleWriterBase {
   public:
@@ -219,7 +226,7 @@ class BZip2Writer final : public SingleWriterBase {
 
 #endif  // AZ_HAVE_BZIP2
 
-#if defined(AZ_HAVE_ZSTD)
+#ifdef AZ_HAVE_ZSTD
 
 class ZstdWriter final : public SingleWriterBase {
   public:
@@ -253,7 +260,7 @@ class ZstdWriter final : public SingleWriterBase {
 
 #endif  // AZ_HAVE_ZSTD
 
-#if defined(AZ_HAVE_LZMA_XZ)
+#ifdef AZ_HAVE_LZMA_XZ
 
 class XzWriter final : public SingleWriterBase {
   public:
@@ -286,7 +293,7 @@ class XzWriter final : public SingleWriterBase {
 
 }  // namespace
 
-#if defined(AZ_HAVE_ZLIB)
+#ifdef AZ_HAVE_ZLIB
 namespace gzip {
 void register_writer() {
     auto factory = [](const std::string &path, const CreateOptions &options) -> Result<std::unique_ptr<IArchiveWriter>> {
@@ -303,7 +310,7 @@ void register_writer() {
 }  // namespace gzip
 #endif
 
-#if defined(AZ_HAVE_BZIP2)
+#ifdef AZ_HAVE_BZIP2
 namespace bzip2 {
 void register_writer() {
     auto factory = [](const std::string &path, const CreateOptions &options) -> Result<std::unique_ptr<IArchiveWriter>> {
@@ -320,7 +327,7 @@ void register_writer() {
 }  // namespace bzip2
 #endif
 
-#if defined(AZ_HAVE_ZSTD)
+#ifdef AZ_HAVE_ZSTD
 namespace zstd {
 void register_writer() {
     auto factory = [](const std::string &path, const CreateOptions &options) -> Result<std::unique_ptr<IArchiveWriter>> {
@@ -337,7 +344,7 @@ void register_writer() {
 }  // namespace zstd
 #endif
 
-#if defined(AZ_HAVE_LZMA_XZ)
+#ifdef AZ_HAVE_LZMA_XZ
 namespace xz {
 void register_writer() {
     auto factory = [](const std::string &path, const CreateOptions &options) -> Result<std::unique_ptr<IArchiveWriter>> {

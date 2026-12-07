@@ -43,6 +43,13 @@ if (WIN32)
     set(AZ_WINDOWS_DEFINITIONS NOMINMAX)
 endif ()
 
+# 源文件注释含 UTF-8 中文（引擎侧文档引用、NOLINT 理由）。MSVC 默认按系统代码页
+# 解析，GBK 会把 UTF-8 字节偶配吞掉后续 ASCII（实测注释吞掉右括号导致 C1075），
+# 与 aurora 框架树（cmake/AddAurora.cmake）同样显式 /utf-8 的口径一致。
+if (MSVC)
+    add_compile_options(/utf-8)
+endif ()
+
 enable_testing()
 
 # ---- 框架引入（必须先于任何链接 aurora 的目标定义）--------------------------
@@ -67,6 +74,7 @@ add_library(az_core STATIC
         src/core/codec/codec.cpp
         src/core/codec/backend_thirdparty.cpp
         src/core/codec/backend_lzma.cpp
+        src/core/pipeline/compress_pipeline.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/registry.cpp
@@ -175,6 +183,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_zip PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_zip PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/zip")
     add_test(NAME utest_zip COMMAND utest_zip)
+
+    add_executable(utest_pipeline tests/utest_pipeline.cpp)
+    target_link_libraries(utest_pipeline PRIVATE az_core)
+    target_compile_definitions(utest_pipeline PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME utest_pipeline COMMAND utest_pipeline)
 
     add_executable(utest_tar tests/utest_tar.cpp)
     target_link_libraries(utest_tar PRIVATE az_core)

@@ -145,6 +145,9 @@ struct CreateOptions {
     std::string volume_size;   ///< split size spec, empty = no volumes (01 §8)
     bool solid = true;         ///< share one compression block across entries (01 §3.2)
     std::size_t solid_block = 0; ///< entries per solid block, 0 = one block for all
+    int threads = 0;           ///< encode-stage workers, 0 = hardware cores (FR-CMP-04)
+    std::size_t dict_size = 0; ///< explicit dictionary bytes; 0 = container default;
+                               ///< accepted range 64 KiB..1 GiB (FR-CMP-02)
 };
 
 /// @brief Write side of a container.

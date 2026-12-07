@@ -20,7 +20,7 @@
 - [x] T1.5 tar 族 + 单流 gz/xz/zst/bz2 读写（FR-FMT-01/08；01 §2）——tar 产品自持（ustar + PAX 0 写、ustar/PAX/GNU 'L' 读），`tar_la_*` 语料 + `check_tar_interop` 反向互解；单流容器接 zlib/bzip2/zstd/liblzma（新引入 5.8.3），`streams_*` 语料 + `check_streams_interop` 反向互解。br/lz4 单流（FR-FMT-08 余项）与流式落盘（T1.8）另批处理
 - [ ] T1.6 解压宽格式集 reader（cab/iso/wim/chm/nsis/inno/dmg/rpm/deb/vhd… 按附录 A 分批）（FR-FMT-05，P1 项可滑入 M2）
 - [ ] T1.7 RAR4/RAR5 解压（unRAR 只读，无 writer 注册）（FR-FMT-04）
-- [ ] T1.8 压缩流水线：两级并行、solid 分组、有界队列背压、预扫描估算（FR-CMP-01…04/13；01 §3）
+- [x] T1.8 压缩流水线：两级并行、solid 分组、有界队列背压、预扫描估算（FR-CMP-01…04/13；01 §3）——`az/pipeline.h` 有界任务池（窗口 = threads×2、顺序交付、错误传播）+ `estimate_size` 采样估算（FR-CMP-13）；7z writer 块间并行 + 单大文件 2 MiB LZMA2 分片并行（分片流 `0xE0` 自洽封装 + 终止标记，SDK/liblzma/libarchive 三方解码一致），zip writer 条目级并行按序写出；`utest_pipeline` 断言顺序/背压/错误传播/估算公式。8 核加速比基准固化（T8/T1.15）、有界落盘缓冲（T1.13）另批处理
 - [ ] T1.9 档案更新五模式（add/update/sync/delete/copy）（FR-CMP-09；01 §3.2）
 - [ ] T1.10 输入侧：通配、列表文件 @listfile（10 万行 ≤2 s）、链接策略（FR-CMP-05/08/11）
 - [ ] T1.11 解压侧：智能解压判据、覆盖策略机、暂停/取消状态机（≤1 s）、尽力恢复（FR-EXT-01…07；01 §4）

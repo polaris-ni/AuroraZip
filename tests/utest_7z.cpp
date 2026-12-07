@@ -16,6 +16,7 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "az/codec/codec.h"
@@ -28,8 +29,8 @@
 
 namespace {
 
-int g_failures = 0;
-bool g_reader_linked = false;
+int g_failures = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): 断言计数按本测试框架惯例集中一处
+bool g_reader_linked = false;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): 注册探测结果供后续用例共用
 
 void expect(bool condition, const char *what) {
     if (!condition) {
@@ -96,7 +97,7 @@ void test_cross_decode() {
         return;
     }
     std::FILE *probe = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&probe, corpus_path().c_str(), "rb");
 #else
     probe = std::fopen(corpus_path().c_str(), "rb");
@@ -147,9 +148,9 @@ void test_cross_decode() {
         const char *path;
         std::vector<uint8_t> bytes;
     };
-    const std::vector<Expect> want = {{"alpha.txt", alpha_bytes()},
-                                      {"beta.txt", beta_bytes()},
-                                      {"sub/gamma.dat", gamma_bytes()}};
+    const std::vector<Expect> want = {{.path="alpha.txt", .bytes=alpha_bytes()},
+                                      {.path="beta.txt", .bytes=beta_bytes()},
+                                      {.path="sub/gamma.dat", .bytes=gamma_bytes()}};
     for (const auto &exp : want) {
         size_t idx = entries.size();
         for (size_t i = 0; i < entries.size(); ++i) {
@@ -163,7 +164,7 @@ void test_cross_decode() {
             ++g_failures;
             continue;
         }
-        expect(entries[idx].size == static_cast<int64_t>(exp.bytes.size()), "declared size matches payload");
+        expect(std::cmp_equal(entries[idx].size ,exp.bytes.size()), "declared size matches payload");
 
         auto sink = reader->open_entry(idx, nullptr);
         if (!sink.ok()) {
@@ -216,7 +217,7 @@ void test_honest_refusals() {
     // reference is only tested for nullness on this path -- the reader returns before
     // touching it -- so a sentinel pointer is safe here.
     az::Result<std::unique_ptr<az::format::DecompressSink>> with_password =
-        reader->open_entry(0, reinterpret_cast<const az::SecureBuffer *>(1));
+        reader->open_entry(0, reinterpret_cast<const az::SecureBuffer *>(1));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): 哨兵指针仅测非空
     expect(!with_password.ok() && with_password.error().code == az::AzErrorCode::CryptoHeadEncrypted,
            "password request reports the pending T2.1 capability");
     expect(!with_password.error().suggestion.empty(), "refusal carries a repair hint");
@@ -229,7 +230,7 @@ void test_damaged_archive() {
     // Truncate the real fixture mid-header: the parser must return an error code, never
     // crash or hang -- the fuzz baseline requires exactly this (01 §9, ARCH §5).
     std::FILE *in = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&in, corpus_path().c_str(), "rb");
 #else
     in = std::fopen(corpus_path().c_str(), "rb");
@@ -244,7 +245,7 @@ void test_damaged_archive() {
 
     const std::string cut = std::string{AZ_REPO_ROOT} + "/build_utest_7z_truncated.7z";
     std::FILE *out = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&out, cut.c_str(), "wb");
 #else
     out = std::fopen(cut.c_str(), "wb");
@@ -340,7 +341,7 @@ void roundtrip(const char *codec, bool solid, const std::vector<Record> &records
         const auto &entry = listed.value()[i];
         expect(entry.path == records[i].path, "entry name survives write/read");
         expect(entry.kind == records[i].kind, "entry kind survives write/read");
-        expect(entry.size == static_cast<int64_t>(records[i].bytes.size()), "entry size survives write/read");
+        expect(std::cmp_equal(entry.size ,records[i].bytes.size()), "entry size survives write/read");
         // Empty files travel through the empty-stream bitmaps and carry no substream CRC.
         if (records[i].kind == az::format::EntryKind::File && !records[i].bytes.empty()) {
             expect(entry.has_crc && entry.crc32 == az::codec::crc32(records[i].bytes.data(), records[i].bytes.size()),
@@ -371,10 +372,10 @@ void test_writer_roundtrip() {
         return;
     }
     const std::vector<Record> records = {
-        {"alpha.txt", az::format::EntryKind::File, alpha_bytes()},
-        {"beta.txt", az::format::EntryKind::File, beta_bytes()},
-        {"sub", az::format::EntryKind::Directory, {}},
-        {"sub/gamma.dat", az::format::EntryKind::File, gamma_bytes()},
+        {.path="alpha.txt", .kind=az::format::EntryKind::File, .bytes=alpha_bytes()},
+        {.path="beta.txt", .kind=az::format::EntryKind::File, .bytes=beta_bytes()},
+        {.path="sub", .kind=az::format::EntryKind::Directory, .bytes={}},
+        {.path="sub/gamma.dat", .kind=az::format::EntryKind::File, .bytes=gamma_bytes()},
     };
     // Every codec, both solid modes. BCJ2 on ASCII data still exercises the four
     // substream layout and the coder-bond parsing path.
@@ -385,10 +386,72 @@ void test_writer_roundtrip() {
     }
     // Empty files occupy the empty-stream/empty-file bitmaps, not a coder folder.
     const std::vector<Record> with_empty = {
-        {"empty.txt", az::format::EntryKind::File, {}},
-        {"data.txt", az::format::EntryKind::File, beta_bytes()},
+        {.path="empty.txt", .kind=az::format::EntryKind::File, .bytes={}},
+        {.path="data.txt", .kind=az::format::EntryKind::File, .bytes=beta_bytes()},
     };
     roundtrip("lzma2", true, with_empty, "empty-file");
+}
+
+void test_chunked_lzma2() {
+    if (!az::format::FormatRegistry::instance().has_writer(az::format::Format::SevenZip)) {
+        return;
+    }
+    // ~10.9 MiB of steady text: with the 2 MiB LZMA2 chunk cap this yields six
+    // self-contained chunks (01 §3.1, second parallelism level). The pipeline
+    // compresses them concurrently; the reader must see one ordinary LZMA2 folder.
+    const std::vector<uint8_t> big = repeat_text("AuroraZip chunked-LZMA2 cross-check line. ", 265000);
+    const std::string path = roundtrip_path("lzma2_chunked");
+    az::format::CreateOptions options;
+    options.codec = "lzma2";
+    options.solid = false;
+    options.threads = 4;
+    auto created =
+        az::format::FormatRegistry::instance().create_writer(az::format::Format::SevenZip, path, options);
+    if (!created.ok()) {
+        std::fprintf(stderr, "FAIL: create_writer(lzma2_chunked): %s\n", created.error().message.c_str());
+        ++g_failures;
+        return;
+    }
+    az::format::EntryInfo info;
+    info.path = "big.bin";
+    info.kind = az::format::EntryKind::File;
+    info.size = static_cast<int64_t>(big.size());
+    info.mtime = 1700000000;
+    auto source = az::format::make_memory_reader(big);
+    expect(static_cast<bool>(created.value()->add(info, *source)), "chunked payload add succeeds");
+    expect(static_cast<bool>(created.value()->finish()), "chunked archive finish succeeds");
+    created.value().reset();
+
+    az::format::OpenOptions open;
+    open.path = path;
+    auto opened = az::format::FormatRegistry::instance().open_reader(az::format::Format::SevenZip, open);
+    expect(static_cast<bool>(opened), "chunked archive reopens");
+    if (opened.ok()) {
+        auto sink = opened.value()->open_entry(0, nullptr);
+        if (!sink.ok()) {
+            std::fprintf(stderr, "FAIL: chunked open_entry: %s\n", sink.error().message.c_str());
+        }
+        expect(static_cast<bool>(sink), "chunked entry opens");
+        if (sink.ok()) {
+            std::vector<uint8_t> out;
+            auto drained = az::format::drain_to_vector(*sink.value(), out);
+            expect(static_cast<bool>(drained), "chunked drain succeeds");
+            expect(out == big, "LZMA2 chunked stream decodes byte-exactly through the SDK reader");
+        }
+    }
+
+    // Sidecar CRC for the external gate: check_7z_libarchive.py counts the LZMA2
+    // chunks inside the packed stream and compares the extracted payload CRC.
+    std::FILE *sidecar = nullptr;
+#ifdef _WIN32
+    fopen_s(&sidecar, (path + ".crc32").c_str(), "wb");
+#else
+    sidecar = std::fopen((path + ".crc32").c_str(), "wb");
+#endif
+    if (sidecar != nullptr) {
+        std::fprintf(sidecar, "%u %zu\n", az::codec::crc32(big.data(), big.size()), big.size());
+        std::fclose(sidecar);
+    }
 }
 
 void test_writer_refusals() {
@@ -413,6 +476,18 @@ void test_writer_refusals() {
                 .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
                 .ok(),
            "volumes honestly refused (T1.13)");
+    bad = az::format::CreateOptions{};
+    bad.dict_size = 1000;  // below the FR-CMP-02 floor
+    expect(!az::format::FormatRegistry::instance()
+                .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
+                .ok(),
+           "sub-64-KiB dictionary refused");
+    bad = az::format::CreateOptions{};
+    bad.dict_size = 2048ULL * 1024ULL * 1024ULL;  // above the 1 GiB ceiling
+    expect(!az::format::FormatRegistry::instance()
+                .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
+                .ok(),
+           "over-1-GiB dictionary refused");
 }
 
 }  // namespace
@@ -427,6 +502,7 @@ auto main() -> int {
         test_damaged_archive();
         test_probe_recognises_7z();
         test_writer_roundtrip();
+        test_chunked_lzma2();
         test_writer_refusals();
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: unexpected exception: %s\n", e.what());

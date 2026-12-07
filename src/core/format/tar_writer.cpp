@@ -29,18 +29,14 @@
 namespace az::format::tar {
 namespace {
 
-constexpr size_t kBlockSize = 512;
-constexpr size_t kNameLen = 100;
-constexpr size_t kPrefixLen = 155;
-constexpr size_t kLinkLen = 100;
-constexpr uint64_t kOctalSizeLimit = 077777777777ull;  // 11 octal digits minus terminator
+constexpr size_t AURORA_K_BLOCK_SIZE = 512;
+constexpr size_t AURORA_K_NAME_LEN = 100;
+constexpr size_t AURORA_K_PREFIX_LEN = 155;
+constexpr size_t AURORA_K_LINK_LEN = 100;
+constexpr uint64_t AURORA_K_OCTAL_SIZE_LIMIT = 077777777777ULL;  // 11 octal digits minus terminator
 
 bool is_ascii(const std::string &text) {
-    for (char c : text) {
-        if (static_cast<unsigned char>(c) > 0x7Fu) {
-            return false;
-        }
-    }
+    return std::ranges::all_of(text, [](char c) { return static_cast<unsigned char>(c) <= 0x7FU; });
     return true;
 }
 
@@ -54,7 +50,7 @@ void write_octal(std::vector<uint8_t> &out, uint64_t value, size_t width) {
     char digits[24] = {};
     std::snprintf(digits, sizeof(digits), "%0*llo", static_cast<int>(width - 1),
                   static_cast<unsigned long long>(value));
-    out.insert(out.end(), digits, digits + width - 1);
+    out.insert(out.end(), digits, std::next(digits, static_cast<std::ptrdiff_t>(width) - 1));
     out.push_back(0);  // POSIX form: NUL-terminated octal
 }
 
@@ -70,8 +66,13 @@ struct TarRecord {
 
 class TarWriter final : public IArchiveWriter {
   public:
+    TarWriter(const TarWriter &) = delete;
+    auto operator=(const TarWriter &) -> TarWriter & = delete;
+    TarWriter(TarWriter &&) = delete;
+    auto operator=(TarWriter &&) -> TarWriter & = delete;
+
     TarWriter(std::string path, CreateOptions options) : path_(std::move(path)), options_(std::move(options)) {
-#if defined(_WIN32)
+#ifdef _WIN32
         fopen_s(&file_, path_.c_str(), "wb");
 #else
         file_ = std::fopen(path_.c_str(), "wb");
@@ -108,7 +109,7 @@ class TarWriter final : public IArchiveWriter {
         record.name = std::move(name);
         record.kind = info.kind;
         record.mtime = options_.store_mtime ? info.mtime : 0;
-        record.mode = info.mode != 0 ? (info.mode & 0xFFFFu) : (info.kind == EntryKind::Directory ? 0755u : 0644u);
+        record.mode = info.mode != 0 ? (info.mode & 0xFFFFU) : (info.kind == EntryKind::Directory ? 0755U : 0644U);
 
         if (info.kind == EntryKind::Symlink || info.kind == EntryKind::Other) {
             record.link_target = info.link_target;
@@ -142,7 +143,7 @@ class TarWriter final : public IArchiveWriter {
                 return Result<void>::failure(emitted.error());
             }
         }
-        const std::array<uint8_t, kBlockSize> zero{};
+        const std::array<uint8_t, AURORA_K_BLOCK_SIZE> zero{};
         if (!write_block(zero.data()) || !write_block(zero.data())) {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "tar writer could not write the trailer", "check free disk space"));
@@ -158,7 +159,7 @@ class TarWriter final : public IArchiveWriter {
   private:
     static auto read_all(ByteReader &source) -> Result<std::vector<uint8_t>> {
         std::vector<uint8_t> out;
-        std::array<uint8_t, 1u << 16> buffer{};
+        std::array<uint8_t, 1U << 16> buffer{};
         for (;;) {
             size_t got = 0;
             auto result = source.read(buffer.data(), buffer.size(), got);
@@ -175,10 +176,10 @@ class TarWriter final : public IArchiveWriter {
 
     /// @brief Whether a plain ustar header can carry this entry without extensions.
     static bool fits_ustar(const TarRecord &record) {
-        if (record.name.size() > kNameLen || record.link_target.size() > kLinkLen || !is_ascii(record.name)) {
+        if (record.name.size() > AURORA_K_NAME_LEN || record.link_target.size() > AURORA_K_LINK_LEN || !is_ascii(record.name)) {
             return false;
         }
-        return record.payload.size() <= kOctalSizeLimit;
+        return record.payload.size() <= AURORA_K_OCTAL_SIZE_LIMIT;
     }
 
     /// @brief PAX key=value records for the fields ustar cannot hold (01 §7).
@@ -194,12 +195,12 @@ class TarWriter final : public IArchiveWriter {
             }
             char head[24] = {};
             std::snprintf(head, sizeof(head), "%llu ", static_cast<unsigned long long>(length));
-            payload.insert(payload.end(), head, head + std::strlen(head));
+            payload.insert(payload.end(), head, std::next(head, static_cast<std::ptrdiff_t>(std::strlen(head))));
             payload.insert(payload.end(), body.begin(), body.end());
             payload.push_back('\n');
         };
         add_record("path", record.name);
-        if (record.payload.size() > kOctalSizeLimit) {
+        if (record.payload.size() > AURORA_K_OCTAL_SIZE_LIMIT) {
             add_record("size", std::to_string(record.payload.size()));
         }
         // No padding here: the header's size field must equal the exact record bytes;
@@ -211,8 +212,8 @@ class TarWriter final : public IArchiveWriter {
     static auto make_header(const std::string &name, uint64_t size, uint64_t mtime, uint32_t mode, char typeflag,
                             const std::string &link_target) -> std::vector<uint8_t> {
         std::vector<uint8_t> header;
-        header.reserve(kBlockSize);
-        write_field(header, name, kNameLen);
+        header.reserve(AURORA_K_BLOCK_SIZE);
+        write_field(header, name, AURORA_K_NAME_LEN);
         write_octal(header, mode, 8);
         write_octal(header, 0, 8);   // uid
         write_octal(header, 0, 8);   // gid
@@ -220,24 +221,24 @@ class TarWriter final : public IArchiveWriter {
         write_octal(header, mtime, 12);
         header.resize(header.size() + 8, ' ');  // chksum placeholder, read as spaces during summation
         header.push_back(static_cast<uint8_t>(typeflag));
-        write_field(header, link_target, kLinkLen);
+        write_field(header, link_target, AURORA_K_LINK_LEN);
         // POSIX ustar magic; GNU's "ustar  \0" spelling also parses, but we write POSIX.
         const char magic[8] = {'u', 's', 't', 'a', 'r', '\0', '0', '0'};
-        header.insert(header.end(), magic, magic + 8);
+        header.insert(header.end(), magic, std::next(magic, 8));
         write_field(header, "", 32);   // uname
         write_field(header, "", 32);   // gname
         write_field(header, "", 8);    // devmajor (unused for these typeflags)
         write_field(header, "", 8);    // devminor
-        write_field(header, "", kPrefixLen);
-        header.resize(kBlockSize, 0);
+        write_field(header, "", AURORA_K_PREFIX_LEN);
+        header.resize(AURORA_K_BLOCK_SIZE, 0);
 
         unsigned sum = 0;
-        for (size_t i = 0; i < kBlockSize; ++i) {
+        for (size_t i = 0; i < AURORA_K_BLOCK_SIZE; ++i) {
             sum += i >= 148 && i < 156 ? uint32_t{' '} : header[i];
         }
         char chksum[9] = {};
         std::snprintf(chksum, sizeof(chksum), "%06o", sum);
-        std::memcpy(header.data() + 148, chksum, 6);
+        std::memcpy(std::next(header.data(), 148), chksum, 6);
         header[154] = 0;
         header[155] = ' ';
         return header;
@@ -254,7 +255,7 @@ class TarWriter final : public IArchiveWriter {
             const auto payload = pax_records(record);
             std::string carrier = "PaxHeaders.0/";
             const std::string base = record.name.substr(0, record.name.find_last_of('/'));
-            carrier += base.size() > kNameLen - 13 ? base.substr(0, kNameLen - 13) : base;
+            carrier += base.size() > AURORA_K_NAME_LEN - 13 ? base.substr(0, AURORA_K_NAME_LEN - 13) : base;
             const auto pax_header = make_header(carrier, payload.size(), record.mtime, 0, 'x', "");
             if (!write_block(pax_header.data()) || !emit_padded(payload)) {
                 return Result<void>::failure(
@@ -282,13 +283,13 @@ class TarWriter final : public IArchiveWriter {
         if (std::fwrite(payload.data(), 1, payload.size(), file_) != payload.size()) {
             return false;
         }
-        const size_t padding = static_cast<size_t>((kBlockSize - payload.size() % kBlockSize) % kBlockSize);
-        static const std::array<uint8_t, kBlockSize> zeros{};
-        return padding == 0 || std::fwrite(zeros.data(), 1, padding, file_) == padding;
+        const auto padding = static_cast<size_t>((AURORA_K_BLOCK_SIZE - (payload.size() % AURORA_K_BLOCK_SIZE)) % AURORA_K_BLOCK_SIZE);
+        static const std::array<uint8_t, AURORA_K_BLOCK_SIZE> ZEROS{};
+        return padding == 0 || std::fwrite(ZEROS.data(), 1, padding, file_) == padding;
     }
 
     auto write_block(const uint8_t *block) -> bool {
-        return std::fwrite(block, 1, kBlockSize, file_) == kBlockSize;
+        return std::fwrite(block, 1, AURORA_K_BLOCK_SIZE, file_) == AURORA_K_BLOCK_SIZE;
     }
 
     std::string path_;
@@ -308,6 +309,11 @@ auto create_writer(const std::string &path, const CreateOptions &options) -> Res
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
             make_error(AzErrorCode::JobspecInvalid, "tar has no compression codec",
                        "tar archives store payload verbatim; use tar.gz/tar.bz2 for compression"));
+    }
+    if (options.dict_size != 0) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "tar has no compression dictionary",
+                       "tar archives store payload verbatim; leave dict_size 0"));
     }
     if (!options.volume_size.empty()) {
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
