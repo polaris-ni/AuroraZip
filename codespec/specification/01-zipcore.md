@@ -114,6 +114,7 @@ public:
 - **暂停/取消**（FR-EXT-05）：任务状态机 `Running ⇌ Paused → Cancelling → Cancelled`；取消在块边界检查，≤ 1 s；暂停保留已压缩块。
 - **病毒扫描钩子**（FR-EXT-08，P2）：可选调用 `MpCmdRun`，超时 60 s 或不可得即跳过并 WARN，不阻断。
 - **可执行内容告警**（FR-SEC-08）：解压前按扩展名列表（可配置）产生 `Warning` 事件，GUI 汇总展示。
+- **解压侧已落地形态**（TASK.md T1.11）：`include/az/extract.h` + `src/core/extract/extract.cpp`。布局（FR-EXT-01/02）：`Mode` 四值 smart/here/named/flat；smart 只看条目名——根组件恰为一个且是目录条目时直接落到目标（保留该根目录自身名字），否则包一层 `<档案名去末扩展>/`（单根文件也不算「单根目录」）。冲突策略机（FR-EXT-03）：`Policy` 五值 ask/skip/overwrite/rename/keep-newer，`Answer.apply_to_all` 记录会话级应答，`rename` 生成 `name (2).ext` 并逐次递增到空位，keep-newer 用条目 mtime 与磁盘 mtime 比较（条目无 mtime 视为可替换，宁可重写不丢条目）；`ask` 由 `Options::ask` 回调解析（对应 NeedsOverwrite 的反向交互），回调缺失时 skip 并只发一次 Warning，绝不阻塞。控制（FR-EXT-05）：`Control` 状态机 `Running ⇌ Paused → Cancelling → Cancelled`，`checkpoint()` 在每个 64 KiB 读块的边界执行，暂停在条件变量上等待、取消同时唤醒暂停者；取消不是错误——`Report::cancelled` 如实上报且已写条目保留。尽力恢复（FR-EXT-07）：条目级隔离，失败入 `Report::failures`（名字 + 错误码 + 说明）、半截输出文件删除、后续条目继续；档案级无法列举时如实返回错误，zip 索引重建（FR-TOOL-04）仍归 T1.15。安全护栏：条目名就地归一（`\`→`/`、去尾斜杠、拒绝对路径/盘符/`..`），符号链接目标拒绝逃出解压根（zip 的目标存在载荷里，此处按需读出后同一条判据）；UTF-8 路径经 `u8string` 构造 `fs::path`，避免 Windows ANSI 代码页改写非 ASCII 名字。验证：`utest_extract` 覆盖五种布局、策略矩阵（含 apply-to-all、无应答回退）、取消/暂停四路（事件触发取消，实测 < 1 s）、CRC 损坏条目隔离与三类安全拒绝；`tools/check_extract_interop.py`（ctest `check_extract_interop`，依赖 `utest_extract`）用 Python zipfile/tarfile 独立重演同一布局规则并逐字节比对。
 
 ## 5 交互事件机制（AZ-CORE-05）
 

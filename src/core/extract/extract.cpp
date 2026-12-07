@@ -1,0 +1,815 @@
+/// @file src/core/extract/extract.cpp
+/// @brief Extraction side: smart layout, conflict policy, control, best-effort (01 §4).
+///
+/// The reader is treated as a pure entry source: everything this file does happens before
+/// an entry is opened (layout, conflict decision) or between block reads (checkpoint), so
+/// no container has to know about policies or cancellation.
+///
+/// Failure split, which is the whole point of FR-EXT-07:
+///  - **archive level** -- cannot probe, open or list: the task fails and says so;
+///  - **entry level** -- a damaged payload, a refused symlink, an illegal name: recorded
+///    in `Report::failures`, the partial output removed, the next entry still runs.
+/// Cancellation is neither: it is reported through `Report::cancelled` with the entries
+/// already written left in place.
+
+#include "az/extract.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "az/format/registry.h"
+
+namespace az::extract {
+namespace {
+
+namespace fs = std::filesystem;
+
+using format::EntryInfo;
+using format::EntryKind;
+using format::Format;
+
+/// Bytes moved between the sink and the output file before a checkpoint. Small enough
+/// that a cancel is seen well inside the 1 s budget even on a slow disk (FR-EXT-05).
+constexpr std::size_t AURORA_K_BLOCK_BYTES = std::size_t{64} * 1024U;
+/// Probe window; covers every magic number in `format::probe` (tar's sits at 257).
+constexpr std::size_t AURORA_K_PROBE_BYTES = 512;
+constexpr std::string_view AURORA_K_DEFAULT_WRAPPER = "archive";
+
+/// @brief UTF-8 bytes to a filesystem path.
+///
+/// `fs::path` built from `std::string` uses the ANSI code page on Windows, which would
+/// mangle every non-ASCII entry name; building from a `u8string` is the C++20 way to say
+/// "these bytes are UTF-8" on both platforms.
+auto to_path(std::string_view utf8) -> fs::path {
+    std::u8string text;
+    text.reserve(utf8.size());
+    for (const char byte : utf8) {
+        text.push_back(static_cast<char8_t>(static_cast<unsigned char>(byte)));
+    }
+    return fs::path{text};
+}
+
+/// @brief Filesystem path back to UTF-8 bytes for reports and events.
+auto to_utf8(const fs::path &path) -> std::string {
+    const std::u8string text = path.u8string();
+    return {reinterpret_cast<const char *>(text.data()), text.size()};  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): char8_t 与 char 同为 8 位字符类型，u8string 的字节即 UTF-8 字节
+}
+
+/// @brief Open a file for truncated binary writing, UTF-8 path safe on Windows.
+auto open_output(const fs::path &path) -> std::FILE * {
+#ifdef _WIN32
+    return ::_wfopen(path.c_str(), L"wb");
+#else
+    return std::fopen(path.c_str(), "wb");
+#endif
+}
+
+/// @brief First bytes of a file, empty when it cannot be read.
+auto read_header(const std::string &path) -> std::vector<std::uint8_t> {
+    std::vector<std::uint8_t> header;
+    const fs::path file_path = to_path(path);
+#ifdef _WIN32
+    std::FILE *file = ::_wfopen(file_path.c_str(), L"rb");
+#else
+    std::FILE *file = std::fopen(file_path.c_str(), "rb");
+#endif
+    if (file == nullptr) {
+        return header;
+    }
+    header.resize(AURORA_K_PROBE_BYTES);
+    const std::size_t got = std::fread(header.data(), 1, header.size(), file);
+    std::fclose(file);
+    header.resize(got);
+    return header;
+}
+
+/// @brief Canonical entry name: '/', relative, no "." / ".." components.
+///
+/// Local guard until TASK.md T2.2 centralises path sanitising (invariant I-5): extraction
+/// is the place where archive content turns into writes, so it must not rely on the
+/// writer having been well behaved.
+auto sanitize_entry(const std::string &raw) -> Result<std::string> {
+    std::string text = raw;
+    std::replace(text.begin(), text.end(), '\\', '/');
+    while (!text.empty() && text.back() == '/') {
+        text.pop_back();
+    }
+    if (text.empty()) {
+        return Result<std::string>::failure(
+            make_error(AzErrorCode::PathEscapeDetected, "extract: empty entry name", "the archive carries a nameless entry"));
+    }
+    if (text.front() == '/') {
+        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
+                                                      "extract: absolute entry name \"" + raw + "\"",
+                                                      "entry names are relative to the archive root"));
+    }
+    if (text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0])) != 0) {
+        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
+                                                       "extract: drive-letter entry name \"" + raw + "\"",
+                                                       "entry names never carry a volume prefix"));
+    }
+    std::string normalized;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t slash = text.find('/', start);
+        const std::size_t end = slash == std::string::npos ? text.size() : slash;
+        const std::string component = text.substr(start, end - start);
+        if (component == "..") {
+            return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
+                                                           "extract: entry name \"" + raw + "\" escapes the target",
+                                                           "refuse the archive or report it to its author"));
+        }
+        if (!component.empty() && component != ".") {
+            if (!normalized.empty()) {
+                normalized.push_back('/');
+            }
+            normalized += component;
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    if (normalized.empty()) {
+        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
+                                                       "extract: entry name \"" + raw + "\" reduces to nothing",
+                                                       "refuse the archive or report it to its author"));
+    }
+    return Result<std::string>::success(std::move(normalized));
+}
+
+/// @brief Whether a symlink target would leave the extraction root.
+auto link_escapes(const std::string &link) -> bool {
+    std::string text = link;
+    std::replace(text.begin(), text.end(), '\\', '/');
+    if (text.empty() || text.front() == '/') {
+        return true;
+    }
+    if (text.size() >= 2 && text[1] == ':') {
+        return true;
+    }
+    int depth = 0;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t slash = text.find('/', start);
+        const std::size_t end = slash == std::string::npos ? text.size() : slash;
+        const std::string component = text.substr(start, end - start);
+        if (component == "..") {
+            --depth;
+            if (depth < 0) {
+                return true;
+            }
+        } else if (!component.empty() && component != ".") {
+            ++depth;
+        }
+        if (slash == std::string::npos) {
+            return false;
+        }
+        start = slash + 1;
+    }
+}
+
+/// @brief File name of an archive without its last extension ("a.tar.gz" -> "a.tar").
+auto archive_stem(const std::string &archive) -> std::string {
+    const std::string name = to_utf8(to_path(archive).filename());
+    const std::size_t dot = name.rfind('.');
+    const std::string stem = (dot == std::string::npos || dot == 0) ? name : name.substr(0, dot);
+    return stem.empty() ? std::string{AURORA_K_DEFAULT_WRAPPER} : stem;
+}
+
+/// @brief Whether something (file, directory, or a dangling link) already occupies `path`.
+auto occupied(const fs::path &path) -> bool {
+    std::error_code ec;
+    const fs::file_status status = fs::symlink_status(path, ec);
+    return !ec && status.type() != fs::file_type::not_found;
+}
+
+/// @brief Modification time in Unix seconds; 0 when it cannot be read.
+auto disk_mtime(const fs::path &path) -> std::uint64_t {
+    std::error_code ec;
+    const auto write_time = fs::last_write_time(path, ec);
+    if (ec) {
+        return 0;
+    }
+    const auto offset = fs::file_time_type::clock::now().time_since_epoch() -
+                        std::chrono::system_clock::now().time_since_epoch();
+    const auto unix_time = write_time.time_since_epoch() - offset;
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(unix_time).count();
+    return seconds < 0 ? 0 : static_cast<std::uint64_t>(seconds);
+}
+
+/// @brief Apply an archive timestamp to a freshly written path.
+void apply_mtime(const fs::path &path, std::uint64_t unix_seconds) {
+    if (unix_seconds == 0) {
+        return;
+    }
+    const auto offset = fs::file_time_type::clock::now().time_since_epoch() -
+                        std::chrono::system_clock::now().time_since_epoch();
+    const auto point = std::chrono::duration_cast<fs::file_time_type::duration>(
+        std::chrono::seconds{static_cast<std::int64_t>(unix_seconds)} + offset);
+    std::error_code ec;
+    fs::last_write_time(path, fs::file_time_type{point}, ec);
+}
+
+/// @brief Apply POSIX permission bits when the entry carries them.
+void apply_mode(const fs::path &path, std::uint32_t mode) {
+#ifndef _WIN32
+    if (mode == 0) {
+        return;
+    }
+    std::error_code ec;
+    fs::permissions(path, static_cast<fs::perms>(mode), fs::perm_options::replace, ec);
+#else
+    static_cast<void>(path);
+    static_cast<void>(mode);
+#endif
+}
+
+/// @brief Publish one event when a stream is attached.
+void emit(EventStream *stream, AzEventKind kind, std::uint64_t task, double done, double total,
+          const std::string &item, AzErrorCode code = AzErrorCode::Unknown, const std::string &message = {}) {
+    if (stream == nullptr) {
+        return;
+    }
+    AzEvent event;
+    event.kind = kind;
+    event.task_id = task;
+    event.done = done;
+    event.total = total;
+    event.item = item;
+    event.code = code;
+    event.message = message;
+    stream->emit(event);
+}
+
+/// @brief What the conflict policy machine decided for one entry.
+enum class Choice : std::uint8_t { Write = 0, Skip, Rename };
+
+/// @brief Conflict resolution state: policy, session answer, asker, diagnostics.
+class Decider {
+  public:
+    Decider(Policy policy, Asker asker) : policy_(policy), asker_(std::move(asker)) {}
+
+    /// @brief Effective policy, honouring an "apply to all" answer.
+    /// @return The policy in force for this conflict.
+    [[nodiscard]] auto policy() const -> Policy { return session_.value_or(policy_); }
+
+    /// @brief Whether a session-wide answer was recorded.
+    /// @return true once "apply to all" was answered.
+    [[nodiscard]] auto has_session() const -> bool { return session_.has_value(); }
+
+    /// @brief Resolve one conflict.
+    /// @param conflict Entry/target/mtime triple handed to the asker.
+    /// @return What to do, plus whether the asker could not be consulted.
+    auto decide(const Conflict &conflict) -> std::pair<Choice, bool> {
+        Policy effective = policy();
+        if (effective == Policy::Ask) {
+            if (!asker_) {
+                return {Choice::Skip, true};
+            }
+            const Answer answer = asker_(conflict);
+            effective = answer.policy == Policy::Ask ? Policy::Skip : answer.policy;
+            if (answer.apply_to_all) {
+                session_ = effective;
+            }
+        }
+        switch (effective) {
+            case Policy::Skip:
+                return {Choice::Skip, false};
+            case Policy::Rename:
+                return {Choice::Rename, false};
+            case Policy::KeepNewer:
+                // Unknown source time cannot be proved older, so it replaces: losing an
+                // entry because a container stores no mtime is worse than a rewrite.
+                if (conflict.entry_mtime != 0 && conflict.entry_mtime <= conflict.existing_mtime) {
+                    return {Choice::Skip, false};
+                }
+                return {Choice::Write, true};
+            case Policy::Overwrite:
+            case Policy::Ask:
+            default:
+                return {Choice::Write, false};
+        }
+    }
+
+  private:
+    Policy policy_;
+    Asker asker_;
+    std::optional<Policy> session_;
+};
+
+/// @brief One extraction run; owns the per-entry state so `run()` stays readable.
+class Extractor {
+  public:
+    Extractor(format::IArchiveReader &reader, const Request &request, std::vector<EntryInfo> entries)
+        : reader_(&reader),
+          request_(&request),
+          entries_(std::move(entries)),
+          decider_(request.options.policy, request.options.ask) {}
+
+    /// @brief Walk every entry, isolating failures.
+    /// @return Success; per-entry errors live in the report.
+    auto run() -> Result<Report> {
+        auto planned = plan();
+        if (!planned) {
+            return Result<Report>::failure(planned.error());
+        }
+        emit(request_->events, AzEventKind::Started, request_->task_id, 0, total_, {}, AzErrorCode::Unknown,
+             "extracting " + std::string{format::slug(request_->format)});
+
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            if (auto ready = checkpoint(); !ready) {
+                report_.cancelled = true;
+                emit(request_->events, AzEventKind::Cancelled, request_->task_id, done_,
+                     total_, {}, ready.error().code, ready.error().message);
+                break;
+            }
+            extract_entry(i, entries_[i]);
+            report_.bytes_written = static_cast<std::uint64_t>(done_);
+            emit(request_->events, AzEventKind::Progress, request_->task_id, done_, total_, {});
+        }
+        if (!report_.cancelled) {
+            emit(request_->events, AzEventKind::Finished, request_->task_id, done_, total_, {},
+                 report_.partial() ? AzErrorCode::FormatCorruptPartial : AzErrorCode::Unknown,
+                 report_.partial() ? "finished with entries that could not be extracted" : "finished");
+        }
+        apply_directory_times();
+        return Result<Report>::success(std::move(report_));
+    }
+
+  private:
+    /// @brief Resolve the destination root and the wrapper prefix.
+    auto plan() -> Result<void> {
+        std::error_code ec;
+        fs::path root = request_->options.out_dir.empty() ? to_path(request_->archive).parent_path()
+                                                         : to_path(request_->options.out_dir);
+        if (root.empty()) {
+            root = fs::current_path(ec);
+            if (ec) {
+                return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "extract: cannot resolve the current directory",
+                                                        "pass -o/--out explicitly"));
+            }
+        }
+        fs::create_directories(root, ec);
+        if (ec) {
+            return Result<void>::failure(make_error(AzErrorCode::IoDiskFull,
+                                                    "extract: cannot create \"" + to_utf8(root) + "\"",
+                                                    "check the destination permissions"));
+        }
+        root_ = fs::absolute(root, ec);
+        if (ec) {
+            root_ = root;
+        }
+        report_.root = to_utf8(root_);
+        prefix_ = plan_prefix(entries_, request_->options.mode, request_->archive);
+        for (const auto &entry : entries_) {
+            if (entry.size > 0) {
+                total_ += static_cast<double>(entry.size);
+            }
+        }
+        return Result<void>::success();
+    }
+
+    /// @brief Forward the control checkpoint (no control = free running).
+    [[nodiscard]] auto checkpoint() const -> Result<void> {
+        return request_->control == nullptr ? Result<void>::success() : request_->control->checkpoint();
+    }
+
+    /// @brief Destination-relative name for one entry under the chosen layout.
+    auto relative_name(const EntryInfo &entry) -> std::string {
+        std::string name = entry.path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        while (!name.empty() && name.back() == '/') {
+            name.pop_back();
+        }
+        if (name.empty()) {
+            return name;
+        }
+        if (request_->options.mode == Mode::Flat) {
+            const std::size_t slash = name.rfind('/');
+            return slash == std::string::npos ? name : name.substr(slash + 1);
+        }
+        return prefix_ + name;
+    }
+
+    /// @brief One entry, from policy decision to counters.
+    void extract_entry(std::size_t index, const EntryInfo &entry) {
+        if (entry.encrypted && request_->options.password == nullptr && !entry.header_encrypted) {
+            // No password is a per-entry failure, not a reason to stop: the rest of the
+            // archive may be readable (01 §2 dual error codes land with T2.1).
+            fail(entry.path, AzErrorCode::CryptoWrongPassword, "entry is encrypted and no password was supplied");
+            return;
+        }
+        if (entry.kind == EntryKind::Other) {
+            ++report_.skipped;
+            return;
+        }
+        auto safe = sanitize_entry(relative_name(entry));
+        if (!safe) {
+            fail(entry.path, safe.error().code, safe.error().message);
+            return;
+        }
+        if (request_->options.mode == Mode::Flat && entry.kind == EntryKind::Directory) {
+            // Flat has no structure to restore; the directory entry itself is a no-op.
+            ++report_.skipped;
+            return;
+        }
+        fs::path target = root_ / to_path(safe.value());
+        const bool exists = occupied(target);
+        Choice choice = Choice::Write;
+        if (exists) {
+            const Conflict conflict{.entry = entry.path,
+                                    .target = to_utf8(target),
+                                    .entry_mtime = entry.mtime,
+                                    .existing_mtime = disk_mtime(target)};
+            const auto [resolved, unanswered] = decider_.decide(conflict);
+            if (unanswered && !warned_no_asker_) {
+                warned_no_asker_ = true;
+                emit(request_->events, AzEventKind::Warning, request_->task_id, done_, total_,
+                     entry.path, AzErrorCode::JobspecInvalid,
+                     "conflict policy is ask but no answer channel is attached; skipping conflicts");
+            }
+            choice = resolved;
+        }
+        if (choice == Choice::Skip) {
+            ++report_.skipped;
+            return;
+        }
+        std::string renamed_from;
+        if (choice == Choice::Rename) {
+            auto fresh = free_name(safe.value());
+            if (!fresh) {
+                fail(entry.path, fresh.error().code, fresh.error().message);
+                return;
+            }
+            renamed_from = safe.value();
+            target = root_ / to_path(fresh.value());
+        }
+        auto written = materialize(index, entry, target);
+        if (!written) {
+            if (written.error().code == AzErrorCode::CancelledByUser) {
+                report_.cancelled = true;
+                return;
+            }
+            fail(entry.path, written.error().code, written.error().message);
+            return;
+        }
+        ++report_.extracted;
+        if (choice == Choice::Rename) {
+            ++report_.renamed;
+        } else if (exists) {
+            ++report_.replaced;
+        }
+        if (!renamed_from.empty()) {
+            emit(request_->events, AzEventKind::Warning, request_->task_id, done_, total_,
+                 entry.path, AzErrorCode::Unknown, "existing target kept; wrote " + renamed_from + " as a new name");
+        }
+        emit(request_->events, AzEventKind::ItemDone, request_->task_id, done_, total_,
+             to_utf8(target));
+    }
+
+    /// @brief Write one entry to `target`.
+    auto materialize(std::size_t index, const EntryInfo &entry, const fs::path &target) -> Result<void> {
+        std::error_code ec;
+        if (entry.kind == EntryKind::Directory) {
+            fs::create_directories(target, ec);
+            if (ec) {
+                return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "extract: cannot create \"" + to_utf8(target) + "\"",
+                                                        "check the destination permissions"));
+            }
+            apply_mode(target, entry.mode);
+            directory_times_.emplace_back(target, entry.mtime);
+            return Result<void>::success();
+        }
+        const fs::path parent = target.parent_path();
+        if (!parent.empty()) {
+            fs::create_directories(parent, ec);
+            if (ec) {
+                return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "extract: cannot create \"" + to_utf8(parent) + "\"",
+                                                        "check the destination permissions"));
+            }
+        }
+        if (entry.kind == EntryKind::Symlink) {
+            return materialize_link(index, entry, target);
+        }
+        return materialize_file(index, entry, target);
+    }
+
+    /// @brief Stream one entry's plaintext into a file, checkpointing per block.
+    auto materialize_file(std::size_t index, const EntryInfo &entry, const fs::path &target) -> Result<void> {
+        auto opened = reader_->open_entry(index, request_->options.password);
+        if (!opened) {
+            return Result<void>::failure(opened.error());
+        }
+        format::DecompressSink &sink = *opened.value();
+        std::FILE *file = open_output(target);
+        if (file == nullptr) {
+            return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "extract: cannot create \"" + to_utf8(target) + "\"",
+                                                    "check the destination permissions and free space"));
+        }
+        std::array<std::uint8_t, AURORA_K_BLOCK_BYTES> buffer{};
+        Result<void> outcome = Result<void>::success();
+        for (;;) {
+            if (auto ready = checkpoint(); !ready) {
+                outcome = ready;
+                break;
+            }
+            std::size_t got = 0;
+            auto read = sink.read(buffer.data(), buffer.size(), got);
+            if (!read) {
+                outcome = Result<void>::failure(read.error());
+                break;
+            }
+            if (got == 0) {
+                auto finished = sink.finish();
+                if (!finished) {
+                    outcome = Result<void>::failure(finished.error());
+                }
+                break;
+            }
+            if (std::fwrite(buffer.data(), 1, got, file) != got) {
+                outcome = Result<void>::failure(make_error(AzErrorCode::IoDiskFull,
+                                                           "extract: cannot write \"" + to_utf8(target) + "\"",
+                                                           "free space on the destination volume"));
+                break;
+            }
+            done_ += static_cast<double>(got);
+        }
+        if (std::fflush(file) != 0 && outcome.ok()) {
+            outcome = Result<void>::failure(make_error(AzErrorCode::IoDiskFull,
+                                                       "extract: cannot flush \"" + to_utf8(target) + "\"",
+                                                       "free space on the destination volume"));
+        }
+        std::fclose(file);
+        if (!outcome) {
+            // Best-effort recovery keeps no half-written file behind (01 §4): the entry is
+            // reported as failed and looks absent rather than truncated.
+            std::error_code ec;
+            fs::remove(target, ec);
+            return outcome;
+        }
+        apply_mode(target, entry.mode);
+        apply_mtime(target, entry.mtime);
+        return Result<void>::success();
+    }
+
+    /// @brief Symlink target: metadata when the container carries it, else the payload.
+    ///
+    /// zip stores the target as the entry payload (unix convention) and its reader
+    /// reports only the kind, so extraction resolves it here; 7z/tar fill the field while
+    /// listing. Both paths end up in the same escape check.
+    auto link_target_of(std::size_t index, const EntryInfo &entry) -> Result<std::string> {
+        if (!entry.link_target.empty()) {
+            return Result<std::string>::success(entry.link_target);
+        }
+        auto opened = reader_->open_entry(index, request_->options.password);
+        if (!opened) {
+            return Result<std::string>::failure(opened.error());
+        }
+        format::DecompressSink &sink = *opened.value();
+        std::string text;
+        std::array<std::uint8_t, 256> buffer{};
+        for (;;) {
+            std::size_t got = 0;
+            auto read = sink.read(buffer.data(), buffer.size(), got);
+            if (!read) {
+                return Result<std::string>::failure(read.error());
+            }
+            if (got == 0) {
+                break;
+            }
+            text.append(reinterpret_cast<const char *>(buffer.data()), got);  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): uint8_t 缓冲区按字节原样拼进字符串
+            if (text.size() > AURORA_K_BLOCK_BYTES) {
+                return Result<std::string>::failure(make_error(AzErrorCode::FormatCorrupt,
+                                                               "extract: symlink \"" + entry.path + "\" has an oversized target",
+                                                               "report the archive to its author"));
+            }
+        }
+        auto finished = sink.finish();
+        if (!finished) {
+            return Result<std::string>::failure(finished.error());
+        }
+        if (text.empty()) {
+            return Result<std::string>::failure(make_error(AzErrorCode::FormatCorrupt,
+                                                           "extract: symlink \"" + entry.path + "\" has no target",
+                                                           "report the archive to its author"));
+        }
+        return Result<std::string>::success(std::move(text));
+    }
+
+    /// @brief Create a symlink, refusing targets that leave the extraction root.
+    auto materialize_link(std::size_t index, const EntryInfo &entry, const fs::path &target) -> Result<void> {
+        auto resolved = link_target_of(index, entry);
+        if (!resolved) {
+            return Result<void>::failure(resolved.error());
+        }
+        const std::string &link = resolved.value();
+        if (link_escapes(link)) {
+            return Result<void>::failure(make_error(AzErrorCode::PathEscapeDetected,
+                                                    "extract: symlink \"" + entry.path + "\" points outside the target",
+                                                    "refuse the archive or report it to its author"));
+        }
+        std::error_code ec;
+        if (occupied(target)) {
+            fs::remove_all(target, ec);
+            ec.clear();
+        }
+        fs::create_symlink(to_path(link), target, ec);
+        if (ec) {
+            return Result<void>::failure(make_error(AzErrorCode::Unknown,
+                                                    "extract: cannot create symlink \"" + to_utf8(target) + "\": " + ec.message(),
+                                                    "symbolic links need developer mode or SeCreateSymbolicLinkPrivilege on Windows"));
+        }
+        return Result<void>::success();
+    }
+
+    /// @brief First free `name (n).ext` under the root.
+    auto free_name(const std::string &name) -> Result<std::string> {
+        for (unsigned attempt = 2; attempt < 1000; ++attempt) {
+            std::string candidate = rename_candidate(name, attempt);
+            if (!occupied(root_ / to_path(candidate))) {
+                return Result<std::string>::success(std::move(candidate));
+            }
+        }
+        return Result<std::string>::failure(make_error(AzErrorCode::JobspecInvalid,
+                                                       "extract: no free name left for \"" + name + "\"",
+                                                       "clear some of the existing copies first"));
+    }
+
+    /// @brief Record one per-entry failure and keep going.
+    void fail(const std::string &entry, AzErrorCode code, const std::string &message) {
+        ++report_.failed;
+        report_.failures.push_back(Failure{.entry = entry, .code = code, .message = message});
+        emit(request_->events, AzEventKind::Error, request_->task_id, done_, total_, entry, code, message);
+    }
+
+    /// @brief Directory timestamps last, in reverse order, so children do not bump them.
+    void apply_directory_times() {
+        for (auto it = directory_times_.rbegin(); it != directory_times_.rend(); ++it) {
+            apply_mtime(it->first, it->second);
+        }
+    }
+
+    format::IArchiveReader *reader_;
+    const Request *request_;
+    std::vector<EntryInfo> entries_;
+    Decider decider_;
+    Report report_{};
+    fs::path root_;
+    std::string prefix_;
+    double total_ = 0.0;
+    double done_ = 0.0;
+    bool warned_no_asker_ = false;
+    std::vector<std::pair<fs::path, std::uint64_t>> directory_times_;
+};
+
+}  // namespace
+
+auto plan_prefix(const std::vector<EntryInfo> &entries, Mode mode, const std::string &archive) -> std::string {
+    if (mode == Mode::Here || mode == Mode::Flat) {
+        return {};
+    }
+    if (mode == Mode::NamedDir) {
+        return archive_stem(archive) + "/";
+    }
+    // Smart: one root directory lands directly; several roots (or a lone file) get a wrapper.
+    std::string root_of_all;
+    std::size_t root_count = 0;
+    bool root_is_directory = false;
+    for (const auto &entry : entries) {
+        std::string name = entry.path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        while (!name.empty() && name.back() == '/') {
+            name.pop_back();
+        }
+        const std::size_t slash = name.find('/');
+        const std::string root = slash == std::string::npos ? name : name.substr(0, slash);
+        if (root.empty()) {
+            continue;
+        }
+        if (root_count == 0) {
+            root_of_all = root;
+            root_count = 1;
+            root_is_directory = slash != std::string::npos || entry.kind == EntryKind::Directory;
+            continue;
+        }
+        if (root != root_of_all) {
+            ++root_count;
+            break;
+        }
+    }
+    if (root_count == 1 && root_is_directory) {
+        return {};
+    }
+    return archive_stem(archive) + "/";
+}
+
+auto rename_candidate(const std::string &name, unsigned attempt) -> std::string {
+    std::string dir;
+    std::string leaf = name;
+    const std::size_t slash = name.rfind('/');
+    if (slash != std::string::npos) {
+        dir = name.substr(0, slash + 1);
+        leaf = name.substr(slash + 1);
+    }
+    const std::size_t dot = leaf.rfind('.');
+    const std::string suffix = std::to_string(attempt);
+    if (dot == std::string::npos || dot == 0) {
+        return dir + leaf + " (" + suffix + ")";
+    }
+    return dir + leaf.substr(0, dot) + " (" + suffix + ")" + leaf.substr(dot);
+}
+
+auto run(const Request &request) -> Result<Report> {
+    Format format = request.format;
+    if (format == Format::Unknown) {
+        format = format::probe(read_header(request.archive), request.archive);
+    }
+    if (format == Format::Unknown) {
+        return Result<Report>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                  "extract: cannot identify the container of \"" + request.archive + "\"",
+                                                  "pass -f/--format or check the file extension"));
+    }
+    format::OpenOptions options;
+    options.path = request.archive;
+    auto opened = format::FormatRegistry::instance().open_reader(format, options);
+    if (!opened) {
+        return Result<Report>::failure(opened.error());
+    }
+    format::IArchiveReader &reader = *opened.value();
+    auto listed = reader.list();
+    if (!listed) {
+        Error error = listed.error();
+        error.message = "extract: cannot list \"" + request.archive + "\": " + error.message;
+        if (error.suggestion.empty()) {
+            error.suggestion = "the repair path for a lost index belongs to the repair tool (TASK.md T1.15)";
+        }
+        return Result<Report>::failure(std::move(error));
+    }
+    Request resolved = request;
+    resolved.format = format;
+    Extractor extractor(reader, resolved, std::move(listed.value()));
+    return extractor.run();
+}
+
+void Control::pause() {
+    const std::scoped_lock lock(mutex_);
+    if (state_ == State::Running) {
+        state_ = State::Paused;
+    }
+}
+
+void Control::resume() {
+    const std::scoped_lock lock(mutex_);
+    if (state_ == State::Paused) {
+        state_ = State::Running;
+    }
+    wake_.notify_all();
+}
+
+void Control::cancel() {
+    const std::scoped_lock lock(mutex_);
+    if (state_ != State::Cancelled) {
+        state_ = State::Cancelling;
+    }
+    wake_.notify_all();
+}
+
+auto Control::state() const -> State {
+    const std::scoped_lock lock(mutex_);
+    return state_;
+}
+
+auto Control::is_cancelled() const -> bool {
+    const std::scoped_lock lock(mutex_);
+    return state_ == State::Cancelled;
+}
+
+auto Control::checkpoint() -> Result<void> {
+    std::unique_lock lock(mutex_);
+    while (state_ == State::Paused) {
+        wake_.wait(lock);
+    }
+    if (state_ == State::Cancelling) {
+        state_ = State::Cancelled;
+        return Result<void>::failure(make_error(AzErrorCode::CancelledByUser, "extract: cancelled by the user"));
+    }
+    if (state_ == State::Cancelled) {
+        return Result<void>::failure(make_error(AzErrorCode::CancelledByUser, "extract: cancelled by the user"));
+    }
+    return Result<void>::success();
+}
+
+}  // namespace az::extract

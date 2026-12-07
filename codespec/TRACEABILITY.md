@@ -29,13 +29,13 @@
 | FR-CMP-12 注释读写 | P2 | 01 §10 工具集 | 竞品可读 |
 | FR-CMP-13 体积估算 | P1 | 01 §3.1 预扫描 | `az::pipeline::estimate_size` 采样估算（≤16 个均匀锚点 × 头部 64 KiB，按大小序插值外推）+ 内存提示；确定性语料断言（utest_pipeline）；真实误差 ≤10% 验收待多样本语料调参（T8） |
 | FR-CMP-14 完成后动作 | P2 | 01 §3.2、03 §6 设置 | 二次确认 |
-| FR-EXT-01 智能解压 | P0 | 01 §4 AZ 判据 | 两类样本 |
-| FR-EXT-02 here/named | P0 | 01 §4、03 §4 | 双入口 |
-| FR-EXT-03 覆盖策略 | P0 | 01 §4 策略机、AZ-CORE-05 交互 | 策略矩阵 100% |
+| FR-EXT-01 智能解压 | P0 | 01 §4 AZ 判据 | `az::extract::plan_prefix`：根组件计数，单根且为目录条目→直接落地（不额外套壳），多根或单根文件→`<档案名去末扩展>/`；判定只读条目名，O(条目数)。`utest_extract` 断言单根/多根/单文件/here/named/flat 五种布局；`check_extract_interop` 用 Python zipfile/tarfile 独立重演规则并逐字节比对 |
+| FR-EXT-02 here/named | P0 | 01 §4、03 §4 | 双入口 | `az::extract::Mode` 四值（smart/here/named-dir/flat）经 `Options::mode` 进入同一路径：here 不套壳、named-dir 恒套 `<stem>/`、flat 剥目录（同名冲突落到策略机）。`utest_extract` 用同一档案跑四模式对照 |
+| FR-EXT-03 覆盖策略 | P0 | 01 §4 策略机、AZ-CORE-05 交互 | 策略矩阵 100% | `az::extract::Policy` 五值 + `Answer.apply_to_all` 会话级应答；rename 生成 `name (2).ext` 并递增取空位，keep-newer 比较条目 mtime 与磁盘 mtime（条目无 mtime 视为可替换）。ask 经 `Asker` 回调（NeedsOverwrite 通道），无回调时 skip + 单次 Warning 不阻塞。`utest_extract` 覆盖 skip/overwrite/rename（含第三份 `(3)`）/keep-newer 双向/ask+apply-to-all/无应答回退 |
 | FR-EXT-04 代码页识别 | P0 | 01 §7 | 中日韩样本乱码 0 |
-| FR-EXT-05 暂停/取消 | P1 | 01 §4 状态机、../ARCHITECTURE.md §2.2 | ≤1 s |
+| FR-EXT-05 暂停/取消 | P1 | 01 §4 状态机、../ARCHITECTURE.md §2.2 | ≤1 s | `az::extract::Control`：`Running ⇌ Paused → Cancelling → Cancelled`，`checkpoint()` 落在每 64 KiB 读块边界；暂停在条件变量等待、取消同时唤醒暂停者。取消非错误（`Report::cancelled`，已写条目保留）。`utest_extract` 四路断言（取消前/事件触发取消/暂停后恢复/暂停中取消），耗时实测远低于 1 s |
 | FR-EXT-06 后台/队列 | P1 | ../ARCHITECTURE.md §4、03 §5 | 流畅度演练 |
-| FR-EXT-07 尽力恢复 | P1 | 01 §4、§10 修复 | 不低于 7-Zip |
+| FR-EXT-07 尽力恢复 | P1 | 01 §4、§10 修复 | 不低于 7-Zip | 条目级隔离：CRC 损坏/无密码/非法名/符号链接拒绝都只失败该条目（`Report::failures` 含名字+错误码+说明，半截文件删除），后续条目继续；档案级不可列举时如实返回错误。zip「索引丢失→全扫描重建」修复路径属 T1.15（FR-TOOL-04），此处按 `supports_repair()` 如实上报 |
 | FR-EXT-08 病毒扫描 | P2 | 01 §4、05 §5 pa | 失败不阻断 |
 | FR-EXT-09 密码弹窗 | P0 | 01 §2 双错误码、03 §4、05 §4 | 文案区分 |
 | FR-EXT-10 通知与错误汇总 | P0 | 03 §5 聚合器、../ARCHITECTURE.md §6 | 1000 文件零丢失 |

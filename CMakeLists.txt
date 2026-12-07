@@ -76,6 +76,7 @@ add_library(az_core STATIC
         src/core/codec/backend_lzma.cpp
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
+        src/core/extract/extract.cpp
         src/core/fs/listfile.cpp
         src/core/fs/enumerate.cpp
         src/core/format/format.cpp
@@ -202,6 +203,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_fs PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
     add_test(NAME utest_fs COMMAND utest_fs)
 
+    add_executable(utest_extract tests/utest_extract.cpp)
+    target_link_libraries(utest_extract PRIVATE az_core)
+    target_compile_definitions(utest_extract PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/extract")
+    add_test(NAME utest_extract COMMAND utest_extract)
+
     # Reverse direction for the update modes: the rewritten archives must decode
     # byte-exactly in libarchive (and python zipfile for zip), empty ones included.
     if (AZ_PYTHON)
@@ -209,6 +215,15 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_update_interop.py"
                          "${CMAKE_BINARY_DIR}/interop")
         set_tests_properties(check_update_interop PROPERTIES DEPENDS utest_update)
+    endif ()
+
+    # Extraction side: python's zipfile/tarfile re-derive the smart layout from the same
+    # spec and compare every byte with what our extractor wrote (two independent decoders).
+    if (AZ_PYTHON)
+        add_test(NAME check_extract_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_extract_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop/extract")
+        set_tests_properties(check_extract_interop PROPERTIES DEPENDS utest_extract)
     endif ()
 
     add_executable(utest_tar tests/utest_tar.cpp)
