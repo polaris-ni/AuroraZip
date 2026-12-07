@@ -7,7 +7,7 @@
 
 | 需求 | 优先级 | 设计落点 | 验证要点 |
 | --- | --- | --- | --- |
-| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02 | 与 7-Zip 交叉互解 golden 对（LZMA1 语料已入库 `tests/corpus/`，`utest_lzma` 断言） |
+| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02、§3.1 7z SDK 双轨 | 与 7-Zip 交叉互解 golden 对：LZMA1 单流（`tests/corpus/lzma1_py_200000.lzma`，`utest_lzma`）与 7z 容器 reader（`tests/corpus/sevenz_la_4files.7z`，`utest_7z` 逐条目字节/CRC/元数据断言）已入库；7z 写侧及双向互解待 T1.3 后续批次 |
 | FR-FMT-02 bz2/zip/7z 分卷创建 | P1 | 01 §2、§8 分卷 | 竞品解包互操作（表 8-1） |
 | FR-FMT-03 SFX 创建 | P1 | 01 §8 SFX、04 §5 平台限定 | Win10/11 双击演练 |
 | FR-FMT-04 RAR 解压 | P0 | 01 §2（无 writer，结构约束）、05 §1 | 注册期 writer 拒绝断言（`tests/utest_format.cpp`）+ unRAR 合规扫描 + WinRAR7 样本 |

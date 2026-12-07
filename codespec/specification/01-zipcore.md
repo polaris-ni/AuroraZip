@@ -45,7 +45,7 @@ public:
 
 `FormatRegistry` 以字符串格式 ID 注册（`7z/zip/tar/gz/…`），嗅探入口 `probe(header_bytes, path_hint)` 按魔数→扩展名次序。设计与 aurora `core/compression.h` 的注册表同构但相互独立（DESIGN.md AZ-DES-03 结论）。
 
-**落地形态**（TASK.md T1.2，`include/az/format/archive.h` + `registry.h`）：`open_entry` 返回 `Result<unique_ptr<DecompressSink>>`，`DecompressSink` 为 pull 式（`read(out, want, got)` → `finish()` 内校验条目 CRC），使 io 层掌握缓冲与取消检查节奏；`add` 收 `ByteReader&` 与伪代码一致。注册表把 `can_create/can_extract` 作为**注册期校验**：给 RAR 等 caps 禁创建的格式注册 writer 会被拒绝，返回 `format-unsupported`（能力表仍是唯一事实源，绕过需同时改动冻结表与 SPEC 行，属评审可见变更）。`register_builtin_containers()` 在 T1.3–T1.7 之前刻意不注册任何工厂，使流水线如实报「容器实现未落地」而非写出半成品档案。
+**落地形态**（TASK.md T1.2，`include/az/format/archive.h` + `registry.h`）：`open_entry` 返回 `Result<unique_ptr<DecompressSink>>`，`DecompressSink` 为 pull 式（`read(out, want, got)` → `finish()` 内校验条目 CRC），使 io 层掌握缓冲与取消检查节奏；`add` 收 `ByteReader&` 与伪代码一致。注册表把 `can_create/can_extract` 作为**注册期校验**：给 RAR 等 caps 禁创建的格式注册 writer 会被拒绝，返回 `format-unsupported`（能力表仍是唯一事实源，绕过需同时改动冻结表与 SPEC 行，属评审可见变更）。`register_builtin_containers()` 按落地进度逐个注册：T1.3 起 7z reader 已注册，7z writer 与其余容器（T1.4–T1.7）仍不注册，使流水线如实报「该方向未落地」而非写出半成品档案。reader 只经 `FormatRegistry::open_reader()` 到达（I-2），加密档与无 AES 路径的密码请求回报 `crypto-head-encrypted`，不静默降级。
 
 - **RAR 只有 reader 实现**，注册表类型系统上不存在 `rar` 的 writer 条目——「不支持创建 RAR」（SRS 表 3-4/Q5）在结构上不可表达，而非运行时拒绝。
 - 解压宽格式集（FR-FMT-05 附录 A 的 40 余种）多数只注册 reader。
@@ -68,6 +68,7 @@ public:
 - **背压**：流水线各级为有界队列（深度=线程数×2），I/O 线程与压缩线程分离，内存占用可控（NFR-PER ≤ 512 MB 稳态；1 GB 字典档在预扫描时按 `dict × threads × 1.2` 提示，FR-CMP-02）。
 - **集成/自研双轨**（SRS Q3 混合策略）：codec 层对每个算法定义 `ICodecBackend { builtin, optimized }` 两实现，编译期 feature 宏 + 运行期开关选择；MVP 全部走 builtin（7z SDK/zstd/lz4/brotli 官方实现），ARM64 NEON 与 zstd 容器打包优化在 M2 起按基准结果逐项替换。
   - **7z SDK 已落地形态**（TASK.md T1.3 第一步）：ip7z/7zip 官方源码 tag 26.06（与 FR-FMT 互解基线同版本），`cmake/AddThirdParty.cmake` 自编译 7 个 public-domain `C/*.c`（LzmaLib/LzmaEnc/LzmaDec/LzFind/LzFindOpt/Alloc/CpuArch），`Z7_ST=1` 单线程模式在预处理层裁掉全部 Mt*/Threads 路径；`src/core/codec/backend_lzma.cpp` 封装为 `az::codec` 的 `lzma` 后端（AZ_HAVE_LZMA 门控，未链接即空注册）。单流框架采用自描述的 `.lzma`（FORMAT_ALONE：5 字节 props + 8 字节 size + 流），props 恰为 `LzmaDec_Allocate` 输入，解码无需带外参数。**LZMA2 不在 codec 层做单流**——raw LZMA2 的字典 prop 是带外参数，其正确位置是 7z 容器头（T1.3 后续批次随容器一起落地）。golden 交叉：`tools/make_lzma_corpus.py` 以 liblzma 产 `tests/corpus/lzma1_py_200000.lzma`，`utest_lzma` 断言 SDK 解码字节级一致（外部实现编码 → 本实现解码，FR-FMT-01 验收的单向对已建立；7-Zip 26.06 二进制互解待 CI 装 7z 后补 T8.2）。
+  - **7z 容器 reader 已落地形态**（TASK.md T1.3 读侧）：同一 26.06 SDK 再编译 17 个 public-domain `C/*.c` 解析/解码源（`7zArcIn/7zDec/7zBuf/7zBuf2/7zCrc/7zCrcOpt/7zStream/7zFile/7zAlloc/Lzma2Dec/Bcj2/Bra/Bra86/BraIA64/Delta/Ppmd7/Ppmd7Dec`），仍 `Z7_ST=1`；`src/core/format/sevenz.cpp` 通过 `SzArEx_Open/Extract` 提供 solid、LZMA/LZMA2/PPMD/BCJ2/Delta/Copy 的只读路径，`AZ_HAVE_7Z_CONTAINER` 未链接时注册空操作。条目名 UTF-16LE→UTF-8、`SzArEx_IsDir` 目录类型、mtime/属性与 `DecompressSink::finish()` 条目 CRC 校验一并落地；7z 写入、AES-256 与 RAR 仍结构性缺席。golden 交叉：`tools/make_7z_corpus.py` 以 bsdtar/libarchive 产 `tests/corpus/sevenz_la_4files.7z`（4 条目：3 文件 + 1 目录），`utest_7z` 断言列目录、逐条目字节一致、CRC、元数据与损坏/密码拒绝路径（外部实现编码 → 本实现解码，只读方向的 FR-FMT-01 已建立；本实现编码 → 外部工具解码待写侧落地）。
 
 ### 3.2 参数语义（对齐 7-Zip，写法走本项目规范）
 

@@ -158,10 +158,16 @@ void FormatRegistry::reset() {
     writers_.clear();
 }
 
+namespace sevenzip {
+void register_container();
+}  // namespace sevenzip
+
 void register_builtin_containers() {
-    // Container implementations arrive in TASK.md T1.3-T1.7 (7z, zip, tar, then the
-    // decode-only set). Deliberately empty for now: the pipeline then reports
-    // format-unsupported, which is truthful, instead of writing a partial file.
+    // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
+    // the decode-only set). The 7z reader lands with T1.3; each register_* is a no-op
+    // when its sources are not linked, so the pipeline reports format-unsupported
+    // truthfully instead of writing or reading a partial file.
+    sevenzip::register_container();
 }
 
 }  // namespace az::format

@@ -157,15 +157,37 @@ if (AZ_WITH_7ZSDK)
             "${AZ_7ZSDK_SRC_DIR}/LzFind.c"
             "${AZ_7ZSDK_SRC_DIR}/LzFindOpt.c"
             "${AZ_7ZSDK_SRC_DIR}/Alloc.c"
-            "${AZ_7ZSDK_SRC_DIR}/CpuArch.c")
+            "${AZ_7ZSDK_SRC_DIR}/CpuArch.c"
+            # --- 7z container reader closure (TASK.md T1.3) ---
+            # These are the SDK's own C parse/decode sources; each header states
+            # "Igor Pavlov : Public domain" (verified against the 26.06 tag), same
+            # license basis as the LZMA codec files above. No CPP/ layer, no writer.
+            "${AZ_7ZSDK_SRC_DIR}/7zArcIn.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zDec.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zBuf.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zBuf2.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zCrc.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zCrcOpt.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zStream.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zFile.c"
+            "${AZ_7ZSDK_SRC_DIR}/7zAlloc.c"
+            "${AZ_7ZSDK_SRC_DIR}/Lzma2Dec.c"
+            "${AZ_7ZSDK_SRC_DIR}/Bcj2.c"
+            "${AZ_7ZSDK_SRC_DIR}/Bra.c"
+            "${AZ_7ZSDK_SRC_DIR}/Bra86.c"
+            "${AZ_7ZSDK_SRC_DIR}/BraIA64.c"
+            "${AZ_7ZSDK_SRC_DIR}/Delta.c"
+            "${AZ_7ZSDK_SRC_DIR}/Ppmd7.c"
+            "${AZ_7ZSDK_SRC_DIR}/Ppmd7Dec.c")
     target_include_directories(az_7zsdk PUBLIC "${AZ_7ZSDK_SRC_DIR}")
     target_compile_definitions(az_7zsdk PUBLIC Z7_ST=1)
     if (MSVC)
         target_compile_definitions(az_7zsdk PRIVATE _CRT_SECURE_NO_DEPRECATE)
     endif ()
     set(AZ_7ZSDK_TARGET az_7zsdk)
-    message(STATUS "AuroraZip: 7z SDK LZMA closure compiled (26.06, Z7_ST single-thread)")
+    message(STATUS "AuroraZip: 7z SDK compiled (26.06, Z7_ST): LZMA codec + 7z container reader")
 endif ()
 
-# 7z 容器读写（7zFormat / solid / BCJ2 / AES）与 Rar* 只读解码器在 T1.3 后续批次
-# 接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM（NFR-LEG / 04 §6.5）。
+# 7z 容器读取（solid / BCJ2 / PPMD）已随 T1.3 接入；7z 写入、AES 与 Rar* 只读
+# 解码器在后续批次接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM
+# （NFR-LEG / 04 §6.5）。

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <utility>
 #include <vector>
@@ -230,6 +231,7 @@ void test_registered_objects_work() {
 
 void test_memory_reader() {
     std::vector<uint8_t> data;
+    data.reserve(100);
     for (int i = 0; i < 100; ++i) {
         data.push_back(static_cast<uint8_t>(i));
     }
@@ -257,12 +259,20 @@ void test_builtin_registration_is_honest() {
     auto &reg = az::format::FormatRegistry::instance();
     reg.reset();
     az::format::register_builtin_containers();
-    // Containers land in T1.3-T1.7; until then nothing may claim a factory, so the
-    // pipeline cannot half-work an archive.
-    expect(reg.readable_formats().empty() && reg.writable_formats().empty(),
-           "no container factory registered before its task lands");
+    // T1.3 landed the 7z reader, so it must appear; containers that have not landed
+    // may not claim a factory, and nothing may claim a writer until T1.4/T1.3 write
+    // paths exist. Writable stays empty for the same reason the RAR gate does.
+    const auto readable = reg.readable_formats();
+    const auto writable = reg.writable_formats();
+    expect(std::find(readable.begin(), readable.end(), "7z") != readable.end(),
+           "7z reader registered once its sources link");
+    expect(writable.empty(), "no writer factory before its task lands");
     az::format::register_builtin_containers();  // idempotent
-    expect(reg.readable_formats().empty(), "re-registration stays idempotent");
+    expect(reg.readable_formats() == readable, "re-registration stays idempotent");
+    // The registered 7z reader must refuse a missing file rather than crash (01 §9).
+    az::format::OpenOptions missing;
+    missing.path = "definitely-not-here-9182.7z";
+    expect(!reg.open_reader(az::format::Format::SevenZip, missing).ok(), "missing 7z file rejected");
     reg.reset();
 }
 
@@ -271,12 +281,20 @@ void test_builtin_registration_is_honest() {
 /// @brief Test entry.
 /// @return Number of failed assertions.
 auto main() -> int {
-    test_writer_gate_is_structural();
-    test_reader_registration_rules();
-    test_registered_objects_work();
-    test_memory_reader();
-    test_ensure_extractable();
-    test_builtin_registration_is_honest();
+    try {
+        test_writer_gate_is_structural();
+        test_reader_registration_rules();
+        test_registered_objects_work();
+        test_memory_reader();
+        test_ensure_extractable();
+        test_builtin_registration_is_honest();
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "FAIL: unexpected exception: %s\n", e.what());
+        ++g_failures;
+    } catch (...) {
+        std::fprintf(stderr, "FAIL: unexpected non-standard exception\n");
+        ++g_failures;
+    }
 
     if (g_failures == 0) {
         std::printf("utest_format: all checks passed\n");

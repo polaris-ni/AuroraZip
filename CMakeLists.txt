@@ -69,7 +69,8 @@ add_library(az_core STATIC
         src/core/codec/backend_lzma.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
-        src/core/format/registry.cpp)
+        src/core/format/registry.cpp
+        src/core/format/sevenz.cpp)
 target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(az_core PUBLIC cxx_std_20)
 target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
@@ -91,7 +92,7 @@ if (TARGET "${AZ_LZ4_TARGET}")
     target_link_libraries(az_core PRIVATE "${AZ_LZ4_TARGET}")
 endif ()
 if (TARGET "${AZ_7ZSDK_TARGET}")
-    target_compile_definitions(az_core PRIVATE AZ_HAVE_LZMA=1)
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_LZMA=1 AZ_HAVE_7Z_CONTAINER=1)
     target_link_libraries(az_core PRIVATE "${AZ_7ZSDK_TARGET}")
 endif ()
 
@@ -148,6 +149,11 @@ if (AZ_BUILD_TESTS)
     # The golden cross-decode fixture is located relative to the repo root.
     target_compile_definitions(utest_lzma PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME utest_lzma COMMAND utest_lzma)
+
+    add_executable(utest_7z tests/utest_7z.cpp)
+    target_link_libraries(utest_7z PRIVATE az_core)
+    target_compile_definitions(utest_7z PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME utest_7z COMMAND utest_7z)
 
     add_executable(utest_api tests/utest_api.cpp)
     target_link_libraries(utest_api PRIVATE az_api)
