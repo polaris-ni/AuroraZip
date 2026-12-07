@@ -214,7 +214,7 @@
 | `close` | 关窗/取消 | E711 |
 | `chevron_down` / `chevron_right` | 折叠指示 | E70D / E76C |
 
-尺寸档：导航/工具栏 20，列表行内 16，空态 48；线宽 1dp；默认色 `on_surface_variant`、激活 `primary`、语义状态用 §3 色。字形与按钮盒解耦（框架不变量，盒大不放大字形）。具体码位以接入时构建的字体子集实测校准，映射清单入 `assets/icons/registry.md`（计划）。
+尺寸档：导航/工具栏 20，列表行内 16，空态 48；线宽 1dp；默认色 `on_surface_variant`、激活 `primary`、语义状态用 §3 色。字形与按钮盒解耦（框架不变量，盒大不放大字形）。具体码位以接入时构建的字体子集实测校准，映射清单计划落在 assets/icons/registry.md（尚未落地）。
 
 ## 12 无障碍红线（与 NFR-ACC 对齐）
 

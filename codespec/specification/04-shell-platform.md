@@ -20,7 +20,7 @@
 
 ## 4 文件关联与拖放（FR-SHL-04/05 / SRS §6.3）
 
-- 关联：设置中心调 `app/file_association.h`（HKCU ProgID 声明候选，**不抢默认**，符合 6.3「遵循 UserChoice 不劫持」）；双击经 URL 方案/`-k` 打开参数进入 GUI 主窗口。卸载清理见 §6.4。
+- 关联：设置中心调 aurora 的文件关联接口（aurora:specification/06-app-platform.md §8.14；HKCU ProgID 声明候选，**不抢默认**，符合 6.3「遵循 UserChoice 不劫持」）；双击经 URL 方案/`-k` 打开参数进入 GUI 主窗口。卸载清理见 §6.4。
 - 拖到程序图标（FR-SHL-04，P1）：`IDropTarget`（快捷方式目标）与 GUI 窗口共用「拖入即按默认设置压缩/解压」逻辑，默认值读 Preferences。
 - 预览处理器（FR-SHL-06，P2）：`IPreviewHandler` zip/7z 清单页；冲突检测：仅注册自己 ProgID 下。
 

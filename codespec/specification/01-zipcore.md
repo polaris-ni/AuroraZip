@@ -43,7 +43,7 @@ public:
 };
 ```
 
-`FormatRegistry` 以字符串格式 ID 注册（`7z/zip/tar/gz/…`），嗅探入口 `probe(header_bytes, path_hint)` 按魔数→扩展名次序。设计与 aurora `core/compression.h` 的注册表同构但相互独立（DESIGN.md AZ-DES-03 结论）。
+`FormatRegistry` 以字符串格式 ID 注册（`7z/zip/tar/gz/…`），嗅探入口 `probe(header_bytes, path_hint)` 按魔数→扩展名次序。设计与 aurora 的压缩编解码器注册表同构但相互独立（aurora:specification/01-core.md §12；DESIGN.md AZ-DES-03 结论）。
 
 **落地形态**（TASK.md T1.2，`include/az/format/archive.h` + `registry.h`）：`open_entry` 返回 `Result<unique_ptr<DecompressSink>>`，`DecompressSink` 为 pull 式（`read(out, want, got)` → `finish()` 内校验条目 CRC），使 io 层掌握缓冲与取消检查节奏；`add` 收 `ByteReader&` 与伪代码一致。注册表把 `can_create/can_extract` 作为**注册期校验**：给 RAR 等 caps 禁创建的格式注册 writer 会被拒绝，返回 `format-unsupported`（能力表仍是唯一事实源，绕过需同时改动冻结表与 SPEC 行，属评审可见变更）。`register_builtin_containers()` 按落地进度逐个注册：T1.3 起 7z reader 已注册，7z writer 与其余容器（T1.4–T1.7）仍不注册，使流水线如实报「该方向未落地」而非写出半成品档案。reader 只经 `FormatRegistry::open_reader()` 到达（I-2），加密档与无 AES 路径的密码请求回报 `crypto-head-encrypted`，不静默降级。
 

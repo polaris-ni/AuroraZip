@@ -63,7 +63,7 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 
 ## 5 任务中心（FR-GUI-05）
 
-`TaskDock` 行：图标+名称+`ProgressIndicator`(确定/不确定-1)+速度/剩余 ETA(滑动平均)+暂停/取消按钮（取消即 `az_task_cancel`，UI 100 ms 内置 `Cancelling` 态避免等待感）。`ProgressDialog` 用于模态小任务；批量 1000 文件错误零丢失（FR-EXT-10）：错误事件先入引擎侧聚合器（按码分组计数+明细 ring buffer 上限可导出），UI 只订阅聚合快照，避免万级事件打爆主循环。完成后系统通知经 `app/notification.h`（FR-DEP 联动）。
+`TaskDock` 行：图标+名称+`ProgressIndicator`(确定/不确定-1)+速度/剩余 ETA(滑动平均)+暂停/取消按钮（取消即 `az_task_cancel`，UI 100 ms 内置 `Cancelling` 态避免等待感）。`ProgressDialog` 用于模态小任务；批量 1000 文件错误零丢失（FR-EXT-10）：错误事件先入引擎侧聚合器（按码分组计数+明细 ring buffer 上限可导出），UI 只订阅聚合快照，避免万级事件打爆主循环。完成后系统通知经 aurora 的 NotificationCenter 接口（aurora:specification/06-app-platform.md §8.7；FR-DEP 联动）。
 
 ## 6 设置中心（FR-GUI-07，独立窗口）
 

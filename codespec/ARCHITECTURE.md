@@ -37,7 +37,7 @@ Shell 扩展运行在第三方进程内，约束其稳定性预算：`azshext.dl
 
 ### 3.1 zipcore → 上层：事件流
 
-引擎向上以事件流上报（`az::EventStream`，与 aurora `core/event_stream.h` 同构语义但独立定义）：
+引擎向上以事件流上报（`az::EventStream`，与 aurora 事件流契约同构语义但独立定义，aurora:specification/01-core.md §7）：
 
 ```cpp
 enum class AzEventKind { Started, Progress, ItemDone, Warning, Error, NeedsPassword, NeedsOverwrite, Finished, Cancelled };
