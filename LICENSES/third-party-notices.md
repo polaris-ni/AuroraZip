@@ -9,7 +9,7 @@
 | bzip2 | 1.0.8 | 官方源码包，自编译 7 个参考 .c | bzip2-1.0.6 风格（自由软件，含专利过期声明） | bz2 编解码 | 同上；`libbz2` 接口全部来自 `bzlib.h` |
 | zstd | 1.5.6 | GitHub 源码，`build/cmake` 静态目标 | BSD-3（lib）+ GPLv2（extra）双许可，产品取 BSD | zst 编解码 | 仅链接 `lib` 目录产物，未使用 extra 下 GPLv2 代码（需法务复核） |
 | lz4 | 1.10.0 | GitHub 源码，`build/cmake` 静态目标 | BSD-2 | lz4 frame 编解码 | 仅链接 `lib` 目录 |
-| 7z SDK | 计划接入（T1.3） | — | LGPL-2.1 + unRAR 附加条款 | LZMA/LZMA2 容器级算法 | 未接入前不注册 backend；unRAR 只读约束在 format 注册表落实 |
+| 7z SDK | 26.06 | GitHub 源码（ip7z/7zip），自编译 7 个 `C/*.c` | 编译文件逐头部标注 **Public domain**（Igor Pavlov）；其余文件为 GNU LGPL | LZMA1 单流（`.lzma` / FORMAT_ALONE）编解码 | Z7_ST=1 单线程编译，未纳入 7z 容器解析与 Rar* 解码等 LGPL 文件；unRAR 只读约束在 format 注册表落实。LZMA2/BCJ2/solid/AES 后续批次接入时逐文件复核许可（AGENTS.md 规则 13） |
 | brotli | 计划接入（T1.4） | — | MIT | 单流 br 编解码 | 未接入前不注册 backend |
 
 ## 规则要点

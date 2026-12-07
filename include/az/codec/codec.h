@@ -133,6 +133,14 @@ void register_builtins();
 /// not aurora headers -- invariant I-1 is unaffected. Call after register_builtins().
 void register_thirdparty();
 
+/// @brief Install the LZMA1 backend from the 7z SDK public-domain C core (T1.3).
+///
+/// Implemented in src/core/codec/backend_lzma.cpp under AZ_HAVE_LZMA; it is a no-op
+/// when the SDK is not linked, so the registry only ever advertises what is present.
+/// The backend frames streams as self-describing .lzma (FORMAT_ALONE), the same on
+/// disk layout liblzma and 7-Zip use for a single LZMA1 member.
+void register_lzma();
+
 /// @brief CRC32 over a buffer (IEEE 802.3, same polynomial as zip/gzip).
 /// @param data Bytes to hash.
 /// @param length Byte count.

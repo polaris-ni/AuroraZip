@@ -184,6 +184,7 @@ auto main() -> int {
     round_trip(az::codec::Algorithm::BZip2, 5, "bzip2");
     round_trip(az::codec::Algorithm::Zstd, 5, "zstd");
     round_trip(az::codec::Algorithm::Lz4, 3, "lz4");
+    round_trip(az::codec::Algorithm::Lzma, 5, "lzma");
 
     if (g_failures == 0) {
         std::printf("utest_codec: all checks passed\n");

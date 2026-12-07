@@ -119,5 +119,53 @@ if (AZ_WITH_LZ4)
     message(STATUS "AuroraZip: lz4 linked (v1.10.0, static)")
 endif ()
 
-# 7z SDK（LZMA/LZMA2）、brotli、unRAR 在 TASK.md T1.3/T1.7 落地时按同样模式追加；
-# 届时同步 LICENSES/third-party-notices.md 与 SBOM（NFR-LEG）。
+# ------------------------------------------------------- 7z SDK (LZMA) ------
+# LZMA1/LZMA2 single-stream algorithm from the official 7-Zip source tree
+# (ip7z/7zip, tag pinned to the 26.06 cross-solution baseline, SPEC.md 8.2).
+# Upstream has no CMake build for the raw C/ sources we need, so -- like bzip2 --
+# we compile the minimal file set ourselves. Z7_ST=1 (single-thread mode) prunes
+# every Mt* / threading path at the preprocessor level, which keeps the object set
+# to seven public-domain .c files and pulls in no process/thread API surface.
+#
+# License: every file compiled here carries "Igor Pavlov : Public domain" in its
+# header (verified against the 26.06 tag). Container-level 7z.cpp and the Rar*
+# decoders are NOT compiled in this phase, so no LGPL code links yet. Registered
+# in LICENSES/third-party-notices.md (AGENTS.md rule 13 / NFR-LEG).
+set(AZ_7ZSDK_TARGET "")
+option(AZ_WITH_7ZSDK "Enable the LZMA/LZMA2 backend (7z SDK C sources)" ON)
+if (AZ_WITH_7ZSDK)
+    FetchContent_Declare(
+            az_7zsdk
+            URL https://github.com/ip7z/7zip/archive/refs/tags/26.06.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    if (POLICY CMP0169)
+        cmake_policy(PUSH)
+        cmake_policy(SET CMP0169 OLD)
+    endif ()
+    FetchContent_Populate(az_7zsdk)
+    if (POLICY CMP0169)
+        cmake_policy(POP)
+    endif ()
+    set(AZ_7ZSDK_SRC_DIR "${az_7zsdk_SOURCE_DIR}/C")
+    if (NOT EXISTS "${AZ_7ZSDK_SRC_DIR}/LzmaDec.c")
+        message(FATAL_ERROR "7z SDK tarball layout unexpected: ${AZ_7ZSDK_SRC_DIR}")
+    endif ()
+    add_library(az_7zsdk STATIC
+            "${AZ_7ZSDK_SRC_DIR}/LzmaLib.c"
+            "${AZ_7ZSDK_SRC_DIR}/LzmaEnc.c"
+            "${AZ_7ZSDK_SRC_DIR}/LzmaDec.c"
+            "${AZ_7ZSDK_SRC_DIR}/LzFind.c"
+            "${AZ_7ZSDK_SRC_DIR}/LzFindOpt.c"
+            "${AZ_7ZSDK_SRC_DIR}/Alloc.c"
+            "${AZ_7ZSDK_SRC_DIR}/CpuArch.c")
+    target_include_directories(az_7zsdk PUBLIC "${AZ_7ZSDK_SRC_DIR}")
+    target_compile_definitions(az_7zsdk PUBLIC Z7_ST=1)
+    if (MSVC)
+        target_compile_definitions(az_7zsdk PRIVATE _CRT_SECURE_NO_DEPRECATE)
+    endif ()
+    set(AZ_7ZSDK_TARGET az_7zsdk)
+    message(STATUS "AuroraZip: 7z SDK LZMA closure compiled (26.06, Z7_ST single-thread)")
+endif ()
+
+# 7z 容器读写（7zFormat / solid / BCJ2 / AES）与 Rar* 只读解码器在 T1.3 后续批次
+# 接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM（NFR-LEG / 04 §6.5）。
