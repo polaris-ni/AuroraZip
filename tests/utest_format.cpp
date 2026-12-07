@@ -272,14 +272,14 @@ void test_builtin_registration_is_honest() {
                (std::string{slug} + " writer registered once its sources link").c_str());
     }
     // T1.6 first batch: read-only containers, no writer row exists for them.
-    const std::vector<const char *> read_only = {"cab", "rpm", "deb"};
+    const std::vector<const char *> read_only = {"cab", "rpm", "deb", "iso", "cpio", "ar"};
     for (const char *slug : read_only) {
         expect(std::find(readable.begin(), readable.end(), slug) != readable.end(),
                (std::string{slug} + " reader registered with the wide-format batch").c_str());
         expect(std::find(writable.begin(), writable.end(), slug) == writable.end(),
                (std::string{slug} + " has no writer").c_str());
     }
-    const std::vector<const char *> not_landed = {"iso", "wim", "chm", "rar", "rar5", "br", "lz4"};
+    const std::vector<const char *> not_landed = {"wim", "chm", "rar", "rar5", "br", "lz4"};
     for (const char *slug : not_landed) {
         expect(std::find(readable.begin(), readable.end(), slug) == readable.end(),
                (std::string{slug} + " stays unregistered before its task lands").c_str());

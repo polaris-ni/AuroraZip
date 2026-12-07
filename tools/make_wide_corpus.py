@@ -13,6 +13,10 @@ producers play elsewhere in the tree (``make_zip_corpus.py`` uses Python's zipfi
   + gzip/xz payload, where the payload is a ``newc`` cpio archive.
 * deb  -- a ``!<arch>`` archive with the three members a real Debian package has,
   plus one fixture that uses the GNU ``//`` long-name table.
+* iso  -- hand-assembled volumes: a PVD+Joliet pair, a plain ISO 9660 image, a
+  multi-extent file and a Rock Ridge image (NM/PX/SL, SP/RR in the root record).
+* cpio -- ``newc`` and ``odc`` record streams with a directory and a symlink.
+* ar   -- a static-library style archive with a GNU symbol table and long names.
 
 Everything is deterministic (fixed timestamps, fixed payloads), so the committed
 files stay byte-stable and ``check_wide_interop.py`` can hold them against bsdtar.
@@ -248,6 +252,373 @@ def make_deb_gnu_longname(path):
         handle.write(bytes(out))
 
 
+ISO_BLOCK = 2048
+ISO_DATE = bytes([124, 1, 2, 3, 4, 5, 0])  # 2024-01-02 03:04:05 UTC (year since 1900)
+
+
+def iso_both32(value: int) -> bytes:
+    return struct.pack("<I", value) + struct.pack(">I", value)
+
+
+def iso_both16(value: int) -> bytes:
+    return struct.pack("<H", value) + struct.pack(">H", value)
+
+
+def rr_entry(signature: bytes, payload: bytes) -> bytes:
+    return signature + bytes([4 + len(payload)]) + b"\x01" + payload
+
+
+def rr_sp() -> bytes:
+    return rr_entry(b"SP", b"\xbe\xef\x00")
+
+
+def rr_rr() -> bytes:
+    return b"RR" + bytes([5]) + b"\x01"
+
+
+def rr_both32(value: int) -> bytes:
+    return struct.pack("<I", value) + struct.pack(">I", value)
+
+
+def rr_px(mode: int, ino: int) -> bytes:
+    return rr_entry(b"PX", rr_both32(mode) + rr_both32(1) + rr_both32(0) + rr_both32(0) + rr_both32(ino))
+
+
+def rr_nm(name: str) -> bytes:
+    return rr_entry(b"NM", b"\x00" + name.encode("ascii"))
+
+
+def rr_sl(target: str) -> bytes:
+    # SL: one flag byte, then components of (flags, length, text).
+    component = b"\x00" + bytes([len(target)]) + target.encode("ascii")
+    return rr_entry(b"SL", b"\x00" + component)
+
+
+def iso_record(name: bytes, extent: int, size: int, flags: int, su: bytes = b"") -> bytes:
+    """One 33+N directory record; `su` is the Rock Ridge system use area."""
+    out = bytearray(33)
+    out[0] = 0  # length, patched at the end
+    out[1] = 0  # extended attribute length
+    out[2:10] = iso_both32(extent)
+    out[10:18] = iso_both32(size)
+    out[18:25] = ISO_DATE
+    out[25] = flags
+    out[26] = 0
+    out[27] = 0
+    out[28:32] = iso_both16(1)
+    out[32] = len(name)
+    out += name
+    # The system-use area starts at an even offset: 33 is odd, so an even name length
+    # needs one pad byte (ISO 9660 9.1 and SUSP both read it this way).
+    if len(name) % 2 == 0:
+        out += b"\x00"
+    out += su
+    if len(out) % 2:
+        out += b"\x00"
+    out[0] = len(out)
+    return bytes(out)
+
+
+def iso_root_field(extent: int, size: int) -> bytes:
+    """The 34-byte root record the volume descriptor carries (no padding byte)."""
+    out = bytearray(34)
+    out[0] = 34
+    out[2:10] = iso_both32(extent)
+    out[10:18] = iso_both32(size)
+    out[18:25] = ISO_DATE
+    out[25] = 0x02
+    out[28:32] = iso_both16(1)
+    out[32] = 1
+    out[33] = 0
+    return bytes(out)
+
+
+def iso_path_table(root_extent: int, big_endian: bool) -> bytes:
+    """One-entry path table for the root directory (L or M flavour)."""
+    order = ">" if big_endian else "<"
+    entry = bytes([1, 0]) + struct.pack(order + "I", root_extent) + struct.pack(order + "H", 1) + b"\x00"
+    return entry + b"\x00" * ((-len(entry)) % 2)
+
+
+def iso_descriptor(kind: int, volume_blocks: int, root_field: bytes, joliet_level: int = 0,
+                   path_table_size: int = 0, path_l: int = 0, path_m: int = 0) -> bytes:
+    out = bytearray(2048)
+    out[0] = kind
+    out[1:6] = b"CD001"
+    out[6] = 1
+    out[7] = 0  # unused, must be zero
+    out[8:40] = b" " * 32
+    out[40:72] = b"AURORAZIP".ljust(32)
+    out[80:88] = iso_both32(volume_blocks)
+    if joliet_level:
+        out[88:91] = {1: b"%/@", 2: b"%/C", 3: b"%/E"}[joliet_level]
+    out[120:124] = iso_both16(1)
+    out[124:128] = iso_both16(1)
+    out[128:132] = iso_both16(ISO_BLOCK)
+    out[132:140] = iso_both32(path_table_size)
+    out[140:144] = struct.pack("<I", path_l)
+    out[148:152] = struct.pack(">I", path_m)
+    out[156:190] = root_field
+    out[881] = 1                              # file structure version
+    return bytes(out)
+
+
+def iso_terminator() -> bytes:
+    out = bytearray(2048)
+    out[0] = 255
+    out[1:6] = b"CD001"
+    out[6] = 1
+    return bytes(out)
+
+
+def build_iso(entries, joliet: bool, rock_ridge: bool) -> bytes:
+    """Assemble an ISO 9660 image with optional Joliet and Rock Ridge.
+
+    entries: {path: {"kind": "file"|"dir"|"symlink", "data": bytes or [bytes},
+                       "rr": name override, "is": ISO name override}}
+    A ``data`` list marks a multi-extent file (one record per chunk).
+    """
+    dirs = {""}
+    for path in entries:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            dirs.add("/".join(parts[:depth]))
+    dirs.discard("")
+
+    def component(path: str) -> str:
+        return path.split("/")[-1]
+
+    def iso_name(path: str) -> str:
+        node = entries.get(path, {})
+        if "is" in node:
+            return node["is"]
+        name = component(path).upper()
+        return name if node.get("kind") == "dir" else name + ";1"
+
+    def joliet_name(path: str) -> str:
+        return component(path)
+
+    def rr_name(path: str) -> str:
+        return entries.get(path, {}).get("rr", joliet_name(path))
+
+    def record_su(path: str, ino: int) -> bytes:
+        if not rock_ridge:
+            return b""
+        node = entries[path]
+        out = rr_nm(rr_name(path))
+        if node["kind"] == "dir":
+            out += rr_px(0o040755, ino)
+        elif node["kind"] == "symlink":
+            out += rr_px(0o120777, ino)
+            out += rr_sl(node["target"])
+        else:
+            out += rr_px(0o100644, ino)
+        return out
+
+    def inode_of(path: str) -> int:
+        return 1000 + sum(rr_name(path).encode("utf-8"))
+
+    # Children per directory, in ISO byte order.
+    children = {}
+    for path in sorted(set(entries) | dirs):
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        children.setdefault(parent, []).append(path)
+    for parent in children:
+        children[parent].sort(key=lambda p: (iso_name(p) if not joliet else rr_name(p)).encode("utf-16-be" if joliet else "ascii"))
+
+    def dir_name(path: str) -> bytes:
+        if not path:
+            return b"\x00"
+        return rr_name(path).encode("utf-16-be") if joliet else iso_name(path).encode("ascii")
+
+    # Directory sizes depend only on the names, so they are known before extents are.
+    def dir_bytes(path: str, extents, sizes) -> bytes:
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        root_su = (rr_sp() + rr_rr()) if (rock_ridge and path == "") else b""
+        records = [
+            iso_record(b"\x00", extents[path], sizes[path], 0x02, root_su),
+            iso_record(b"\x01", extents[parent] if parent or path == "" else 0, sizes[parent] if parent or path == "" else 0, 0x02),
+        ]
+        for child in children.get(path, []):
+            node = entries[child]
+            chunks = node.get("data") if node["kind"] == "file" else None
+            if node["kind"] == "file" and isinstance(chunks, list):
+                for index, chunk in enumerate(chunks):
+                    flags = 0x80 if index + 1 < len(chunks) else 0
+                    records.append(iso_record(dir_name(child), extents[child][index], len(chunk), flags,
+                                              record_su(child, inode_of(child) + index)))
+            else:
+                flags = 0x02 if node["kind"] == "dir" else 0
+                size = sizes[child] if node["kind"] == "dir" else (
+                    0 if node["kind"] == "symlink" else len(node.get("data", b"")))
+                records.append(iso_record(dir_name(child), extents[child], size, flags, record_su(child, inode_of(child))))
+        data = b"".join(records)
+        return data + b"\x00" * ((-len(data)) % ISO_BLOCK)
+
+    descriptor_count = 3 if joliet else 2
+    path_l = 16 + descriptor_count
+    path_m = path_l + 1
+    cursor = path_m + 1
+    extents = {}
+    sizes = {}
+    for path in [""] + sorted(dirs):
+        extents[path] = cursor
+        sizes[path] = ISO_BLOCK
+        cursor += 1
+    for path in sorted(entries):
+        node = entries[path]
+        if node["kind"] == "dir":
+            continue
+        chunks = node.get("data") if node["kind"] == "file" else b""
+        if node["kind"] == "symlink":
+            extents[path] = 0
+            continue
+        if isinstance(chunks, list):
+            positions = []
+            for chunk in chunks:
+                positions.append(cursor)
+                cursor += (len(chunk) + ISO_BLOCK - 1) // ISO_BLOCK
+            extents[path] = positions
+        else:
+            extents[path] = cursor
+            cursor += (len(chunks) + ISO_BLOCK - 1) // ISO_BLOCK
+
+    # Real images are rarely filled to the last block; two spare blocks also keep strict
+    # readers (libarchive) from treating a perfectly packed volume as truncated.
+    cursor += 2
+    image = bytearray(cursor * ISO_BLOCK)
+    image[16 * ISO_BLOCK:(17 * ISO_BLOCK)] = iso_descriptor(1, cursor, iso_root_field(extents[""], sizes[""]),
+                                                             path_table_size=10, path_l=path_l, path_m=path_m)
+    if joliet:
+        image[17 * ISO_BLOCK:(18 * ISO_BLOCK)] = iso_descriptor(2, cursor, iso_root_field(extents[""], sizes[""]), 3,
+                                                                 path_table_size=10, path_l=path_l, path_m=path_m)
+        image[18 * ISO_BLOCK:(19 * ISO_BLOCK)] = iso_terminator()
+    else:
+        image[17 * ISO_BLOCK:(18 * ISO_BLOCK)] = iso_terminator()
+    image[path_l * ISO_BLOCK:path_l * ISO_BLOCK + 10] = iso_path_table(extents[""], False)
+    image[path_m * ISO_BLOCK:path_m * ISO_BLOCK + 10] = iso_path_table(extents[""], True)
+
+    for path in [""] + sorted(dirs):
+        data = dir_bytes(path, extents, sizes)
+        image[extents[path] * ISO_BLOCK:extents[path] * ISO_BLOCK + len(data)] = data
+    for path in sorted(entries):
+        node = entries[path]
+        if node["kind"] != "file":
+            continue
+        chunks = node["data"] if isinstance(node["data"], list) else [node["data"]]
+        places = extents[path] if isinstance(node["data"], list) else [extents[path]]
+        for chunk, place in zip(chunks, places):
+            image[place * ISO_BLOCK:place * ISO_BLOCK + len(chunk)] = chunk
+    return bytes(image)
+
+
+def make_iso_joliet(path):
+    """PVD + Joliet: the reader must report the Joliet names, not the uppercase aliases."""
+    entries = {
+        "alpha.txt": {"kind": "file", "data": ALPHA},
+        "gamma.txt": {"kind": "file", "data": GAMMA},
+        "sub": {"kind": "dir"},
+        "sub/beta.bin": {"kind": "file", "data": BETA},
+    }
+    with open(path, "wb") as handle:
+        handle.write(build_iso(entries, joliet=True, rock_ridge=False))
+
+
+def make_iso_pvd(path):
+    """ISO 9660 only: names stay uppercase and the `;1` version suffix is stripped."""
+    entries = {
+        "alpha.txt": {"kind": "file", "data": ALPHA},
+        "sub": {"kind": "dir"},
+        "sub/beta.bin": {"kind": "file", "data": BETA},
+    }
+    with open(path, "wb") as handle:
+        handle.write(build_iso(entries, joliet=False, rock_ridge=False))
+
+
+def make_iso_multiextent(path):
+    """One file split over two directory records (multi-extent, flag 0x80)."""
+    first = (b"multi-extent first chunk. " * 128)[:ISO_BLOCK]
+    second = b"second chunk tail"
+    entries = {"big.bin": {"kind": "file", "data": [first, second]}}
+    with open(path, "wb") as handle:
+        handle.write(build_iso(entries, joliet=False, rock_ridge=False))
+
+
+def make_iso_rockridge(path):
+    """Rock Ridge: POSIX names, a directory and a symlink written as NM/PX/SL."""
+    entries = {
+        "readme.txt": {"kind": "file", "data": b"rock ridge payload\n", "rr": "readme.txt", "is": "README.TXT;1"},
+        "link.txt": {"kind": "symlink", "target": "readme.txt", "rr": "link.txt", "is": "LINK.TXT;1"},
+        "sub": {"kind": "dir", "rr": "sub", "is": "SUB"},
+        "sub/deep.txt": {"kind": "file", "data": b"deep\n", "rr": "deep.txt", "is": "DEEP.TXT;1"},
+    }
+    with open(path, "wb") as handle:
+        handle.write(build_iso(entries, joliet=False, rock_ridge=True))
+
+
+def cpio_odc(entries):
+    """entries: [(name, payload, mode)] in the old ASCII-octal cpio grammar."""
+    out = bytearray()
+    ino = 1
+    for name, payload, mode in entries:
+        raw_name = name.encode("utf-8") + b"\x00"
+        header = b"070707"
+        header += f"{0:06o}".encode()
+        header += f"{ino:06o}".encode()
+        header += f"{mode:06o}".encode()
+        header += f"{0:06o}".encode()
+        header += f"{0:06o}".encode()
+        header += f"{1:06o}".encode()
+        header += f"{0:06o}".encode()
+        header += f"{1700000000:011o}".encode()
+        header += f"{len(raw_name):06o}".encode()
+        header += f"{len(payload):011o}".encode()
+        out += header
+        out += raw_name
+        out += b"\x00" * ((-len(out)) % 2)
+        out += payload
+        out += b"\x00" * ((-len(out)) % 2)
+        ino += 1
+    trailer = b"TRAILER!!!\x00"
+    header = b"070707" + f"{0:06o}{0:06o}{0:06o}{0:06o}{0:06o}{1:06o}{0:06o}{0:011o}{len(trailer):06o}{0:011o}".encode()
+    out += header + trailer
+    out += b"\x00" * ((-len(out)) % 2)
+    return bytes(out)
+
+
+def make_cpio_newc(path):
+    entries = [
+        (".", b"", 0o040755),
+        ("./alpha.txt", ALPHA, 0o100644),
+        ("./sub", b"", 0o040755),
+        ("./sub/beta.bin", BETA, 0o100644),
+        ("./link.txt", b"alpha.txt", 0o120777),
+    ]
+    with open(path, "wb") as handle:
+        handle.write(cpio_newc(entries))
+
+
+def make_cpio_odc(path):
+    entries = [
+        (".", b"", 0o040755),
+        ("./odc.txt", b"old ascii cpio\n", 0o100644),
+    ]
+    with open(path, "wb") as handle:
+        handle.write(cpio_odc(entries))
+
+
+def make_ar_with_symbol_table(path):
+    """A static-library style archive: GNU symbol table plus two long-named members."""
+    names = b"first-object-file-name.o/\n" + b"second-object-file-name.o/\n"
+    out = bytearray(b"!<arch>\n")
+    out += ar_member("//", names)
+    out += ar_member("/", b"\x00\x00\x00\x00")
+    out += ar_member("/0", b"first object payload")
+    out += ar_member("/26", b"second object payload")
+    with open(path, "wb") as handle:
+        handle.write(bytes(out))
+
+
 def main() -> int:
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests/corpus"
     os.makedirs(out_dir, exist_ok=True)
@@ -278,6 +649,17 @@ def main() -> int:
     ])
     make_deb_gnu_longname(os.path.join(out_dir, "deb_gnu_longnames.deb"))
     make_deb_bsd_longname(os.path.join(out_dir, "deb_bsd_longname.deb"))
+
+    make_iso_joliet(os.path.join(out_dir, "iso_joliet_3files.iso"))
+    make_iso_pvd(os.path.join(out_dir, "iso_pvd_2files.iso"))
+    make_iso_multiextent(os.path.join(out_dir, "iso_multiextent.iso"))
+    make_iso_rockridge(os.path.join(out_dir, "iso_rockridge.iso"))
+
+    make_cpio_newc(os.path.join(out_dir, "cpio_newc_4files.cpio"))
+    make_cpio_odc(os.path.join(out_dir, "cpio_odc_1file.cpio"))
+
+    make_ar_with_symbol_table(os.path.join(out_dir, "ar_gnu_longnames.a"))
+
     print(f"wide corpus written to {out_dir}")
     return 0
 

@@ -155,8 +155,8 @@ void test_probe() {
     expect(az::format::probe(rpm_magic, "package.bin") == Format::Rpm, "the lead magic identifies an rpm");
     const std::vector<std::uint8_t> ar_magic = {'!', '<', 'a', 'r', 'c', 'h', '>', '\n', 'x', 'x'};
     expect(az::format::probe(ar_magic, "pkg.deb") == Format::Deb, "ar magic with a .deb name is a deb");
-    expect(az::format::probe(ar_magic, "libfoo.a") == Format::Unknown,
-           "ar magic with another extension stays unknown instead of pretending to be a deb");
+    expect(az::format::probe(ar_magic, "libfoo.a") == Format::Ar,
+           "ar magic with another extension is the ar container, not a deb");
     expect(!az::format::can_create(Format::Rpm) && !az::format::can_create(Format::Deb),
            "package formats are read-only in the capability table");
 }

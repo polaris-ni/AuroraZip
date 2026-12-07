@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """check_wide_interop.py -- reverse check for the read-only wide formats (T1.6).
 
-The cab/rpm/deb readers have no writer in this product, so the fixture direction is
-"independent producer -> our reader". `make_wide_corpus.py` is that producer, and this
-gate holds the same files against a second independent decoder: bsdtar/libarchive (which
-reads CAB, RPM-through-cpio and ar natively).
+The cab/rpm/deb/iso/cpio/ar readers have no writer in this product, so the fixture
+direction is "independent producer -> our reader". `make_wide_corpus.py` is that producer,
+and this gate holds the same files against a second independent decoder: bsdtar/libarchive
+(which reads CAB, RPM-through-cpio, ar, cpio and ISO 9660 with Joliet/Rock Ridge).
 
 Both sides are compared against the generator's ground truth, so a fixture that only our
 reader agrees with cannot pass: the unit tests assert our reader's listing/payloads, and
@@ -25,6 +25,8 @@ ALPHA = b"AuroraZip wide-format cross-check line. " * 120
 BETA = bytes(range(256)) * 12
 GAMMA = b""
 DICT_BLOCK = (b"AuroraZip dictionary history line. " * 2048)[:32 * 1024]
+MULTI_FIRST = (b"multi-extent first chunk. " * 128)[:2048]
+MULTI = MULTI_FIRST + b"second chunk tail"
 
 
 def find_tar():
@@ -188,6 +190,26 @@ def main() -> int:
     problems += check_archive(tar, corpus / "deb_bsd_longname.deb",
                               ["a-bsd-long-member-name.txt"],
                               {"a-bsd-long-member-name.txt": b"bsd payload"})
+    problems += check_archive(tar, corpus / "iso_pvd_2files.iso",
+                              ["ALPHA.TXT", "SUB", "SUB/BETA.BIN"],
+                              {"ALPHA.TXT": ALPHA, "SUB/BETA.BIN": BETA})
+    problems += check_archive(tar, corpus / "iso_joliet_3files.iso",
+                              ["alpha.txt", "gamma.txt", "sub", "sub/beta.bin"],
+                              {"alpha.txt": ALPHA, "gamma.txt": GAMMA, "sub/beta.bin": BETA})
+    problems += check_archive(tar, corpus / "iso_multiextent.iso",
+                              ["BIG.BIN"], {"BIG.BIN": MULTI})
+    problems += check_archive(tar, corpus / "iso_rockridge.iso",
+                              ["link.txt", "readme.txt", "sub", "sub/deep.txt"],
+                              {"readme.txt": b"rock ridge payload\n", "sub/deep.txt": b"deep\n"})
+    problems += check_archive(tar, corpus / "cpio_newc_4files.cpio",
+                              ["alpha.txt", "link.txt", "sub", "sub/beta.bin"],
+                              {"alpha.txt": ALPHA, "sub/beta.bin": BETA})
+    problems += check_archive(tar, corpus / "cpio_odc_1file.cpio",
+                              ["odc.txt"], {"odc.txt": b"old ascii cpio\n"})
+    problems += check_archive(tar, corpus / "ar_gnu_longnames.a",
+                              ["first-object-file-name.o", "second-object-file-name.o"],
+                              {"first-object-file-name.o": b"first object payload",
+                               "second-object-file-name.o": b"second object payload"})
 
     # The framing checks are cheap and catch a fixture that "reads" only because libarchive
     # fell back to a raw filter.
@@ -202,7 +224,7 @@ def main() -> int:
 
     if problems:
         return 1
-    print("[OK] wide interop: cab/rpm/deb fixtures agree with libarchive")
+    print("[OK] wide interop: cab/rpm/deb/iso/cpio/ar fixtures agree with libarchive")
     return 0
 
 

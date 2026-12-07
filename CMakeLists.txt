@@ -95,6 +95,9 @@ add_library(az_core STATIC
         src/core/format/archive.cpp
         src/core/format/cab.cpp
         src/core/format/deb.cpp
+        src/core/format/ar.cpp
+        src/core/format/cpio.cpp
+        src/core/format/iso.cpp
         src/core/format/rpm.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
@@ -338,6 +341,24 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_deb PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/deb")
     add_test(NAME utest_deb COMMAND utest_deb)
 
+    add_executable(utest_iso tests/utest_iso.cpp)
+    target_link_libraries(utest_iso PRIVATE az_core)
+    target_compile_definitions(utest_iso PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_iso PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/iso")
+    add_test(NAME utest_iso COMMAND utest_iso)
+
+    add_executable(utest_cpio tests/utest_cpio.cpp)
+    target_link_libraries(utest_cpio PRIVATE az_core)
+    target_compile_definitions(utest_cpio PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_cpio PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/cpio")
+    add_test(NAME utest_cpio COMMAND utest_cpio)
+
+    add_executable(utest_ar tests/utest_ar.cpp)
+    target_link_libraries(utest_ar PRIVATE az_core)
+    target_compile_definitions(utest_ar PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_ar PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/ar")
+    add_test(NAME utest_ar COMMAND utest_ar)
+
     # Reverse golden direction: our writer's archives must decode in libarchive
     # and python zipfile (a second independent parser).
     if (AZ_PYTHON)
@@ -362,7 +383,7 @@ if (AZ_BUILD_TESTS)
         add_test(NAME check_wide_interop
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_wide_interop.py"
                          "${CMAKE_CURRENT_SOURCE_DIR}")
-        set_tests_properties(check_wide_interop PROPERTIES DEPENDS "utest_cab;utest_rpm;utest_deb")
+        set_tests_properties(check_wide_interop PROPERTIES DEPENDS "utest_cab;utest_rpm;utest_deb;utest_iso;utest_cpio;utest_ar")
     endif ()
 
     add_executable(utest_api tests/utest_api.cpp)

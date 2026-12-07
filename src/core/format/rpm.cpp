@@ -30,6 +30,8 @@
 #include "az/io/path.h"
 #include "az/logger.h"
 
+#include "cpio_records.h"
+
 #ifdef AZ_HAVE_LZMA_XZ
 #include <lzma.h>
 #endif
@@ -40,19 +42,11 @@ namespace {
 constexpr std::size_t AURORA_K_LEAD_BYTES = 96;
 constexpr std::size_t AURORA_K_HEADER_INTRO_BYTES = 16;
 constexpr std::size_t AURORA_K_INDEX_BYTES = 16;
-constexpr std::size_t AURORA_K_CPIO_HEADER_BYTES = 110;
 constexpr std::size_t AURORA_K_CHUNK_BYTES = std::size_t{64} * 1024;
-constexpr std::size_t AURORA_K_MAX_NAME_BYTES = 65536;
-constexpr std::size_t AURORA_K_CPIO_NAME_BYTES = 4096;
 constexpr std::uint64_t AURORA_K_CHUNK_OUTPUT_CEILING = 128ULL * 1024 * 1024;
 
 constexpr std::uint32_t AURORA_K_TAG_PAYLOAD_COMPRESSOR = 1125;
 constexpr std::uint32_t AURORA_K_TYPE_STRING = 6;
-
-constexpr std::uint32_t AURORA_K_MODE_TYPE_MASK = 0xF000U;
-constexpr std::uint32_t AURORA_K_MODE_DIRECTORY = 0x4000U;
-constexpr std::uint32_t AURORA_K_MODE_REGULAR = 0x8000U;
-constexpr std::uint32_t AURORA_K_MODE_SYMLINK = 0xA000U;
 
 constexpr std::array<std::uint8_t, 4> AURORA_K_LEAD_MAGIC = {0xED, 0xAB, 0xEE, 0xDB};
 constexpr std::array<std::uint8_t, 4> AURORA_K_HEADER_MAGIC = {0x8E, 0xAD, 0xE8, 0x01};
@@ -440,35 +434,6 @@ class PayloadStream {
 #endif
 };
 
-/// @brief One cpio entry from the RPM payload.
-struct Member {
-    std::uint64_t offset = 0;  ///< plaintext offset of the payload
-    std::uint64_t size = 0;
-    std::uint64_t mtime = 0;
-    std::uint32_t mode = 0;
-    EntryKind kind = EntryKind::File;
-    std::string name;
-    std::string target;  ///< symlink target
-};
-
-/// @brief Reads exactly `bytes` from the stream, or reports truncation.
-auto read_stream(PayloadStream &stream, std::uint8_t *out, std::size_t bytes) -> Result<void> {
-    const std::span<std::uint8_t> target(out, bytes);
-    std::size_t done = 0;
-    while (done < bytes) {
-        std::size_t got = 0;
-        auto step = stream.read(target.subspan(done).data(), bytes - done, got);
-        if (!step) {
-            return step;
-        }
-        if (got == 0) {
-            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "rpm: payload ended early"));
-        }
-        done += got;
-    }
-    return Result<void>::success();
-}
-
 /// @brief Skip `bytes` of plaintext.
 auto skip_stream(PayloadStream &stream, std::uint64_t bytes) -> Result<void> {
     std::array<std::uint8_t, AURORA_K_CHUNK_BYTES> scratch{};
@@ -510,8 +475,8 @@ auto parse_hex8(std::span<const std::uint8_t> field, std::uint64_t &value) -> bo
 class EntrySink final : public DecompressSink {
   public:
     EntrySink(std::FILE *file, std::uint64_t region_offset, std::uint64_t region_bytes,
-              PayloadCompression compression, const Member &member)
-        : stream_(file, region_offset, region_bytes, compression), size_(member.size), skip_(member.offset) {}
+              PayloadCompression compression, const detail::CpioEntry &member)
+        : stream_(file, region_offset, region_bytes, compression), size_(member.size), skip_(member.data_offset) {}
 
     auto init() -> Result<void> { return stream_.init(); }
 
@@ -608,10 +573,11 @@ class RpmReader final : public IArchiveReader {
         if (!ready) {
             return ready;
         }
-        auto parsed = parse_cpio(stream);
+        auto parsed = detail::parse_cpio(stream, "rpm");
         if (!parsed) {
             return Result<void>::failure(parsed.error());
         }
+        members_ = std::move(parsed.value().entries);
         ready_ = true;
         log::debug(log::Channel::Format, "rpm opened entries=" + std::to_string(members_.size()), 0);
         return Result<void>::success();
@@ -623,7 +589,7 @@ class RpmReader final : public IArchiveReader {
         }
         std::vector<EntryInfo> out;
         out.reserve(members_.size());
-        for (const Member &member : members_) {
+        for (const detail::CpioEntry &member : members_) {
             EntryInfo info;
             info.path = member.name;
             info.kind = member.kind;
@@ -631,7 +597,7 @@ class RpmReader final : public IArchiveReader {
             info.packed_size = -1;  // one compressed stream carries every member
             info.mtime = member.mtime;
             info.mode = member.mode & 0xFFFU;
-            info.link_target = member.target;
+            info.link_target = member.link_target;
             out.push_back(std::move(info));
         }
         return Result<std::vector<EntryInfo>>::success(std::move(out));
@@ -662,7 +628,7 @@ class RpmReader final : public IArchiveReader {
         meta.format = Format::Rpm;
         meta.entry_count = members_.size();
         std::uint64_t total = 0;
-        for (const Member &member : members_) {
+        for (const detail::CpioEntry &member : members_) {
             if (member.kind == EntryKind::File) {
                 total += member.size;  // links and directories carry no payload in the listing
             }
@@ -802,120 +768,6 @@ class RpmReader final : public IArchiveReader {
 #endif
     }
 
-    auto parse_cpio(PayloadStream &stream) -> Result<void> {
-        std::uint64_t position = 0;
-        for (;;) {
-            std::array<std::uint8_t, AURORA_K_CPIO_HEADER_BYTES> header{};
-            auto header_step = read_stream(stream, header.data(), header.size());
-            if (!header_step) {
-                return header_step;
-            }
-            position += header.size();
-            const std::span<const std::uint8_t> view(header);
-            if (std::memcmp(view.data(), "070701", 6) != 0 && std::memcmp(view.data(), "070702", 6) != 0) {
-                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "rpm: cpio magic missing"));
-            }
-            std::array<std::uint64_t, 13> fields{};
-            const std::span<std::uint64_t> field_view(fields);
-            for (std::size_t i = 0; i < fields.size(); ++i) {
-                if (!parse_hex8(view.subspan((i * 8) + 6, 8), field_view[i])) {
-                    return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "rpm: cpio field is not hexadecimal"));
-                }
-            }
-            const std::uint64_t mode = fields[1];
-            const std::uint64_t mtime = fields[5];
-            const std::uint64_t size = fields[6];
-            const std::uint64_t name_bytes = fields[11];
-            if (name_bytes == 0 || name_bytes > AURORA_K_MAX_NAME_BYTES) {
-                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "rpm: cpio name length out of range"));
-            }
-            std::vector<std::uint8_t> raw_name(static_cast<std::size_t>(name_bytes));
-            auto name_step = read_stream(stream, raw_name.data(), raw_name.size());
-            if (!name_step) {
-                return name_step;
-            }
-            position += raw_name.size();
-            const std::uint64_t name_padding = (4 - (position % 4)) % 4;
-            if (name_padding != 0) {
-                auto skipped = skip_stream(stream, name_padding);
-                if (!skipped) {
-                    return skipped;
-                }
-                position += name_padding;
-            }
-            const std::span<const std::uint8_t> name_view(raw_name);
-            const auto nul = std::find(name_view.begin(), name_view.end(), static_cast<std::uint8_t>(0));
-            std::string name(name_view.begin(), nul);
-            if (name == "TRAILER!!!") {
-                break;
-            }
-            Member member;
-            member.offset = position;
-            member.size = size;
-            member.mtime = mtime;
-            member.mode = static_cast<std::uint32_t>(mode);
-            switch (static_cast<std::uint32_t>(mode) & AURORA_K_MODE_TYPE_MASK) {
-                case AURORA_K_MODE_DIRECTORY:
-                    member.kind = EntryKind::Directory;
-                    break;
-                case AURORA_K_MODE_SYMLINK:
-                    member.kind = EntryKind::Symlink;
-                    break;
-                case AURORA_K_MODE_REGULAR:
-                    member.kind = EntryKind::File;
-                    break;
-                default:
-                    member.kind = EntryKind::Other;
-                    break;
-            }
-            if (member.kind == EntryKind::Symlink && size <= AURORA_K_CPIO_NAME_BYTES) {
-                std::vector<std::uint8_t> target(static_cast<std::size_t>(size));
-                auto target_step = read_stream(stream, target.data(), target.size());
-                if (!target_step) {
-                    return target_step;
-                }
-                const std::span<const std::uint8_t> target_view(target);
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 链接目标是原样字节，按 char 视图交给 std::string
-                member.target.assign(reinterpret_cast<const char *>(target_view.data()), target_view.size());
-                position += size;
-            } else {
-                auto skipped = skip_stream(stream, size);
-                if (!skipped) {
-                    return skipped;
-                }
-                position += size;
-            }
-            const std::uint64_t data_padding = (4 - (size % 4)) % 4;
-            if (data_padding != 0) {
-                auto skipped = skip_stream(stream, data_padding);
-                if (!skipped) {
-                    return skipped;
-                }
-                position += data_padding;
-            }
-            member.name = normalize_name(name);
-            if (member.name.empty()) {
-                continue;  // the "." root entry is not a member users extract
-            }
-            members_.push_back(std::move(member));
-        }
-        return Result<void>::success();
-    }
-
-    static auto normalize_name(const std::string &name) -> std::string {
-        std::string out = name;
-        while (out.starts_with("./")) {
-            out.erase(0, 2);
-        }
-        while (out.size() > 1 && out.ends_with('/')) {
-            out.pop_back();
-        }
-        if (out == ".") {
-            return {};
-        }
-        return out;
-    }
-
     struct TagRef {
         std::uint32_t tag = 0;
         std::uint32_t type = 0;
@@ -931,7 +783,7 @@ class RpmReader final : public IArchiveReader {
     PayloadCompression compression_ = PayloadCompression::Raw;
     std::vector<TagRef> header_tags_;
     std::vector<std::uint8_t> header_data_;
-    std::vector<Member> members_;
+    std::vector<detail::CpioEntry> members_;
     bool ready_ = false;
 };
 

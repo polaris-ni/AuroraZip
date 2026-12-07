@@ -90,7 +90,7 @@ auto FormatRegistry::open_reader(Format format, const OpenOptions &options) cons
         if (!caps_of(format).can_extract) {
             return Result<std::unique_ptr<IArchiveReader>>::failure(
                 make_error(AzErrorCode::FormatUnsupported, "format \"" + name + "\" cannot be extracted",
-                           "supported for extraction: 7z, zip, tar, gz, bz2, xz, zst, cab, rpm, deb, rar"));
+                           "supported for extraction: 7z, zip, tar, gz, bz2, xz, zst, cab, iso, cpio, ar, rpm, deb, rar"));
         }
         return Result<std::unique_ptr<IArchiveReader>>::failure(
             make_error(AzErrorCode::FormatUnsupported, "no reader registered for \"" + name + "\"",
@@ -205,6 +205,18 @@ namespace deb {
 void register_container();
 }  // namespace deb
 
+namespace cpio {
+void register_container();
+}  // namespace cpio
+
+namespace ar {
+void register_container();
+}  // namespace ar
+
+namespace iso {
+void register_container();
+}  // namespace iso
+
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
     // the decode-only set). The 7z/zip/tar containers and the gz/bz2/xz/zst
@@ -230,6 +242,9 @@ void register_builtin_containers() {
     cab::register_container();
     rpm::register_container();
     deb::register_container();
+    iso::register_container();
+    cpio::register_container();
+    ar::register_container();
 }
 
 }  // namespace az::format

@@ -44,6 +44,8 @@ constexpr Row kTable[] = {
     // Package containers: read-only, both built on structures this tree owns.
     {Format::Rpm,      "rpm",  "rpm",  {false, true,  false, false, false, false, "rpm"}},
     {Format::Deb,      "deb",  "deb",  {false, true,  false, false, false, false, "deb"}},
+    {Format::Cpio,     "cpio", "cpio", {false, true,  false, false, false, false, "cpio"}},
+    {Format::Ar,       "ar",   "ar",   {false, true,  false, false, false, false, "ar"}},
     // clang-format on
 };
 
@@ -116,6 +118,16 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     if (starts_with(header, 0, {0xED, 0xAB, 0xEE, 0xDB})) {  // RPM lead magic
         return Format::Rpm;
     }
+    if (starts_with(header, 0, {0x30, 0x37, 0x30, 0x37, 0x30, 0x31}) ||  // "070701" newc
+        starts_with(header, 0, {0x30, 0x37, 0x30, 0x37, 0x30, 0x32}) ||  // "070702" crc
+        starts_with(header, 0, {0x30, 0x37, 0x30, 0x37, 0x30, 0x37})) {  // "070707" odc
+        return Format::Cpio;
+    }
+    if (starts_with(header, 0, {0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E, 0x0A})) {  // "!<arch>\n"
+        // The same signature covers .deb packages and static libraries; the name decides
+        // which row presents it, exactly as the extension fallback below does.
+        return extension_of(path_hint) == "deb" ? Format::Deb : Format::Ar;
+    }
     if (starts_with(header, 257, {0x75, 0x73, 0x74, 0x61, 0x72})) {  // "ustar"
         return Format::Tar;
     }
@@ -175,6 +187,12 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     }
     if (ext == "deb") {
         return Format::Deb;  // ar magic alone is ambiguous with .a libraries, so the name decides
+    }
+    if (ext == "cpio") {
+        return Format::Cpio;
+    }
+    if (ext == "ar" || ext == "a") {
+        return Format::Ar;
     }
     return Format::Unknown;
 }
@@ -249,7 +267,7 @@ auto ensure_extractable(const std::string &format_name) -> Result<void> {
     if (!from_slug(format_name, format)) {
         return Result<void>::failure(
             make_error(AzErrorCode::FormatUnsupported, "unknown format \"" + format_name + "\"",
-                       "supported: 7z, zip, tar, gz, bz2, xz, zst, cab, rpm, deb, rar"));
+                       "supported: 7z, zip, tar, gz, bz2, xz, zst, cab, iso, cpio, ar, rpm, deb, rar"));
     }
     if (!caps_of(format).can_extract) {
         return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
