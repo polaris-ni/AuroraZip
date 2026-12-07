@@ -180,6 +180,7 @@ class SevenZipReader final : public IArchiveReader {
                 SzArEx_GetFileNameUtf16(&db_, i, name_buf.data());
                 // units counts the trailing NUL; strip it.
                 info.path = utf16_to_utf8(name_buf.data(), units - 1);
+                info.name_utf8 = true;  // UTF-16LE in the header, UTF-8 after conversion
             }
             // Container paths are '/' separated by construction (01 §7).
             std::replace(info.path.begin(), info.path.end(), '\\', '/');

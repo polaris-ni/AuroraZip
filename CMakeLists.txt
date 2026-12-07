@@ -77,6 +77,7 @@ add_library(az_core STATIC
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
         src/core/extract/extract.cpp
+        src/core/codepage/codepage.cpp
         src/core/fs/listfile.cpp
         src/core/fs/enumerate.cpp
         src/core/format/format.cpp
@@ -208,6 +209,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_extract PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/extract")
     add_test(NAME utest_extract COMMAND utest_extract)
 
+    add_executable(utest_codepage tests/utest_codepage.cpp)
+    target_link_libraries(utest_codepage PRIVATE az_core)
+    target_compile_definitions(utest_codepage PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/codepages")
+    add_test(NAME utest_codepage COMMAND utest_codepage)
+
     # Reverse direction for the update modes: the rewritten archives must decode
     # byte-exactly in libarchive (and python zipfile for zip), empty ones included.
     if (AZ_PYTHON)
@@ -224,6 +230,15 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_extract_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/extract")
         set_tests_properties(check_extract_interop PROPERTIES DEPENDS utest_extract)
+    endif ()
+
+    # Legacy code pages: python decodes the same archives through its own tables
+    # (`metadata_encoding`), so our names are checked against a second implementation.
+    if (AZ_PYTHON)
+        add_test(NAME check_codepage_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_codepage_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop/codepages")
+        set_tests_properties(check_codepage_interop PROPERTIES DEPENDS utest_codepage)
     endif ()
 
     add_executable(utest_tar tests/utest_tar.cpp)

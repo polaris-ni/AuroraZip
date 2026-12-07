@@ -94,6 +94,9 @@ struct TarHeader {
 
 /// @brief PAX key=value overrides collected from 'x'/'g' headers (01 §7).
 struct PaxOverrides {
+    /// PAX `path=` is UTF-8 by POSIX; GNU 'L' carries whatever the writer had, so the two
+    /// long-name carriers must not be conflated when the codepage layer asks.
+    bool path_utf8 = false;
     std::string path;
     std::string linkpath;
     bool has_size = false;
@@ -138,6 +141,7 @@ void apply_pax(const std::vector<uint8_t> &payload, PaxOverrides &out) {
                                 pos + length - key_end - 2);  // value excludes '=' and '\n'
         if (key == "path") {
             out.path = value;
+            out.path_utf8 = true;
         } else if (key == "linkpath") {
             out.linkpath = value;
         } else if (key == "size") {
@@ -341,6 +345,7 @@ class TarReader final : public IArchiveReader {
             if (pending.has_mtime) {
                 header.mtime = pending.mtime;
             }
+            const bool pax_path_utf8 = pending.path_utf8;
             pending = {};
             const uint64_t real_padded = (header.size + kBlockSize - 1) / kBlockSize * kBlockSize;
             entry.data_offset = pos;
@@ -353,6 +358,7 @@ class TarReader final : public IArchiveReader {
             }
 
             entry.info.path = std::move(header.name);
+            entry.info.name_utf8 = pax_path_utf8;
             entry.info.kind = EntryKind::File;
             switch (header.typeflag) {
             case kTypeDirectory:

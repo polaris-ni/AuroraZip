@@ -442,6 +442,7 @@ class ZipReader final : public IArchiveReader {
             entry.info.packed_size = static_cast<int64_t>(packed);
             entry.info.mtime = mtime_unix;
             entry.info.encrypted = (entry.flags & kFlagEncrypted) != 0;
+            entry.info.name_utf8 = (entry.flags & kFlagUtf8) != 0;
             entry.packed_size = packed;
             entries_.push_back(std::move(entry));
         }

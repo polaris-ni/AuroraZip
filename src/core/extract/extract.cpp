@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "az/codepage.h"
 #include "az/format/registry.h"
 
 namespace az::extract {
@@ -322,6 +323,7 @@ class Extractor {
     /// @brief Walk every entry, isolating failures.
     /// @return Success; per-entry errors live in the report.
     auto run() -> Result<Report> {
+        resolve_names();
         auto planned = plan();
         if (!planned) {
             return Result<Report>::failure(planned.error());
@@ -350,6 +352,44 @@ class Extractor {
     }
 
   private:
+    /// @brief Decode entry names from the archive code page into UTF-8 (FR-EXT-04).
+    ///
+    /// Runs before layout planning because layout reads the names, and before anything is
+    /// written because the destination paths are built from them. When the guess falls
+    /// below the confidence threshold the best candidate is still used -- a non-interactive
+    /// run must make progress -- and the report carries the ambiguity so the caller can
+    /// offer the choice (TASK.md T1.14 owns the prompt itself).
+    void resolve_names() {
+        std::vector<az::codepage::Sample> samples;
+        samples.reserve(entries_.size());
+        for (const auto &entry : entries_) {
+            samples.push_back(az::codepage::Sample{.bytes = entry.path, .flagged_utf8 = entry.name_utf8});
+        }
+        const auto detected = az::codepage::detect(samples, request_->options.codepage, az::codepage::system_ansi());
+        report_.name_codepage = detected.cp == 0 ? az::codepage::kUtf8 : detected.cp;
+        report_.name_confidence = detected.confidence;
+        report_.name_ambiguous = detected.ambiguous();
+        if (report_.name_codepage == az::codepage::kUtf8) {
+            return;
+        }
+        for (auto &entry : entries_) {
+            if (entry.name_utf8) {
+                continue;  // the container already declared these bytes UTF-8
+            }
+            entry.path = az::codepage::decode(entry.path, report_.name_codepage);
+            if (!entry.link_target.empty()) {
+                entry.link_target = az::codepage::decode(entry.link_target, report_.name_codepage);
+            }
+        }
+        if (report_.name_ambiguous) {
+            emit(request_->events, AzEventKind::Warning, request_->task_id, 0.0, 0.0, {},
+                 AzErrorCode::JobspecInvalid,
+                 "entry names are not UTF-8; assuming " + az::codepage::slug(report_.name_codepage) + " (confidence " +
+                     std::to_string(static_cast<int>(report_.name_confidence * 100.0)) +
+                     "%), pass --codepage=<cp> to override");
+        }
+    }
+
     /// @brief Resolve the destination root and the wrapper prefix.
     auto plan() -> Result<void> {
         std::error_code ec;

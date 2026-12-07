@@ -42,6 +42,10 @@ enum class EntryKind : int {
 /// produced them through `sanitize_path()` (invariant I-5, landed in TASK.md T2.2).
 struct EntryInfo {
     std::string path;              ///< UTF-8 entry name, '/' separated, no drive letter
+    /// Container declared these name bytes UTF-8 (zip general-purpose bit 11, tar PAX
+    /// `path=`, every 7z name after the UTF-16LE conversion). Readers set it; the
+    /// codepage layer trusts it before any heuristic (01 §7).
+    bool name_utf8 = false;
     EntryKind kind = EntryKind::File;
     int64_t size = -1;             ///< uncompressed bytes; -1 when unknown before reading
     int64_t packed_size = -1;      ///< stored bytes; -1 when unknown

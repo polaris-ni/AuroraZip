@@ -136,7 +136,8 @@ struct Options {
     Policy policy = Policy::Ask;         ///< conflict policy
     std::string out_dir;                 ///< "" = the archive's own directory
     Asker ask;                           ///< null = nobody can answer: skip + warning
-    PasswordRef password = nullptr;     ///< entry decryption (T2.1 fills this in)
+    PasswordRef password = nullptr;      ///< entry decryption (T2.1 fills this in)
+    unsigned codepage = 0;               ///< `--codepage`; 0 = resolve per archive (01 §7)
 };
 
 /// @brief A whole extraction request.
@@ -167,6 +168,9 @@ struct Report {
     std::uint64_t bytes_written = 0;        ///< plaintext bytes flushed to disk
     std::vector<Failure> failures;          ///< per-entry errors, empty when clean
     bool cancelled = false;                 ///< the control asked to stop and was obeyed
+    unsigned name_codepage = 65001;         ///< code page the names were decoded from
+    double name_confidence = 1.0;           ///< detection confidence, 0..1
+    bool name_ambiguous = false;            ///< confidence < 0.85: the UI should offer a choice
 
     /// @brief Whether any entry failed (drives the warning exit class, exit 1).
     /// @return true when `failures` is non-empty.

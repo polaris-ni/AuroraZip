@@ -132,6 +132,7 @@ public:
 - 启发式：对候选代码页（GBK/Big5/Shift_JIS/EUC-KR）逐条解码 + 双因子打分（合法码点比例、字频模型 n-gram 匹配度）；档案级聚合取最高分，置信度 < 0.85 触发 `NeedsCodepage` 交互事件（GUI 下拉/CLI 提示，`--codepage=<cp>` 长指令可显式指定并跳过检测）。
 - 新建档案一律 UTF-8 + 标志位（FR-FMT-07）；zip 老档写 UTF-8 flag，tar 用 PAX `path` 扩展。
 - 回归样本库 `testdata/codepages/`（中日韩各 ≥ 200 档）纳入 CI（乱码率 0 验收）。
+- **代码页已落地形态**（TASK.md T1.12）：`include/az/codepage.h` + `src/core/codepage/codepage.cpp`。链路按上表次序硬编码：`--codepage`（`Options::codepage`，`parse()` 收数字与 `gbk/big5/shift-jis/euc-kr/utf-8` 名）直接短路 → 容器 UTF-8 声明（`EntryInfo.name_utf8`：zip 通用位 11、tar PAX `path=`、7z 的 UTF-16LE 转码恒真）→ 无旗标时严格 UTF-8 校验 → 启发式 → 系统 ANSI（Win `GetACP()`，POSIX 无 ANSI 时按字节直通）。启发式双因子：结构合法率（GBK/Big5/SJIS/EUC-KR 各自的字节骨架 × 0.5）+ 字频模型（每语言常用字表的一元命中 × 0.7 与二元邻接 × 0.3，合计 × 0.5）；档案级按名字字节数加权聚合，取最高分，**置信度即最高分**，`< 0.85` 时 `Detection::ambiguous()` 为真、`Report::name_ambiguous` 上报（交互提示属 T1.14，非交互仍用最佳猜测并如实记录，绝不静默）。转换交给宿主表（Windows `MultiByteToWideChar`/`WideCharToMultiByte`，POSIX `iconv`），非法字节替换为 U+FFFD 而不让整个列目录失败。解压侧在布局规划**之前**解析名字（布局读名字），显式代码页只作用于未声明 UTF-8 的条目。验证：`utest_codepage` 钉住链路五步、四语言各自往返、非法字节降级、四种归档的端到端落地与显式旁路；语料 200 档/语言（共 800）由测试当场以宿主表编码并手写无旗标 zip 生成，`tools/check_codepage_interop.py`（ctest `check_codepage_interop`）再用 Python `metadata_encoding` 的**另一套表**复核，乱码率 0。游程内不做代码页猜测的只有 tar 的 GNU 'L' 长名（无编码约定）与无旗标且字节本身合法的 UTF-8 档案。
 
 ## 8 容量与边界（SRS §7.3 / 7.2 表）
 
