@@ -319,7 +319,8 @@ class ZipWriter final : public IArchiveWriter {
         write_u16(eocd, static_cast<uint16_t>(zip64 ? AURORA_K_ZIP32_COUNT_LIMIT : records_.size()));
         write_u32(eocd, zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_size));
         write_u32(eocd, zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_offset));
-        write_u16(eocd, 0);  // no archive comment slot yet (FR-CMP-12 is P2)
+        write_u16(eocd, static_cast<uint16_t>(options_.comment.size()));
+        eocd.insert(eocd.end(), options_.comment.begin(), options_.comment.end());
         if (!emit(eocd) || std::fflush(file_) != 0) {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "zip writer could not flush " + path_, "check free disk space"));
@@ -532,9 +533,11 @@ auto create_writer(const std::string &path, const CreateOptions &options) -> Res
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
             make_error(AzErrorCode::FormatUnsupported, "zip volumes are not implemented", "leave volume_size empty (T1.13)"));
     }
-    if (!options.comment.empty()) {
+    if (options.comment.size() > 0xFFFFU) {
+        // The EOCD comment length is 16-bit; silently truncating would corrupt the record.
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
-            make_error(AzErrorCode::FormatUnsupported, "zip comments are not implemented", "leave comment empty (P2)"));
+            make_error(AzErrorCode::JobspecInvalid, "zip comments are limited to 65535 bytes",
+                       "shorten the comment"));
     }
     return Result<std::unique_ptr<IArchiveWriter>>::success(std::make_unique<ZipWriter>(path, options));
 }

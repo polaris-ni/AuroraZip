@@ -185,7 +185,15 @@ if (AZ_WITH_7ZSDK)
             # these public-domain codecs, same license basis as the decoder closure.
             "${AZ_7ZSDK_SRC_DIR}/Lzma2Enc.c"
             "${AZ_7ZSDK_SRC_DIR}/Ppmd7Enc.c"
-            "${AZ_7ZSDK_SRC_DIR}/Bcj2Enc.c")
+            "${AZ_7ZSDK_SRC_DIR}/Bcj2Enc.c"
+            # --- digest backends (TASK.md T1.15) ---
+            # Same public-domain C files the SDK ships; MD5/SHA-1/SHA-256 only, since the
+            # registry's CRC32/CRC64/BLAKE3 are product code (01 §10).
+            "${AZ_7ZSDK_SRC_DIR}/Md5.c"
+            "${AZ_7ZSDK_SRC_DIR}/Sha1.c"
+            "${AZ_7ZSDK_SRC_DIR}/Sha1Opt.c"
+            "${AZ_7ZSDK_SRC_DIR}/Sha256.c"
+            "${AZ_7ZSDK_SRC_DIR}/Sha256Opt.c")
     target_include_directories(az_7zsdk PUBLIC "${AZ_7ZSDK_SRC_DIR}")
     target_compile_definitions(az_7zsdk PUBLIC Z7_ST=1)
     # The SDK's C decoder gates PPMD behind Z7_PPMD_SUPPORT (off by default).

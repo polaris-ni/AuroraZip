@@ -78,7 +78,11 @@ add_library(az_core STATIC
         src/core/update/update.cpp
         src/core/extract/extract.cpp
         src/core/interact/interact.cpp
+        src/core/tools/hash.cpp
+        src/core/tools/info.cpp
+        src/core/tools/integrity.cpp
         src/core/codepage/codepage.cpp
+        src/core/io/archive.cpp
         src/core/io/path.cpp
         src/core/io/stream.cpp
         src/core/io/volume.cpp
@@ -224,6 +228,16 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_io PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/io")
     add_test(NAME utest_io COMMAND utest_io)
 
+    add_executable(utest_tools tests/utest_tools.cpp)
+    target_link_libraries(utest_tools PRIVATE az_core)
+    target_compile_definitions(utest_tools PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/tools")
+    add_test(NAME utest_tools COMMAND utest_tools)
+
+    add_executable(utest_hash tests/utest_hash.cpp)
+    target_link_libraries(utest_hash PRIVATE az_core)
+    target_compile_definitions(utest_hash PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/hash")
+    add_test(NAME utest_hash COMMAND utest_hash)
+
     add_executable(utest_interact tests/utest_interact.cpp)
     target_link_libraries(utest_interact PRIVATE az_core)
     target_compile_definitions(utest_interact PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/interact")
@@ -239,6 +253,15 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_update_interop.py"
                          "${CMAKE_BINARY_DIR}/interop")
         set_tests_properties(check_update_interop PROPERTIES DEPENDS utest_update)
+    endif ()
+
+    # Tool layer: python recomputes every digest with its own tables and reads back the
+    # zip comment, so neither the hash implementations nor the EOCD patch are self-graded.
+    if (AZ_PYTHON)
+        add_test(NAME check_tools_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_tools_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop")
+        set_tests_properties(check_tools_interop PROPERTIES DEPENDS "utest_hash;utest_tools")
     endif ()
 
     # Extraction side: python's zipfile/tarfile re-derive the smart layout from the same

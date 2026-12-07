@@ -427,9 +427,9 @@ void test_writer_refusals() {
     expect(!az::format::FormatRegistry::instance().create_writer(az::format::Format::Zip, roundtrip_path("refused"), bad).ok(),
            "volumes honestly refused (T1.13)");
     bad = az::format::CreateOptions{};
-    bad.comment = "note";
+    bad.comment = std::string(70000, 'c');
     expect(!az::format::FormatRegistry::instance().create_writer(az::format::Format::Zip, roundtrip_path("refused"), bad).ok(),
-           "comments honestly refused (P2)");
+           "an oversized comment is refused instead of truncated (FR-TOOL-07)");
 }
 
 }  // namespace

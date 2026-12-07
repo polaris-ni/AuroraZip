@@ -20,8 +20,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
+#include "az/format/zip.h"
+#include "az/io/stream.h"
 #include "az/logger.h"
 
 #if defined(AZ_HAVE_ZLIB)
@@ -261,6 +269,7 @@ class ZipReader final : public IArchiveReader {
         m.packed_size = static_cast<int64_t>(packed);
         m.solid = false;          // zip compresses per entry by construction (01 §3.2)
         m.encrypted_names = false;  // central directory parsed without a password
+        m.comment = comment_;
         return Result<ArchiveMeta>::success(m);
     }
 
@@ -322,6 +331,15 @@ class ZipReader final : public IArchiveReader {
         }
         const uint8_t *eocd = tail.data() + eocd_pos;
         const uint64_t absolute_eocd = total_bytes_ - search + eocd_pos;
+        // Archive comment (FR-TOOL-07): raw bytes, not re-encoded. Up to 64 KiB lives right
+        // after the 22-byte record; the search window is sized to always contain it.
+        const std::span<const std::uint8_t> tail_view(tail);
+        const std::size_t tail_comment = read_u16(tail_view.subspan(eocd_pos + 20).data());
+        if (eocd_pos + 22 + tail_comment <= tail.size()) {
+            // Raw bytes, not re-encoded: the comment is the archive's, not ours.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 注释是原样字节，按 char 视图交给 std::string
+            comment_.assign(reinterpret_cast<const char *>(tail_view.subspan(eocd_pos + 22).data()), tail_comment);
+        }
         entry_count_ = read_u16(eocd + 10);
         cd_size_ = read_u32(eocd + 12);
         cd_offset_ = read_u32(eocd + 16);
@@ -611,6 +629,7 @@ class ZipReader final : public IArchiveReader {
     };
 
     std::string path_;
+    std::string comment_;  ///< EOCD archive comment, raw bytes
     std::FILE *file_ = nullptr;
     uint64_t total_bytes_ = 0;
     uint64_t cd_offset_ = 0;
@@ -635,6 +654,94 @@ void register_container() {
     if (auto reg = FormatRegistry::instance().register_reader(Format::Zip, open_zip); !reg) {
         log::error(log::Channel::Format, "zip reader registration rejected: " + reg.error().message);
     }
+}
+
+namespace {
+
+/// @brief Truncate an open stream to `size` bytes.
+auto truncate_file(std::FILE *file, std::int64_t size) -> bool {
+#ifdef _WIN32
+    return ::_chsize_s(::_fileno(file), size) == 0;
+#else
+    return ::ftruncate(::fileno(file), static_cast<off_t>(size)) == 0;
+#endif
+}
+
+}  // namespace
+
+auto set_comment(const std::string &path, std::string_view comment) -> Result<void> {
+    if (comment.size() > 0xFFFFU) {
+        return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid,
+                                                "zip comments are limited to 65535 bytes", "shorten the comment"));
+    }
+    std::FILE *file = io::open_for_update(path);
+    if (file == nullptr) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                "zip: cannot open \"" + path + "\" for update",
+                                                "check that the file exists and is writable"));
+    }
+    struct Closer {
+        std::FILE *stream;
+        explicit Closer(std::FILE *owned) : stream(owned) {}
+        Closer(const Closer &) = delete;
+        auto operator=(const Closer &) -> Closer & = delete;
+        Closer(Closer &&) = delete;
+        auto operator=(Closer &&) -> Closer & = delete;
+        ~Closer() { std::fclose(stream); }
+    } closer(file);
+
+    if (std::fseek(file, 0, SEEK_END) != 0) {
+        return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "zip: cannot size the archive"));
+    }
+#ifdef _WIN32
+    const std::int64_t size = ::_ftelli64(file);
+#else
+    const std::int64_t size = static_cast<std::int64_t>(::ftello(file));
+#endif
+    if (size < 22) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: file too short for an EOCD"));
+    }
+    const std::int64_t window = std::min<std::int64_t>(size, 0xFFFF + 22);
+    std::vector<std::uint8_t> tail(static_cast<std::size_t>(window));
+    if (seek64_failed(file, static_cast<std::uint64_t>(size - window)) ||
+        !read_exact(file, tail.data(), tail.size())) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: cannot read the trailer"));
+    }
+    const std::span<const std::uint8_t> tail_view(tail);
+    std::size_t at = SIZE_MAX;
+    for (std::size_t i = tail.size() - 22 + 1; i-- > 0;) {
+        if (sig_matches(tail_view.subspan(i).data(), kSigEocd)) {
+            at = i;
+            break;
+        }
+    }
+    if (at == SIZE_MAX) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: end record not found"));
+    }
+    const std::size_t existing = read_u16(tail_view.subspan(at + 20).data());
+    if (at + 22 + existing != tail.size()) {
+        return Result<void>::failure(make_error(
+            AzErrorCode::FormatCorrupt, "zip: the end record is not the last structure",
+            "the file has trailing data; rewriting it belongs to the repair tool"));
+    }
+
+    const auto record_offset = static_cast<std::uint64_t>(size - window + static_cast<std::int64_t>(at));
+    const std::int64_t new_size = static_cast<std::int64_t>(record_offset) + 22 +
+                                  static_cast<std::int64_t>(comment.size());
+    std::vector<std::uint8_t> record(tail.begin() + static_cast<std::ptrdiff_t>(at),
+                                     tail.begin() + static_cast<std::ptrdiff_t>(at + 22));
+    record[20] = static_cast<std::uint8_t>(comment.size() & 0xFFU);
+    record[21] = static_cast<std::uint8_t>((comment.size() >> 8U) & 0xFFU);
+
+    if (seek64_failed(file, record_offset) ||
+        std::fwrite(record.data(), 1, record.size(), file) != record.size() ||
+        (!comment.empty() &&
+         std::fwrite(comment.data(), 1, comment.size(), file) != comment.size()) ||
+        std::fflush(file) != 0 || !truncate_file(file, new_size)) {
+        return Result<void>::failure(make_error(AzErrorCode::IoDiskFull,
+                                                "zip: cannot write the archive comment", "check free disk space"));
+    }
+    return Result<void>::success();
 }
 
 }  // namespace az::format::zip

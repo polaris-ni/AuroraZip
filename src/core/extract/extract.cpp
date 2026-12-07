@@ -31,6 +31,7 @@
 
 #include "az/codepage.h"
 #include "az/format/registry.h"
+#include "az/io/archive.h"
 #include "az/io/path.h"
 #include "az/io/tempdir.h"
 #include "az/io/volume.h"
@@ -48,7 +49,6 @@ using format::Format;
 /// that a cancel is seen well inside the 1 s budget even on a slow disk (FR-EXT-05).
 constexpr std::size_t AURORA_K_BLOCK_BYTES = std::size_t{64} * 1024U;
 /// Probe window; covers every magic number in `format::probe` (tar's sits at 257).
-constexpr std::size_t AURORA_K_PROBE_BYTES = 512;
 constexpr std::string_view AURORA_K_DEFAULT_WRAPPER = "archive";
 
 /// @brief UTF-8 bytes to a filesystem path.
@@ -78,25 +78,6 @@ auto open_output(const fs::path &path) -> std::FILE * {
 #else
     return std::fopen(path.c_str(), "wb");
 #endif
-}
-
-/// @brief First bytes of a file, empty when it cannot be read.
-auto read_header(const std::string &path) -> std::vector<std::uint8_t> {
-    std::vector<std::uint8_t> header;
-    const fs::path file_path = to_path(path);
-#ifdef _WIN32
-    std::FILE *file = ::_wfopen(file_path.c_str(), L"rb");
-#else
-    std::FILE *file = std::fopen(file_path.c_str(), "rb");
-#endif
-    if (file == nullptr) {
-        return header;
-    }
-    header.resize(AURORA_K_PROBE_BYTES);
-    const std::size_t got = std::fread(header.data(), 1, header.size(), file);
-    std::fclose(file);
-    header.resize(got);
-    return header;
 }
 
 /// @brief Canonical entry name: '/', relative, no "." / ".." components.
@@ -890,46 +871,19 @@ auto run(const Request &request) -> Result<Report> {
     // Entry points may be a volume set (a.7z.001 or the base name). Readers take one path,
     // so a multi-part set is joined into a task temp file first; TASK.md T1.13 owns both
     // halves of that contract.
-    auto discovered = io::discover(request.archive);
-    if (!discovered) {
-        return Result<Report>::failure(discovered.error());
+    // Volumes, probing and the reader factory live in io::open_archive: the integrity
+    // test starts the same way, and both must agree on what "this archive" means.
+    auto opened = io::open_archive(request.archive, request.format, request.task_id);
+    if (!opened) {
+        return Result<Report>::failure(opened.error());
     }
-    std::unique_ptr<io::TempDir> scratch;
-    std::string open_path = request.archive;
-    if (discovered.value().parts.size() > 1) {
-        auto temp = io::TempDir::create(io::temp_root(), request.task_id);
-        if (!temp) {
-            return Result<Report>::failure(temp.error());
-        }
-        scratch = std::move(temp.value());
-        open_path = scratch->path() + "/joined";
-        auto joined = io::join(discovered.value(), open_path);
-        if (!joined) {
-            return Result<Report>::failure(joined.error());
-        }
-    }
-    if (io::placeholder_state(open_path) != io::Placeholder::No) {
+    if (io::placeholder_state(opened.value().path) != io::Placeholder::No) {
         emit(request.events, AzEventKind::Warning, request.task_id, 0.0, 0.0, request.archive,
              AzErrorCode::IoCloudPlaceholder,
              "the archive is a cloud placeholder; reading it may block while it is downloaded");
     }
-
-    Format format = request.format;
-    if (format == Format::Unknown) {
-        format = format::probe(read_header(open_path), open_path);
-    }
-    if (format == Format::Unknown) {
-        return Result<Report>::failure(make_error(AzErrorCode::FormatUnsupported,
-                                                  "extract: cannot identify the container of \"" + request.archive + "\"",
-                                                  "pass -f/--format or check the file extension"));
-    }
-    format::OpenOptions options;
-    options.path = open_path;
-    auto opened = format::FormatRegistry::instance().open_reader(format, options);
-    if (!opened) {
-        return Result<Report>::failure(opened.error());
-    }
-    format::IArchiveReader &reader = *opened.value();
+    const Format format = opened.value().format;
+    format::IArchiveReader &reader = *opened.value().reader;
     auto listed = reader.list();
     if (!listed) {
         Error error = listed.error();
