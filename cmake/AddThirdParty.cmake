@@ -198,6 +198,44 @@ if (AZ_WITH_7ZSDK)
     message(STATUS "AuroraZip: 7z SDK compiled (26.06, Z7_ST): LZMA codec + 7z container reader/writer")
 endif ()
 
+# ------------------------------------------------------------------ xz ------
+# xz container framing (FR-FMT-01/08, TASK.md T1.5): liblzma provides the .xz
+# stream encoder/decoder; the container layer (magic, index, footer) is upstream's
+# framing, not ours, so we link the library instead of hand-rolling block codecs.
+# Built static, tools/tests/docs off. License: liblzma sources are public domain
+# (0BSD-style grant in COPYING); the CLI tools are GPL and are NOT compiled.
+# Pinned to >= 5.4.7: the 5.6.0/5.6.1 backdoored releases predate this pin.
+set(AZ_XZ_TARGET "")
+option(AZ_WITH_XZ "Enable the xz container (liblzma)" ON)
+if (AZ_WITH_XZ)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    # include(CTest) in xz's optional tests file registers its suite into our ctest
+    # unless BUILD_TESTING is off; the tools are also upstream programs we never run.
+    set(BUILD_TESTING   OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_XZ      OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_XZDEC   OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_LZMADEC OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_LZMAINFO OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_SYMLINKS OFF CACHE BOOL "" FORCE)
+    set(XZ_DOCS         OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+            az_xz
+            # codeload tag archive: release assets under /releases/download/ are
+            # unstable behind some corporate proxies (connection reset mid-transfer).
+            URL https://codeload.github.com/tukaani-project/xz/tar.gz/refs/tags/v5.8.3
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(az_xz)
+    if (NOT TARGET liblzma)
+        message(FATAL_ERROR "xz tarball did not define liblzma; check the CMake layout")
+    endif ()
+    # Consumers include lzma.h through AZ_XZ_API_DIR (set below): liblzma's own
+    # interface include points at an install-layout path, and adding a build-tree
+    # absolute path to an exportable target's INTERFACE property fails at generate.
+    set(AZ_XZ_API_DIR "${az_xz_SOURCE_DIR}/src/liblzma/api")
+    set(AZ_XZ_TARGET liblzma)
+    message(STATUS "AuroraZip: liblzma linked (5.8.3, static)")
+endif ()
+
 # 7z 容器读写（solid / BCJ2 / PPMD）已随 T1.3 接入；AES 与 Rar* 只读解码器
 # 在后续批次接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM
 # （NFR-LEG / 04 §6.5）。

@@ -259,14 +259,25 @@ void test_builtin_registration_is_honest() {
     auto &reg = az::format::FormatRegistry::instance();
     reg.reset();
     az::format::register_builtin_containers();
-    // T1.3 landed the 7z reader, so it must appear; containers that have not landed
-    // may not claim a factory, and nothing may claim a writer until T1.4/T1.3 write
-    // paths exist. Writable stays empty for the same reason the RAR gate does.
+    // The landed set (TASK.md T1.3-T1.5) must appear; containers whose tasks have not
+    // landed (T1.6/T1.7: cab/iso/wim/rar/...) may not claim a factory. The RAR gate
+    // is structural: no writer row for it can ever exist.
     const auto readable = reg.readable_formats();
     const auto writable = reg.writable_formats();
-    expect(std::find(readable.begin(), readable.end(), "7z") != readable.end(),
-           "7z reader registered once its sources link");
-    expect(writable.empty(), "no writer factory before its task lands");
+    const std::vector<const char *> landed_readers = {"7z", "zip", "tar", "gz", "bz2", "xz", "zstd"};
+    for (const char *slug : landed_readers) {
+        expect(std::find(readable.begin(), readable.end(), slug) != readable.end(),
+               (std::string{slug} + " reader registered once its sources link").c_str());
+        expect(std::find(writable.begin(), writable.end(), slug) != writable.end(),
+               (std::string{slug} + " writer registered once its sources link").c_str());
+    }
+    const std::vector<const char *> not_landed = {"cab", "iso", "wim", "chm", "rar", "rar5", "br", "lz4"};
+    for (const char *slug : not_landed) {
+        expect(std::find(readable.begin(), readable.end(), slug) == readable.end(),
+               (std::string{slug} + " stays unregistered before its task lands").c_str());
+        expect(std::find(writable.begin(), writable.end(), slug) == writable.end(),
+               (std::string{slug} + " has no writer").c_str());
+    }
     az::format::register_builtin_containers();  // idempotent
     expect(reg.readable_formats() == readable, "re-registration stays idempotent");
     // The registered 7z reader must refuse a missing file rather than crash (01 §9).

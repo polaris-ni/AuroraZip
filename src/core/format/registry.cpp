@@ -168,15 +168,51 @@ void register_container();
 void register_writer();
 }  // namespace zip
 
+namespace tar {
+void register_container();
+void register_writer();
+}  // namespace tar
+
+namespace gzip {
+void register_container();
+void register_writer();
+}  // namespace gzip
+
+namespace bzip2 {
+void register_container();
+void register_writer();
+}  // namespace bzip2
+
+namespace xz {
+void register_container();
+void register_writer();
+}  // namespace xz
+
+namespace zstd {
+void register_container();
+void register_writer();
+}  // namespace zstd
+
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
-    // the decode-only set). The 7z and zip reader/writer pairs land with T1.3/T1.4;
-    // each register_* is a no-op when its sources are not linked, so the pipeline
-    // reports format-unsupported truthfully instead of writing or reading a partial file.
+    // the decode-only set). The 7z/zip/tar containers and the gz/bz2/xz/zst
+    // single-stream pair land with T1.3-T1.5; each register_* is a no-op when its
+    // sources are not linked, so the pipeline reports format-unsupported truthfully
+    // instead of writing or reading a partial file.
     sevenzip::register_container();
     sevenzip::register_writer();
     zip::register_container();
     zip::register_writer();
+    tar::register_container();
+    tar::register_writer();
+    gzip::register_container();
+    gzip::register_writer();
+    bzip2::register_container();
+    bzip2::register_writer();
+    xz::register_container();
+    xz::register_writer();
+    zstd::register_container();
+    zstd::register_writer();
 }
 
 }  // namespace az::format
