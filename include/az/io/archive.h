@@ -33,8 +33,9 @@ struct OpenedArchive {
 /// @param archive Path to the archive or to its first volume.
 /// @param format Explicit format, or Unknown to probe the first bytes.
 /// @param task_id Owner id used to name the task temp directory when joining.
+/// @param recover_index Ask the container to rebuild a damaged index (repair only, FR-TOOL-04).
 /// @return Reader bundle, or the io/probe/open error.
 [[nodiscard]] auto open_archive(const std::string &archive, format::Format format = format::Format::Unknown,
-                                std::uint64_t task_id = 0) -> Result<OpenedArchive>;
+                                std::uint64_t task_id = 0, bool recover_index = false) -> Result<OpenedArchive>;
 
 }  // namespace az::io

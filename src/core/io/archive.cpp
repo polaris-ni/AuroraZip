@@ -43,7 +43,8 @@ auto read_header(const std::string &path) -> std::vector<std::uint8_t> {
 
 }  // namespace
 
-auto open_archive(const std::string &archive, format::Format format, std::uint64_t task_id) -> Result<OpenedArchive> {
+auto open_archive(const std::string &archive, format::Format format, std::uint64_t task_id, bool recover_index)
+    -> Result<OpenedArchive> {
     auto discovered = discover(archive);
     if (!discovered) {
         return Result<OpenedArchive>::failure(discovered.error());
@@ -72,6 +73,7 @@ auto open_archive(const std::string &archive, format::Format format, std::uint64
     }
     format::OpenOptions options;
     options.path = open_path;
+    options.recover_index = recover_index;
     auto reader = format::FormatRegistry::instance().open_reader(format, options);
     if (!reader) {
         return Result<OpenedArchive>::failure(reader.error());

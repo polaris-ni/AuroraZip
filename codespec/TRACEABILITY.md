@@ -77,10 +77,10 @@
 | FR-SHL-04 拖程序图标 | P1 | 04 §4 | 默认值来自设置 |
 | FR-SHL-05 关联管理 | P0 | 04 §4、§6.4 卸载 | 卸载自动清理 |
 | FR-SHL-06 预览处理器 | P2 | 04 §4 | 冲突检测 |
-| FR-TOOL-01 基准 | P1 | 01 §10 | 量级对照 | 待落地（T1.15 第二批）：合成语料 × 线程数参数化的压缩/解压吞吐与 JSON/CSV 导出 |
+| FR-TOOL-01 基准 | P1 | 01 §10 | 量级对照 | `az::tools::benchmark`：三块合成语料（文本/随机/混合，块大小可调）固定切 1 MiB 分片，经 `codec::Registry` + `pipeline::JobPipeline` 并行编解码，预热后 `rounds` 轮取中位数，报压缩/解压 MB/s 与压缩率；`threads` 参数化且分片固定，packed 字节数与线程数无关（`utest_benchmark` 钉住）。`to_json`/`to_csv` 导出，`check_tools_interop` 用 Python `json`/`csv` 复核结构与比值。口径为内存编解码（对齐 7-Zip Benchmark），含 I/O 的端到端墙钟归 SPEC §8.3 外部方案 |
 | FR-TOOL-02 批量哈希 | P1 | 01 §10 | 标准向量 | `az::tools::Hasher`/`hash_file`：crc32/crc64/md5/sha1/sha256/blake3 六算法，流式接口任意分块一致；MD5/SHA-1/SHA-256 用 7z SDK 公有领域实现，CRC64 为 ECMA-182，BLAKE3 产品自持（分块/树/根输出）。`utest_hash` 用空串/abc/1024/102400 四组向量 + 1/7/63/64/65/1023/1024/1025 边界复跑，`check_tools_interop` 用 hashlib/zlib 独立重算。BLAKE2sp（§10 候选）未准入，理由见 01 §10 |
 | FR-TOOL-03 完整性测试 | P0 | 01 §10 | 条目定位 | `az::tools::test`：与解压共用 `io::open_archive`（分卷合并/嗅探/打开）与 64 KiB 读块 + 取消检查点，逐条解码丢弃、`finish()` 触发容器校验、解码字节数与声明尺寸比对；失败按索引+条目名+错误码记账并继续，目录/链接不解码，无校验和成员计入 `unchecksummed`。`utest_tools` 覆盖干净 zip/7z/tar、坏 CRC 定位到 `broken.txt`（index 1）、截断档案整体失败、取消不计为失败 |
-| FR-TOOL-04 zip 修复 | P1 | 01 §4/§10 | 能力如实 | 待落地（T1.15 第二批）：reader `supports_repair()` 仍为 false，全扫描重建索引未实现；调用方按 `supports_repair()` 如实上报 |
+| FR-TOOL-04 zip 修复 | P1 | 01 §4/§10 | 能力如实 | zip reader `supports_repair()` 为真：`OpenOptions::recover_index` 下 EOCD/中央目录不可读时全文件扫 local header 重建索引（按声明长度跳进，避免载荷内签名造假条目；data descriptor 条目无长度→如实不可恢复），`ArchiveMeta::index_rebuilt`/`truncated` 上报。`az::tools::repair` 先验证后写：逐条解码 + `finish()` 校验 + 尺寸比对，通过者由 writer 重压进新档（输出已存在即拒绝、绝不覆盖原件），报告逐条给索引/名字/错误码，`ok()` 只在零丢失时为真。`utest_repair` 覆盖丢 EOCD、坏 CRC 丢弃、完好档案重建、拒绝覆盖、无修复路径的容器、取消、载荷截断、流式条目拒绝；`check_tools_interop` 用 Python zipfile 证明坏档不可读、修复档 CRC 全过。RAR/7z 无此路径，如实 `format-unsupported` |
 | FR-TOOL-05 格式转换 | P2 | 01 §10 | 哈希抽样 |
 | FR-TOOL-06 分卷合并 | P2 | 01 §10 | 与创建闭环 |
 | FR-TOOL-07 信息/注释 | P1 | 01 §10、03 §8 | 面板联动 | `az::tools::inspect`（格式/尺寸账本/条目分类/磁盘大小，仅读目录）+ `read_comment`/`write_comment`：zip 注释经 EOCD 读取、writer 创建时写入、既有档案 `format::zip::set_comment` 原地 patch（不重压、EOCD 非末尾即拒绝）；7z/tar 无档案级注释，读为空、写 `format-unsupported`。`utest_tools` 覆盖创建/替换/清空/UTF-8/超长/7z 拒绝；`check_tools_interop` 用 Python zipfile 复核注释字节与 CRC。GUI 属性面板联动属 03 §8 |

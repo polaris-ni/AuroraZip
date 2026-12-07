@@ -35,6 +35,10 @@ namespace az::format {
 struct OpenOptions {
     std::string path;      ///< UTF-8 archive path
     bool expect_volumes = false;  ///< caller knows this is a split set (.001/.z01)
+    /// Rebuild the index from entry headers when the container's own directory cannot be
+    /// read. Only the repair tool sets this (FR-TOOL-04); ordinary readers keep failing
+    /// loudly on a damaged trailer instead of silently presenting a scanned listing.
+    bool recover_index = false;
 };
 
 /// @brief Factory that opens a container for reading.

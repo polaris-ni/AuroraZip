@@ -70,6 +70,10 @@ struct ArchiveMeta {
     bool volumes = false;          ///< part of a split set
     std::string comment;           ///< archive comment slot (FR-TOOL-07)
     bool truncated = false;        ///< structure ended early; see FormatCorruptPartial
+    /// The index was rebuilt by scanning entry headers because the container's own
+    /// directory was unreadable (FR-TOOL-04). The listing is then what the scan could
+    /// prove, not what the writer recorded, and callers must say so in their reports.
+    bool index_rebuilt = false;
 };
 
 /// @brief Pull source over one entry's decompressed bytes.

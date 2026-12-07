@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,7 @@ constexpr uint16_t kMethodDeflate = 8;
 constexpr uint16_t kMethodBZip2 = 12;
 
 constexpr uint16_t kFlagEncrypted = 0x0001;
+constexpr uint16_t kFlagStreamed = 0x0008;  ///< sizes live in a trailing data descriptor
 constexpr uint16_t kFlagUtf8 = 0x0800;
 
 constexpr uint16_t kExtraZip64 = 0x0001;
@@ -61,6 +63,8 @@ constexpr uint64_t kZip32CountLimit = 0xFFFFull;
 /// EOCD lives at the end; the comment can be up to 64 KiB, the record itself 22 bytes.
 constexpr uint64_t kMaxEocdSearch = 0xFFFF + 22;
 constexpr size_t kChunkSize = 1u << 16;
+/// Sentinel for "signature not found" in the recovery scan.
+constexpr uint64_t kNotFound = ~uint64_t{0};
 
 uint16_t read_u16(const uint8_t *p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 
@@ -154,7 +158,10 @@ auto parse_extra(const uint8_t *data, size_t size) -> std::vector<ExtraField> {
 /// @brief Reader over one open zip file; sinks borrow the handle (reader outlives them).
 class ZipReader final : public IArchiveReader {
   public:
-    explicit ZipReader(std::string path) : path_(std::move(path)) {}
+    /// @param path Archive to open.
+    /// @param recover Rebuild the index from local headers when EOCD/central directory is
+    ///                unreadable (repair path, FR-TOOL-04).
+    explicit ZipReader(std::string path, bool recover) : path_(std::move(path)), recover_(recover) {}
 
     ~ZipReader() override {
         if (file_ != nullptr) {
@@ -180,16 +187,30 @@ class ZipReader final : public IArchiveReader {
             return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: not a seekable file"));
         }
         total_bytes_ = file_size_of(file_);
-        const auto opened = parse_end();
-        if (!opened) {
-            return Result<void>::failure(opened.error());
+        const auto ended = parse_end();
+        if (ended) {
+            const auto listed = parse_central();
+            if (listed) {
+                header_ok_ = true;
+                log::debug(log::Channel::Format, "zip opened entries=" + std::to_string(entries_.size()), 0);
+                return Result<void>::success();
+            }
+            if (!recover_) {
+                return Result<void>::failure(listed.error());
+            }
+            log::debug(log::Channel::Format, "zip: central directory unreadable, scanning local headers", 0);
+        } else if (!recover_) {
+            return Result<void>::failure(ended.error());
+        } else {
+            log::debug(log::Channel::Format, "zip: end record unreadable, scanning local headers", 0);
         }
-        const auto listed = parse_central();
-        if (!listed) {
-            return Result<void>::failure(listed.error());
+        const auto rebuilt = scan_local_headers();
+        if (!rebuilt) {
+            return Result<void>::failure(rebuilt.error());
         }
         header_ok_ = true;
-        log::debug(log::Channel::Format, "zip opened entries=" + std::to_string(entries_.size()), 0);
+        index_rebuilt_ = true;
+        log::debug(log::Channel::Format, "zip: index rebuilt, entries=" + std::to_string(entries_.size()), 0);
         return Result<void>::success();
     }
 
@@ -222,6 +243,19 @@ class ZipReader final : public IArchiveReader {
             return Result<std::unique_ptr<DecompressSink>>::failure(
                 make_error(AzErrorCode::CryptoHeadEncrypted, "zip: encrypted entry",
                            "ZipCrypto/AE-x extraction lands with TASK.md T2.1"));
+        }
+        if (entry.info.packed_size < 0) {
+            // Scanned entry whose local header carried no sizes (streaming writer with a
+            // data descriptor). The descriptor or the central directory holds them; a
+            // rebuilt index has neither, so the payload cannot be bounded.
+            return Result<std::unique_ptr<DecompressSink>>::failure(make_error(
+                AzErrorCode::FormatCorrupt, "zip: entry sizes unknown",
+                "the local header was written with a data descriptor; the central directory is required"));
+        }
+        if (entry.method != kMethodStore && entry.method != kMethodDeflate && entry.method != kMethodBZip2) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(make_error(
+                AzErrorCode::FormatUnsupported, "zip: method " + std::to_string(entry.method) + " is not supported",
+                "this build reads Store, Deflate and BZip2 entries"));
         }
         // Containers without a password path ignore the reference (archive.h, 05 §4).
 
@@ -270,11 +304,14 @@ class ZipReader final : public IArchiveReader {
         m.solid = false;          // zip compresses per entry by construction (01 §3.2)
         m.encrypted_names = false;  // central directory parsed without a password
         m.comment = comment_;
+        m.index_rebuilt = index_rebuilt_;
+        m.truncated = truncated_;
         return Result<ArchiveMeta>::success(m);
     }
 
-    /// @brief Local-header recovery scanning is the repair tool's path (FR-TOOL-04, T1.15).
-    [[nodiscard]] auto supports_repair() const -> bool override { return false; }
+    /// @brief Local-header recovery is implemented (FR-TOOL-04): a lost EOCD or directory
+    ///        is rebuilt by scanning the file, reported through `ArchiveMeta::index_rebuilt`.
+    [[nodiscard]] auto supports_repair() const -> bool override { return true; }
 
   private:
     static uint64_t file_size_of(std::FILE *file) {
@@ -327,7 +364,7 @@ class ZipReader final : public IArchiveReader {
         }
         if (eocd_pos == SIZE_MAX) {
             return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: end record not found",
-                                                     "the file may be truncated (repair is T1.15)"));
+                                                     "the file may be truncated; repair can rebuild the index from local headers"));
         }
         const uint8_t *eocd = tail.data() + eocd_pos;
         const uint64_t absolute_eocd = total_bytes_ - search + eocd_pos;
@@ -463,6 +500,170 @@ class ZipReader final : public IArchiveReader {
             entry.info.name_utf8 = (entry.flags & kFlagUtf8) != 0;
             entry.packed_size = packed;
             entries_.push_back(std::move(entry));
+        }
+        return Result<void>::success();
+    }
+
+    /// @brief Find `sig` at or after `from` by scanning fixed chunks.
+    /// @param from Absolute file offset to start at.
+    /// @param sig Four-byte signature to look for.
+    /// @return Offset of the signature, or kNotFound.
+    [[nodiscard]] auto find_signature(uint64_t from, const uint8_t (&sig)[4]) const -> uint64_t {
+        if (from + 4 > total_bytes_) {
+            return kNotFound;
+        }
+        std::vector<uint8_t> buffer(kChunkSize);
+        const std::span<uint8_t> window(buffer);
+        uint64_t at = from;
+        while (at + 4 <= total_bytes_) {
+            const uint64_t left = total_bytes_ - at;
+            const auto want = static_cast<std::size_t>(left < buffer.size() ? left : buffer.size());
+            if (seek64_failed(file_, at) || !read_exact(file_, buffer.data(), want)) {
+                return kNotFound;
+            }
+            const std::span<const uint8_t> chunk = window.first(want);
+            for (std::size_t i = 0; i + 4 <= want; ++i) {
+                if (sig_matches(chunk.subspan(i).data(), sig)) {
+                    return at + i;
+                }
+            }
+            if (want < 4) {
+                break;
+            }
+            at += want - 3;  // overlap, so a signature straddling two chunks is still seen
+        }
+        return kNotFound;
+    }
+
+    /// @brief Parse one candidate local header, with plausibility checks against false hits.
+    /// @param at Header offset.
+    /// @param entry Filled on success (local_offset, flags, method, info).
+    /// @param sizes_known false when the streaming flag hides the sizes in a descriptor.
+    /// @param data_offset Payload offset, computed from the header lengths.
+    /// @return true when the bytes look like a real local header.
+    auto parse_local_header(uint64_t at, ZipEntry &entry, bool &sizes_known, uint64_t &data_offset) -> bool {
+        uint8_t fixed[30];
+        if (seek64_failed(file_, at) || !read_exact(file_, fixed, sizeof(fixed)) || !sig_matches(fixed, kSigLocal)) {
+            return false;
+        }
+        // A span view keeps every field read free of pointer arithmetic; the surrounding
+        // pre-existing code predates that convention, new code follows it.
+        const std::span<const std::uint8_t> header(fixed);
+        const auto u16 = [&header](std::size_t offset) { return read_u16(header.subspan(offset).data()); };
+        const auto u32 = [&header](std::size_t offset) { return read_u32(header.subspan(offset).data()); };
+        const uint16_t version = u16(4);
+        if (version < 10 || version > 63) {  // APPNOTE versions 1.0..6.3; anything else is a false hit
+            return false;
+        }
+        const uint16_t flags = u16(6);
+        const uint16_t method = u16(8);
+        if (method != kMethodStore && method != kMethodDeflate && method != kMethodBZip2) {
+            return false;
+        }
+        const std::size_t name_len = u16(26);
+        const std::size_t extra_len = u16(28);
+        if (name_len == 0) {
+            return false;
+        }
+        data_offset = at + 30 + static_cast<uint64_t>(name_len) + static_cast<uint64_t>(extra_len);
+        if (data_offset > total_bytes_) {
+            return false;
+        }
+        std::vector<uint8_t> name(name_len);
+        std::vector<uint8_t> extra(extra_len);
+        if (!read_exact(file_, name.data(), name.size()) ||
+            (!extra.empty() && !read_exact(file_, extra.data(), extra.size()))) {
+            return false;
+        }
+        if (std::find(name.begin(), name.end(), 0) != name.end()) {
+            return false;  // names never carry NUL; a real header cannot contain one
+        }
+
+        const uint16_t dos_time = u16(10);
+        const uint16_t dos_date = u16(12);
+        const uint64_t packed = u32(18);
+        const uint64_t unpacked = u32(22);
+        sizes_known = (flags & kFlagStreamed) == 0;
+
+        entry = ZipEntry{};
+        entry.flags = flags;
+        entry.method = method;
+        entry.local_offset = at;
+        entry.info.crc32 = u32(14);
+        entry.info.has_crc = sizes_known;  // with a descriptor the header CRC is a placeholder
+        uint32_t mtime = dos_to_unix(dos_time, dos_date);
+        for (const ExtraField &field : parse_extra(extra.data(), extra.size())) {
+            const std::span<const std::uint8_t> extra_data(field.data);
+            if (field.id == kExtraExtendedTimestamp && extra_data.size() >= 5 && (extra_data[0] & 0x01U) != 0) {
+                mtime = read_u32(extra_data.subspan(1).data());
+            }
+        }
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 名字是原样字节，按 char 视图交给 std::string
+        entry.info.path.assign(reinterpret_cast<const char *>(name.data()), name.size());
+        std::replace(entry.info.path.begin(), entry.info.path.end(), '\\', '/');
+        entry.info.kind = entry.info.path.ends_with('/') ? EntryKind::Directory : EntryKind::File;
+        if (entry.info.kind == EntryKind::Directory && entry.info.path.size() > 1) {
+            entry.info.path.pop_back();
+        }
+        entry.info.mtime = mtime;
+        entry.info.name_utf8 = (flags & kFlagUtf8) != 0;
+        entry.info.encrypted = (flags & kFlagEncrypted) != 0;
+        if (sizes_known) {
+            entry.info.size = static_cast<int64_t>(unpacked);
+            entry.info.packed_size = static_cast<int64_t>(packed);
+            entry.packed_size = packed;
+        } else {
+            // No declared sizes: the listing still names the entry, but the payload cannot
+            // be bounded, so open_entry refuses it instead of guessing a length.
+            entry.info.size = -1;
+            entry.info.packed_size = -1;
+            entry.packed_size = 0;
+        }
+        return true;
+    }
+
+    /// @brief Rebuild `entries_` by scanning the whole file for local headers (FR-TOOL-04).
+    ///
+    /// The central directory is the authority when it is readable; this path exists only
+    /// because it is not. Sizes come from the local header when the streaming flag is
+    /// clear, which is what seekable writers (this product, 7-Zip, Info-ZIP) emit. The
+    /// scan advances by the declared payload length, so signature bytes *inside* a
+    /// compressed payload cannot create phantom entries.
+    /// @return Success with a non-empty listing, or FormatCorrupt when nothing was found.
+    auto scan_local_headers() -> Result<void> {
+        entries_.clear();
+        uint64_t cursor = 0;
+        for (;;) {
+            const uint64_t header_at = find_signature(cursor, kSigLocal);
+            if (header_at == kNotFound) {
+                break;
+            }
+            ZipEntry entry;
+            bool sizes_known = false;
+            uint64_t data_offset = 0;
+            if (!parse_local_header(header_at, entry, sizes_known, data_offset)) {
+                cursor = header_at + 4;  // false positive: keep looking right after it
+                continue;
+            }
+            const uint64_t payload_end = [&]() -> uint64_t {
+                if (sizes_known) {
+                    const uint64_t declared_end = data_offset + entry.packed_size;
+                    if (declared_end > total_bytes_) {
+                        truncated_ = true;  // the entry cannot verify; the run reports it per entry
+                        return total_bytes_;
+                    }
+                    return declared_end;
+                }
+                const uint64_t next = find_signature(data_offset + 1, kSigLocal);
+                return next == kNotFound ? total_bytes_ : next;
+            }();
+            entries_.push_back(std::move(entry));
+            cursor = payload_end > header_at + 4 ? payload_end : header_at + 4;
+        }
+        if (entries_.empty()) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::FormatCorrupt, "zip: no local headers found to rebuild the index from",
+                           "the file may not be a zip, or it is damaged before the first entry"));
         }
         return Result<void>::success();
     }
@@ -636,12 +837,15 @@ class ZipReader final : public IArchiveReader {
     uint64_t cd_size_ = 0;
     uint64_t entry_count_ = 0;
     std::vector<ZipEntry> entries_;
+    bool recover_ = false;        ///< rebuild the index when the trailer is unreadable
+    bool index_rebuilt_ = false;  ///< entries_ came from the local-header scan
+    bool truncated_ = false;      ///< the scan ran into a payload that ends past EOF
     bool header_ok_ = false;
 };
 
 /// @brief ReaderFactory hook for the format registry.
 auto open_zip(const OpenOptions &options) -> Result<std::unique_ptr<IArchiveReader>> {
-    auto reader = std::make_unique<ZipReader>(options.path);
+    auto reader = std::make_unique<ZipReader>(options.path, options.recover_index);
     if (auto started = reader->open(); !started) {
         return Result<std::unique_ptr<IArchiveReader>>::failure(started.error());
     }

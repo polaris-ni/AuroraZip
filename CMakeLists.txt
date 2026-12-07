@@ -78,9 +78,11 @@ add_library(az_core STATIC
         src/core/update/update.cpp
         src/core/extract/extract.cpp
         src/core/interact/interact.cpp
+        src/core/tools/benchmark.cpp
         src/core/tools/hash.cpp
         src/core/tools/info.cpp
         src/core/tools/integrity.cpp
+        src/core/tools/repair.cpp
         src/core/codepage/codepage.cpp
         src/core/io/archive.cpp
         src/core/io/path.cpp
@@ -238,6 +240,16 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_hash PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/hash")
     add_test(NAME utest_hash COMMAND utest_hash)
 
+    add_executable(utest_benchmark tests/utest_benchmark.cpp)
+    target_link_libraries(utest_benchmark PRIVATE az_core)
+    target_compile_definitions(utest_benchmark PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/benchmark")
+    add_test(NAME utest_benchmark COMMAND utest_benchmark)
+
+    add_executable(utest_repair tests/utest_repair.cpp)
+    target_link_libraries(utest_repair PRIVATE az_core)
+    target_compile_definitions(utest_repair PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/repair")
+    add_test(NAME utest_repair COMMAND utest_repair)
+
     add_executable(utest_interact tests/utest_interact.cpp)
     target_link_libraries(utest_interact PRIVATE az_core)
     target_compile_definitions(utest_interact PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/interact")
@@ -261,7 +273,7 @@ if (AZ_BUILD_TESTS)
         add_test(NAME check_tools_interop
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_tools_interop.py"
                          "${CMAKE_BINARY_DIR}/interop")
-        set_tests_properties(check_tools_interop PROPERTIES DEPENDS "utest_hash;utest_tools")
+        set_tests_properties(check_tools_interop PROPERTIES DEPENDS "utest_hash;utest_tools;utest_benchmark;utest_repair")
     endif ()
 
     # Extraction side: python's zipfile/tarfile re-derive the smart layout from the same
