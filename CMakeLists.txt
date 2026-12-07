@@ -93,6 +93,9 @@ add_library(az_core STATIC
         src/core/fs/enumerate.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
+        src/core/format/cab.cpp
+        src/core/format/deb.cpp
+        src/core/format/rpm.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
         src/core/format/sevenz_writer.cpp
@@ -315,6 +318,26 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_streams PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/streams")
     add_test(NAME utest_streams COMMAND utest_streams)
 
+    # Read-only wide formats (T1.6): fixtures come from tools/make_wide_corpus.py and are
+    # re-checked against libarchive by check_wide_interop.
+    add_executable(utest_cab tests/utest_cab.cpp)
+    target_link_libraries(utest_cab PRIVATE az_core)
+    target_compile_definitions(utest_cab PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_cab PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/cab")
+    add_test(NAME utest_cab COMMAND utest_cab)
+
+    add_executable(utest_rpm tests/utest_rpm.cpp)
+    target_link_libraries(utest_rpm PRIVATE az_core)
+    target_compile_definitions(utest_rpm PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_rpm PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/rpm")
+    add_test(NAME utest_rpm COMMAND utest_rpm)
+
+    add_executable(utest_deb tests/utest_deb.cpp)
+    target_link_libraries(utest_deb PRIVATE az_core)
+    target_compile_definitions(utest_deb PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_deb PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/deb")
+    add_test(NAME utest_deb COMMAND utest_deb)
+
     # Reverse golden direction: our writer's archives must decode in libarchive
     # and python zipfile (a second independent parser).
     if (AZ_PYTHON)
@@ -334,6 +357,12 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_streams_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/streams")
         set_tests_properties(check_streams_interop PROPERTIES DEPENDS utest_streams)
+        # Wide formats have no writer here, so the gate is a second independent decoder
+        # (libarchive) reading the same fixtures the readers are tested against.
+        add_test(NAME check_wide_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_wide_interop.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(check_wide_interop PROPERTIES DEPENDS "utest_cab;utest_rpm;utest_deb")
     endif ()
 
     add_executable(utest_api tests/utest_api.cpp)

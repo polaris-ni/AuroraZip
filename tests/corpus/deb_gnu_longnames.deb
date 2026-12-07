@@ -1,0 +1,10 @@
+!<arch>
+//              1700000000  0     0     644     60        `
+control.tar.gz/
+data.tar.xz/
+a-really-long-member-name.txt/
+/0              1700000000  0     0     644     23        `
+control tar placeholder
+/16             1700000000  0     0     644     20        `
+data tar placeholder/29             1700000000  0     0     644     19        `
+long member payload

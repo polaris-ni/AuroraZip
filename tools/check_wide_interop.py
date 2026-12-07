@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""check_wide_interop.py -- reverse check for the read-only wide formats (T1.6).
+
+The cab/rpm/deb readers have no writer in this product, so the fixture direction is
+"independent producer -> our reader". `make_wide_corpus.py` is that producer, and this
+gate holds the same files against a second independent decoder: bsdtar/libarchive (which
+reads CAB, RPM-through-cpio and ar natively).
+
+Both sides are compared against the generator's ground truth, so a fixture that only our
+reader agrees with cannot pass: the unit tests assert our reader's listing/payloads, and
+this script asserts libarchive's listing/payloads for the same bytes.
+
+Usage: check_wide_interop.py <repo-root>
+Exit code 0 on success, 1 on any mismatch, and a skip (0) when bsdtar is unavailable.
+"""
+
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+
+ALPHA = b"AuroraZip wide-format cross-check line. " * 120
+BETA = bytes(range(256)) * 12
+GAMMA = b""
+DICT_BLOCK = (b"AuroraZip dictionary history line. " * 2048)[:32 * 1024]
+
+
+def find_tar():
+    """Return a bsdtar executable, or None when no libarchive tool is installed."""
+    candidates = []
+    for name in ("bsdtar", r"C:\Windows\System32\tar.exe", "tar"):
+        found = shutil.which(name)
+        if found is not None and found not in candidates:
+            candidates.append(found)
+    for exe in candidates:
+        probe = subprocess.run([exe, "--version"], capture_output=True, text=True)
+        banner = (probe.stdout or probe.stderr).strip().splitlines()
+        if "libarchive" in (banner[0] if banner else ""):
+            return exe
+    print("SKIP check_wide_interop: bsdtar (libarchive) not found; checked: " + ", ".join(candidates))
+    return None
+
+
+def normalize(name: str) -> str:
+    text = name.rstrip("\n")
+    while text.startswith("./"):
+        text = text[2:]
+    if text.endswith("/") and len(text) > 1:
+        text = text[:-1]
+    return text
+
+
+def member_key(name: str) -> str:
+    """Normalized name; ar's "//" name table and "/" symbol table are not members."""
+    return "" if name in ("/", "//") else name
+
+
+def listing(tar: str, archive: pathlib.Path) -> tuple[dict, int]:
+    result = subprocess.run([tar, "-tf", str(archive)], capture_output=True)
+    if result.returncode != 0:
+        print(f"FAIL: {archive.name}: libarchive cannot list it: {result.stderr.decode(errors='replace').strip()}")
+        return {}, 1
+    raw = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        key = member_key(normalize(line))
+        if key and key != ".":
+            raw[key] = line
+    return raw, 0
+
+
+def payload(tar: str, archive: pathlib.Path, raw_name: str) -> bytes:
+    result = subprocess.run([tar, "-xOf", str(archive), raw_name], capture_output=True)
+    if result.returncode != 0:
+        print(f"FAIL: {archive.name}: cannot extract {raw_name!r}: "
+              f"{result.stderr.decode(errors='replace').strip()}")
+        return b"__extract_failed__"
+    return result.stdout
+
+
+def cab_blocks(archive: pathlib.Path):
+    """Return [(compressed, uncompressed)] CFDATA payloads of the first folder."""
+    data = archive.read_bytes()
+    folders = struct.unpack_from("<H", data, 26)[0]
+    assert folders == 1, f"{archive.name}: expected one folder"
+    start, count, _ = struct.unpack_from("<IHH", data, 36)
+    blocks = []
+    offset = start
+    for _ in range(count):
+        _csum, cb_data, cb_uncomp = struct.unpack_from("<IHH", data, offset)
+        payload = data[offset + 8: offset + 8 + cb_data]
+        blocks.append((payload, cb_uncomp))
+        offset += 8 + cb_data
+    return blocks
+
+
+def check_cab_dictionary(archive: pathlib.Path) -> int:
+    """The second MSZIP block must really need the first block's 32 KiB as a dictionary."""
+    problems = 0
+    try:
+        blocks = cab_blocks(archive)
+    except (OSError, struct.error, AssertionError) as error:
+        print(f"FAIL: {archive.name}: cannot walk CFDATA blocks: {error}")
+        return 1
+    if len(blocks) != 2:
+        print(f"FAIL: {archive.name}: expected two CFDATA blocks, got {len(blocks)}")
+        return 1
+    first = b""
+    for compressed, uncompressed in blocks:
+        if not compressed.startswith(b"CK"):
+            print(f"FAIL: {archive.name}: MSZIP block lacks CK")
+            return 1
+        payload = compressed[2:]
+        decoder = zlib.decompressobj(-15, zdict=first) if first else zlib.decompressobj(-15)
+        first = decoder.decompress(payload) + decoder.flush()
+        if len(first) != uncompressed:
+            print(f"FAIL: {archive.name}: block decoded to {len(first)} bytes, expected {uncompressed}")
+            return 1
+    second = blocks[1][0][2:]
+    try:
+        zlib.decompressobj(-15).decompress(second)
+        print(f"FAIL: {archive.name}: the second block decodes without the preset dictionary, "
+              "so the dictionary path is not exercised")
+        problems += 1
+    except zlib.error:
+        pass  # exactly what a decoder without the 32 KiB history sees
+    if first != DICT_BLOCK:
+        print(f"FAIL: {archive.name}: decoded history differs from the generator's block")
+        problems += 1
+    return problems
+
+
+def check_archive(tar: str, path: pathlib.Path, want_names, want_payloads) -> int:
+    problems = 0
+    raw, listing_problems = listing(tar, path)
+    problems += listing_problems
+    if sorted(raw) != sorted(want_names):
+        print(f"FAIL: {path.name}: listing {sorted(raw)!r} != expected {sorted(want_names)!r}")
+        problems += 1
+    for name, expected in want_payloads.items():
+        if name not in raw:
+            problems += 1
+            continue
+        actual = payload(tar, path, raw[name])
+        if actual != expected:
+            print(f"FAIL: {path.name}: payload of {name!r} differs "
+                  f"(got {len(actual)} bytes, expected {len(expected)})")
+            problems += 1
+    return problems
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    root = pathlib.Path(sys.argv[1])
+    corpus = root / "tests" / "corpus"
+    if not corpus.is_dir():
+        print(f"FAIL: corpus directory {corpus} does not exist")
+        return 1
+    tar = find_tar()
+    if tar is None:
+        return 0
+
+    problems = 0
+    problems += check_archive(tar, corpus / "cab_mszip_3files.cab",
+                              ["alpha.txt", "sub/beta.bin", "gamma.txt"],
+                              {"alpha.txt": ALPHA, "sub/beta.bin": BETA, "gamma.txt": GAMMA})
+    problems += check_archive(tar, corpus / "cab_stored_2files.cab",
+                              ["plain.txt", "nested/beta.bin"],
+                              {"plain.txt": ALPHA, "nested/beta.bin": BETA})
+    problems += check_archive(tar, corpus / "cab_mszip_dict.cab",
+                              ["dict-a.bin", "dict-b.bin"],
+                              {"dict-a.bin": DICT_BLOCK, "dict-b.bin": DICT_BLOCK})
+    problems += check_cab_dictionary(corpus / "cab_mszip_dict.cab")
+    problems += check_archive(tar, corpus / "rpm_gzip_3files.rpm",
+                              ["alpha.txt", "sub", "sub/beta.bin", "link.txt"],
+                              {"alpha.txt": ALPHA, "sub/beta.bin": BETA})
+    problems += check_archive(tar, corpus / "rpm_xz_1file.rpm",
+                              ["only.txt"], {"only.txt": ALPHA})
+    problems += check_archive(tar, corpus / "deb_3members.deb",
+                              ["debian-binary", "control.tar.gz", "data.tar.xz"],
+                              {"debian-binary": b"2.0\n"})
+    problems += check_archive(tar, corpus / "deb_gnu_longnames.deb",
+                              ["control.tar.gz", "data.tar.xz", "a-really-long-member-name.txt"],
+                              {"a-really-long-member-name.txt": b"long member payload"})
+    problems += check_archive(tar, corpus / "deb_bsd_longname.deb",
+                              ["a-bsd-long-member-name.txt"],
+                              {"a-bsd-long-member-name.txt": b"bsd payload"})
+
+    # The framing checks are cheap and catch a fixture that "reads" only because libarchive
+    # fell back to a raw filter.
+    control = payload(tar, corpus / "deb_3members.deb", "control.tar.gz")
+    if not control.startswith(b"\x1f\x8b"):
+        print("FAIL: control.tar.gz is not gzip-framed")
+        problems += 1
+    data = payload(tar, corpus / "deb_3members.deb", "data.tar.xz")
+    if not data.startswith(b"\xfd7zXZ\x00"):
+        print("FAIL: data.tar.xz is not xz-framed")
+        problems += 1
+
+    if problems:
+        return 1
+    print("[OK] wide interop: cab/rpm/deb fixtures agree with libarchive")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

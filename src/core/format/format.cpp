@@ -41,6 +41,9 @@ constexpr Row kTable[] = {
     // Decode-only, and deliberately no writer row (structural RAR ban).
     {Format::Rar4,     "rar",  "rar",  {false, true,  false, false, true,  true,  "rar"}},
     {Format::Rar5,     "rar5", "rar",  {false, true,  false, false, true,  true,  "rar"}},
+    // Package containers: read-only, both built on structures this tree owns.
+    {Format::Rpm,      "rpm",  "rpm",  {false, true,  false, false, false, false, "rpm"}},
+    {Format::Deb,      "deb",  "deb",  {false, true,  false, false, false, false, "deb"}},
     // clang-format on
 };
 
@@ -110,6 +113,9 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     if (starts_with(header, 0, {0x4D, 0x53, 0x43, 0x46})) {  // "MSCF"
         return Format::Cab;
     }
+    if (starts_with(header, 0, {0xED, 0xAB, 0xEE, 0xDB})) {  // RPM lead magic
+        return Format::Rpm;
+    }
     if (starts_with(header, 257, {0x75, 0x73, 0x74, 0x61, 0x72})) {  // "ustar"
         return Format::Tar;
     }
@@ -163,6 +169,12 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     }
     if (ext == "rar") {
         return Format::Rar4;  // refine to Rar5 by signature once the reader lands
+    }
+    if (ext == "rpm") {
+        return Format::Rpm;
+    }
+    if (ext == "deb") {
+        return Format::Deb;  // ar magic alone is ambiguous with .a libraries, so the name decides
     }
     return Format::Unknown;
 }
@@ -237,7 +249,7 @@ auto ensure_extractable(const std::string &format_name) -> Result<void> {
     if (!from_slug(format_name, format)) {
         return Result<void>::failure(
             make_error(AzErrorCode::FormatUnsupported, "unknown format \"" + format_name + "\"",
-                       "supported: 7z, zip, tar, gz, bz2, xz, zst, rar"));
+                       "supported: 7z, zip, tar, gz, bz2, xz, zst, cab, rpm, deb, rar"));
     }
     if (!caps_of(format).can_extract) {
         return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,

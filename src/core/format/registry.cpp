@@ -90,7 +90,7 @@ auto FormatRegistry::open_reader(Format format, const OpenOptions &options) cons
         if (!caps_of(format).can_extract) {
             return Result<std::unique_ptr<IArchiveReader>>::failure(
                 make_error(AzErrorCode::FormatUnsupported, "format \"" + name + "\" cannot be extracted",
-                           "supported for extraction: 7z, zip, tar, gz, bz2, xz, zst, rar"));
+                           "supported for extraction: 7z, zip, tar, gz, bz2, xz, zst, cab, rpm, deb, rar"));
         }
         return Result<std::unique_ptr<IArchiveReader>>::failure(
             make_error(AzErrorCode::FormatUnsupported, "no reader registered for \"" + name + "\"",
@@ -193,6 +193,18 @@ void register_container();
 void register_writer();
 }  // namespace zstd
 
+namespace cab {
+void register_container();
+}  // namespace cab
+
+namespace rpm {
+void register_container();
+}  // namespace rpm
+
+namespace deb {
+void register_container();
+}  // namespace deb
+
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
     // the decode-only set). The 7z/zip/tar containers and the gz/bz2/xz/zst
@@ -213,6 +225,11 @@ void register_builtin_containers() {
     xz::register_writer();
     zstd::register_container();
     zstd::register_writer();
+    // Read-only package/container set (TASK.md T1.6): no writer exists for any of them,
+    // and the capability table says so, so a create request is refused before this point.
+    cab::register_container();
+    rpm::register_container();
+    deb::register_container();
 }
 
 }  // namespace az::format

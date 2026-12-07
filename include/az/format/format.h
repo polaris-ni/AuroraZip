@@ -35,6 +35,8 @@ enum class Format : int {
     Vhd,       ///< decode only
     Rar4,      ///< decode only, unRAR licence (SPEC.md table 3-4)
     Rar5,      ///< decode only, unRAR licence
+    Rpm,       ///< decode only: lead/headers + cpio payload (TASK.md T1.6)
+    Deb,       ///< decode only: ar wrapper around control/data tarballs (TASK.md T1.6)
 };
 
 /// @brief What a container supports, so the CLI/GUI can pre-check options (AZ-CORE-02).

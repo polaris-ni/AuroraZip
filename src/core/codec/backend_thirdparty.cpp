@@ -141,6 +141,17 @@ class ZlibDecoder final : public Decoder {
 
     auto finish(std::vector<uint8_t> & /*out*/) -> Result<void> override { return Result<void>::success(); }
 
+    /// @brief CAB MSZIP history: raw inflate accepts a preset dictionary before input.
+    auto set_dictionary(const std::uint8_t *data, std::size_t length) -> Result<void> override {
+        if (!ok_ || data == nullptr || length == 0) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "deflate: dictionary cannot be applied"));
+        }
+        if (inflateSetDictionary(&zs_, data, static_cast<uInt>(length)) != Z_OK) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "deflate: preset dictionary rejected"));
+        }
+        return Result<void>::success();
+    }
+
   private:
     z_stream zs_;
     bool ok_ = false;

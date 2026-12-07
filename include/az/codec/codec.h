@@ -73,6 +73,22 @@ class Decoder {
     /// @param out Destination buffer appended to.
     /// @return Result status.
     virtual auto finish(std::vector<uint8_t> &out) -> Result<void> = 0;
+
+    /// @brief Offer a preset dictionary before the first `push`.
+    ///
+    /// CAB's MSZIP stores one deflate stream per data block but lets each block refer to
+    /// the previous 32 KiB of plaintext, so the decoder needs that history as a preset
+    /// dictionary. Backends whose format has no such concept inherit this default and
+    /// report FormatUnsupported instead of silently ignoring the window.
+    /// @param data Dictionary bytes, most recent last.
+    /// @param length Byte count; must be non-zero.
+    /// @return Success when the backend applied it, FormatUnsupported otherwise.
+    virtual auto set_dictionary(const std::uint8_t *data, std::size_t length) -> Result<void> {
+        static_cast<void>(data);
+        static_cast<void>(length);
+        return Result<void>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "this codec has no preset-dictionary path"));
+    }
 };
 
 /// @brief One algorithm backend.
