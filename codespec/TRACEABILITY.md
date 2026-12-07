@@ -19,13 +19,13 @@
 | FR-CMP-02 字典 64KB–1GB | P0 | 01 §3.1 内存账本、../ARCHITECTURE.md §4 | `CreateOptions.dict_size` 范围校验（64 KiB..1 GiB，越界拒绝）；estimate 内存提示 `dict × threads × 1.2`（utest_pipeline 断言公式）；实测内存提示展示待 CLI 接线 |
 | FR-CMP-03 Solid | P0 | 01 §3.2 | 7z solid/solid_block 分组（utest_7z 全 codec × solid 回环 + libarchive 互解） |
 | FR-CMP-04 多线程/单文件分块 | P0 | 01 §3.1 | 有界流水线（`az/pipeline.h`，窗口 = threads×2，utest_pipeline 断言顺序/背压/错误传播）；7z 块间并行 + 单大文件 2 MiB LZMA2 分片并行（`lzma2_chunked.7z` 结构断言 ≥2 chunk + libarchive/bsdtar 交叉解码）；8 核加速比 ≥4 的基准固化待 T8/T1.15 |
-| FR-CMP-05 通配/隐藏排除 | P0 | 01 §3.2、fs 模块 | 语义对照 |
+| FR-CMP-05 通配/隐藏排除 | P0 | 01 §3.2、fs 模块 | `az::fs::wildcard_match` 7-Zip 双层规则（无分隔符→叶名任意深度；含分隔符→逐段，`*`/`?` 不跨段；Windows 折叠 ASCII 大小写）：`utest_fs` 17 条断言覆盖叶名/路径/`?`/反斜杠归一/大小写；隐藏与系统属性独立排除并计数（`exclude_hidden`/`exclude_system`，Windows `GetFileAttributesW`，POSIX 前导点） |
 | FR-CMP-06 mtime | P0 | 01 §3.2、05 pa 时间戳 | 往返误差 0 |
 | FR-CMP-07 NTFS ACL | P2 | 05 §5 pa 扩展属性 | 抽样 |
-| FR-CMP-08 链接策略 | P1 | 01 §8、05 §3 | 逃逸样本 |
+| FR-CMP-08 链接策略 | P1 | 01 §8、05 §3 | 默认跳过并计数（`symlinks_skipped`）；`--follow-links` 仅展开文件链接、目录链接不跟随（防环）、目标经 `fs::is_within` 限制在 base 内否则拒绝（`escapes_refused`）；硬链接 nlink>1 检测计数、内容按普通文件写入（hardlink 条目留后续）。`utest_fs` 的符号链接用例在无特权 Windows 上明确 SKIP（T8 矩阵机覆盖），`is_within` 的包含/越界/`..` 解析单测常开 |
 | FR-CMP-09 更新五模式 | P0 | 01 §3.2 末段 | `include/az/update.h` 五模式（add 无条件替换 / update 仅更新 / sync 镜像删除 / delete 名与前缀 / copy 跨档案复制），统一「同目录临时档 + 原子替换」写回；`utest_update` 在 zip 与 7z 上跑全模式脚本（含顺序保持、新旧判定、删空档、copy 来源合成、拒绝与原子性）；`tools/check_update_interop.py` 以 libarchive（+ Python zipfile for zip）反向逐字节验证改写产物与空档案。通配/@listfile 属 T1.10 |
 | FR-CMP-10 相对路径存储 | P0 | 01 §3.2、05 §3 写侧 | 路径安全 |
-| FR-CMP-11 列表文件 | P0 | 01 §3.2、02 §4 | 10 万行 ≤2 s |
+| FR-CMP-11 列表文件 | P0 | 01 §3.2、02 §4 | `az::fs::read_list_file`：BOM 优先（UTF-8/UTF-16LE/BE），无 BOM 严格 UTF-8 → ANSI 回退并标注编码；CR/LF/CRLF、空行跳过。`utest_fs` 断言四种编码 + 100 000 行解析 < 2000 ms（实测约 30 ms 量级） |
 | FR-CMP-12 注释读写 | P2 | 01 §10 工具集 | 竞品可读 |
 | FR-CMP-13 体积估算 | P1 | 01 §3.1 预扫描 | `az::pipeline::estimate_size` 采样估算（≤16 个均匀锚点 × 头部 64 KiB，按大小序插值外推）+ 内存提示；确定性语料断言（utest_pipeline）；真实误差 ≤10% 验收待多样本语料调参（T8） |
 | FR-CMP-14 完成后动作 | P2 | 01 §3.2、03 §6 设置 | 二次确认 |

@@ -76,6 +76,8 @@ add_library(az_core STATIC
         src/core/codec/backend_lzma.cpp
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
+        src/core/fs/listfile.cpp
+        src/core/fs/enumerate.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/registry.cpp
@@ -194,6 +196,11 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_update PRIVATE az_core)
     target_compile_definitions(utest_update PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
     add_test(NAME utest_update COMMAND utest_update)
+
+    add_executable(utest_fs tests/utest_fs.cpp)
+    target_link_libraries(utest_fs PRIVATE az_core)
+    target_compile_definitions(utest_fs PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
+    add_test(NAME utest_fs COMMAND utest_fs)
 
     # Reverse direction for the update modes: the rewritten archives must decode
     # byte-exactly in libarchive (and python zipfile for zip), empty ones included.
