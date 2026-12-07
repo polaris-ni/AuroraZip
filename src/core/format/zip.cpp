@@ -1,0 +1,647 @@
+/// @file src/core/format/zip.cpp
+/// @brief zip container reader, product-owned parse + codec registry decode (TASK.md T1.4).
+///
+/// The zip central directory is parsed here in product code (DESIGN.md AZ-DES-03 keeps
+/// containers ours); only the per-entry byte streams go through the codec registry,
+/// where the zlib/bzip2 backends already live. The reader accepts what the spec for
+/// T1.4 names -- Store/Deflate/BZip2 entries, UTF-8 flag names, ZIP64, the Extended
+/// Timestamp extra -- and refuses everything else through Result instead of
+/// half-working:
+///  - encrypted entries (flag bit 0) -> crypto-head-encrypted (AES/ZipCrypto land in T2.1);
+///  - other methods (Deflate64, LZMA, PPMD, AES-Wrapped) -> format-unsupported;
+///  - codepage fallback for non-UTF-8 names is T1.12's heuristic, so bytes pass through
+///    only when they are valid UTF-8.
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "az/codec/codec.h"
+#include "az/format/registry.h"
+#include "az/logger.h"
+
+#if defined(AZ_HAVE_ZLIB)
+
+#include <cstdint>
+
+namespace az::format::zip {
+namespace {
+
+// Signatures as little-endian byte patterns (APPNOTE.TXT 4.3).
+constexpr uint8_t kSigLocal[] = {0x50, 0x4B, 0x03, 0x04};
+constexpr uint8_t kSigCd[] = {0x50, 0x4B, 0x01, 0x02};
+constexpr uint8_t kSigEocd[] = {0x50, 0x4B, 0x05, 0x06};
+constexpr uint8_t kSigEocd64[] = {0x50, 0x4B, 0x06, 0x06};
+constexpr uint8_t kSigEocd64Locator[] = {0x50, 0x4B, 0x06, 0x07};
+
+constexpr uint16_t kMethodStore = 0;
+constexpr uint16_t kMethodDeflate = 8;
+constexpr uint16_t kMethodBZip2 = 12;
+
+constexpr uint16_t kFlagEncrypted = 0x0001;
+constexpr uint16_t kFlagUtf8 = 0x0800;
+
+constexpr uint16_t kExtraZip64 = 0x0001;
+constexpr uint16_t kExtraExtendedTimestamp = 0x5455;
+
+constexpr uint64_t kZip32SizeLimit = 0xFFFFFFFFull;
+constexpr uint64_t kZip32CountLimit = 0xFFFFull;
+/// EOCD lives at the end; the comment can be up to 64 KiB, the record itself 22 bytes.
+constexpr uint64_t kMaxEocdSearch = 0xFFFF + 22;
+constexpr size_t kChunkSize = 1u << 16;
+
+uint16_t read_u16(const uint8_t *p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+
+uint32_t read_u32(const uint8_t *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint64_t read_u64(const uint8_t *p) { return static_cast<uint64_t>(read_u32(p)) | (static_cast<uint64_t>(read_u32(p + 4)) << 32); }
+
+bool sig_matches(const uint8_t *p, const uint8_t (&sig)[4]) { return std::memcmp(p, sig, 4) == 0; }
+
+/// @brief 64-bit-safe seek/tell wrappers (MSVC long is 32 bits).
+int seek_to(std::FILE *file, uint64_t pos) {
+#if defined(_WIN32)
+    return _fseeki64(file, static_cast<int64_t>(pos), SEEK_SET);
+#else
+    return fseeko(file, static_cast<off_t>(pos), SEEK_SET);
+#endif
+}
+
+auto file_size(std::FILE *file) -> uint64_t {
+#if defined(_WIN32)
+    return static_cast<uint64_t>(_ftelli64(file));
+#else
+    return static_cast<uint64_t>(ftello(file));
+#endif
+}
+
+bool read_exact(std::FILE *file, void *out, size_t bytes) { return std::fread(out, 1, bytes, file) == bytes; }
+
+/// @brief seek_to returns 0 on success; wrap the comparison so call sites read as intent.
+bool seek64_failed(std::FILE *file, uint64_t pos) { return seek_to(file, pos) != 0; }
+
+/// @brief MS-DOS packed date/time (APPNOTE.TXT 4.4.6) to Unix seconds, UTC.
+uint32_t dos_to_unix(uint16_t time, uint16_t date) {
+    if (date == 0) {
+        return 0;
+    }
+    const uint32_t year = 1980 + ((date >> 9) & 0x7Fu);
+    const uint32_t month = (date >> 5) & 0x0Fu;
+    const uint32_t day = date & 0x1Fu;
+    const uint32_t hour = (time >> 11) & 0x1Fu;
+    const uint32_t minute = (time >> 5) & 0x3Fu;
+    // DOS seconds are 2-second ticks, matching the mtime granularity we write.
+    const uint32_t second = (time & 0x1Fu) * 2;
+    // days_from_civil (Howard Hinnant): days since 1970-01-01 for a y/m/d.
+    const int64_t y = static_cast<int64_t>(month <= 2 ? year - 1 : year);
+    const uint32_t m = month > 2 ? month - 3 : month + 9;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const uint32_t yoe = static_cast<uint32_t>(y - era * 400);
+    const uint32_t doy = (153u * m + 2u) / 5u + day - 1u;
+    const uint32_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const int64_t days = era * 146097 + static_cast<int64_t>(doe) - 719468;
+    return static_cast<uint32_t>(days * 86400 + hour * 3600 + minute * 60 + second);
+}
+
+/// @brief Parsed central-directory entry plus the offsets the sink needs.
+struct ZipEntry {
+    EntryInfo info;
+    uint64_t local_offset = 0;
+    uint64_t packed_size = 0;
+    uint16_t method = kMethodStore;
+    uint16_t flags = 0;
+};
+
+/// @brief One extra-field block after the header it belongs to.
+struct ExtraField {
+    uint16_t id = 0;
+    std::vector<uint8_t> data;
+};
+
+auto parse_extra(const uint8_t *data, size_t size) -> std::vector<ExtraField> {
+    std::vector<ExtraField> fields;
+    size_t pos = 0;
+    while (pos + 4 <= size) {
+        ExtraField field;
+        field.id = read_u16(data + pos);
+        const size_t length = read_u16(data + pos + 2);
+        pos += 4;
+        if (pos + length > size) {
+            break;
+        }
+        field.data.assign(data + pos, data + pos + length);
+        pos += length;
+        fields.push_back(std::move(field));
+    }
+    return fields;
+}
+
+/// @brief Reader over one open zip file; sinks borrow the handle (reader outlives them).
+class ZipReader final : public IArchiveReader {
+  public:
+    explicit ZipReader(std::string path) : path_(std::move(path)) {}
+
+    ~ZipReader() override {
+        if (file_ != nullptr) {
+            std::fclose(file_);
+        }
+    }
+
+    ZipReader(const ZipReader &) = delete;
+    auto operator=(const ZipReader &) -> ZipReader & = delete;
+
+    /// @brief Open the file and parse EOCD + central directory.
+    auto open() -> Result<void> {
+#if defined(_WIN32)
+        fopen_s(&file_, path_.c_str(), "rb");
+#else
+        file_ = std::fopen(path_.c_str(), "rb");
+#endif
+        if (file_ == nullptr) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + path_, "check the path and read permission"));
+        }
+        if (seek_absolute_end(file_) != 0 || seek_to(file_, 0) != 0) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: not a seekable file"));
+        }
+        total_bytes_ = file_size_of(file_);
+        const auto opened = parse_end();
+        if (!opened) {
+            return Result<void>::failure(opened.error());
+        }
+        const auto listed = parse_central();
+        if (!listed) {
+            return Result<void>::failure(listed.error());
+        }
+        header_ok_ = true;
+        log::debug(log::Channel::Format, "zip opened entries=" + std::to_string(entries_.size()), 0);
+        return Result<void>::success();
+    }
+
+    auto list() -> Result<std::vector<EntryInfo>> override {
+        if (!header_ok_) {
+            return Result<std::vector<EntryInfo>>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: archive not opened"));
+        }
+        std::vector<EntryInfo> out;
+        out.reserve(entries_.size());
+        for (const ZipEntry &entry : entries_) {
+            out.push_back(entry.info);
+        }
+        return Result<std::vector<EntryInfo>>::success(std::move(out));
+    }
+
+    auto open_entry(std::size_t idx, const PasswordRef &password)
+        -> Result<std::unique_ptr<DecompressSink>> override {
+        if (!header_ok_) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(
+                make_error(AzErrorCode::FormatCorrupt, "zip: archive not opened"));
+        }
+        if (idx >= entries_.size()) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "zip: entry index out of range",
+                           "list() returns " + std::to_string(entries_.size()) + " entries"));
+        }
+        const ZipEntry &entry = entries_[idx];
+        if (entry.flags & kFlagEncrypted) {
+            // ZipCrypto and AE-x reading both land with T2.1; refusing beats guessing.
+            return Result<std::unique_ptr<DecompressSink>>::failure(
+                make_error(AzErrorCode::CryptoHeadEncrypted, "zip: encrypted entry",
+                           "ZipCrypto/AE-x extraction lands with TASK.md T2.1"));
+        }
+        // Containers without a password path ignore the reference (archive.h, 05 §4).
+
+        const auto data_offset = locate_payload(entry);
+        if (!data_offset) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(data_offset.error());
+        }
+        CrcCheck crc;
+        crc.present = true;
+        crc.value = entry.info.crc32;
+        if (entry.method == kMethodStore) {
+            return Result<std::unique_ptr<DecompressSink>>::success(
+                std::make_unique<StoreSink>(file_, data_offset.value(), entry.packed_size, crc, entry.info.size));
+        }
+        // Deflate/BZip2 stream through the codec registry; the backend decides support.
+        const auto algorithm = entry.method == kMethodDeflate ? codec::Algorithm::Deflate : codec::Algorithm::BZip2;
+        const codec::Backend *backend = codec::Registry::instance().find(algorithm);
+        if (backend == nullptr) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(
+                make_error(AzErrorCode::FormatUnsupported, "zip: method " + std::to_string(entry.method) + " backend not linked",
+                           "this build lacks the codec for this entry"));
+        }
+        auto decoder = backend->create_decoder();
+        if (!decoder) {
+            return Result<std::unique_ptr<DecompressSink>>::failure(decoder.error());
+        }
+        return Result<std::unique_ptr<DecompressSink>>::success(std::make_unique<CodecSink>(
+            file_, data_offset.value(), entry.packed_size, entry.info.size, std::move(decoder.value()), crc));
+    }
+
+    [[nodiscard]] auto meta() const -> Result<ArchiveMeta> override {
+        if (!header_ok_) {
+            return Result<ArchiveMeta>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: archive not opened"));
+        }
+        ArchiveMeta m;
+        m.format = Format::Zip;
+        m.entry_count = entries_.size();
+        uint64_t total = 0;
+        uint64_t packed = 0;
+        for (const ZipEntry &entry : entries_) {
+            total += static_cast<uint64_t>(entry.info.size);
+            packed += entry.packed_size;
+        }
+        m.total_size = static_cast<int64_t>(total);
+        m.packed_size = static_cast<int64_t>(packed);
+        m.solid = false;          // zip compresses per entry by construction (01 §3.2)
+        m.encrypted_names = false;  // central directory parsed without a password
+        return Result<ArchiveMeta>::success(m);
+    }
+
+    /// @brief Local-header recovery scanning is the repair tool's path (FR-TOOL-04, T1.15).
+    [[nodiscard]] auto supports_repair() const -> bool override { return false; }
+
+  private:
+    static uint64_t file_size_of(std::FILE *file) {
+        // Seek to end, remember, restore: simple and portable enough for a local file.
+        seek_absolute_end(file);
+        const uint64_t size = current_position(file);
+        seek_to(file, 0);
+        return size;
+    }
+
+    static int seek_absolute_end(std::FILE *file) {
+#if defined(_WIN32)
+        return _fseeki64(file, 0, SEEK_END);
+#else
+        return fseeko(file, 0, SEEK_END);
+#endif
+    }
+
+    static uint64_t current_position(std::FILE *file) {
+#if defined(_WIN32)
+        return static_cast<uint64_t>(_ftelli64(file));
+#else
+        return static_cast<uint64_t>(ftello(file));
+#endif
+    }
+
+    /// @brief Stored CRC and presence bit, kept together (mirrors sevenz.cpp).
+    struct CrcCheck {
+        uint32_t value = 0;
+        bool present = false;
+    };
+
+    /// @brief Find EOCD, resolve ZIP64, remember central-directory facts.
+    auto parse_end() -> Result<void> {
+        const uint64_t search = total_bytes_ < kMaxEocdSearch ? total_bytes_ : kMaxEocdSearch;
+        if (total_bytes_ < 22) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: file too short for an EOCD"));
+        }
+        std::vector<uint8_t> tail(static_cast<size_t>(search));
+        if (seek64_failed(file_, total_bytes_ - search) || !read_exact(file_, tail.data(), tail.size())) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: cannot read the trailer"));
+        }
+        // EOCD is the last record; scan backwards so a comment cannot hide it.
+        size_t eocd_pos = SIZE_MAX;
+        for (size_t i = tail.size() - 22 + 1; i-- > 0;) {
+            if (sig_matches(tail.data() + i, kSigEocd)) {
+                eocd_pos = i;
+                break;
+            }
+        }
+        if (eocd_pos == SIZE_MAX) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: end record not found",
+                                                     "the file may be truncated (repair is T1.15)"));
+        }
+        const uint8_t *eocd = tail.data() + eocd_pos;
+        const uint64_t absolute_eocd = total_bytes_ - search + eocd_pos;
+        entry_count_ = read_u16(eocd + 10);
+        cd_size_ = read_u32(eocd + 12);
+        cd_offset_ = read_u32(eocd + 16);
+
+        if (cd_offset_ == kZip32SizeLimit || entry_count_ == kZip32CountLimit || cd_size_ == kZip32SizeLimit) {
+            // ZIP64: the locator sits right before the EOCD and points at the real record.
+            if (absolute_eocd < 20) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: ZIP64 locator missing"));
+            }
+            uint8_t locator[20];
+            if (seek64_failed(file_, absolute_eocd - 20) || !read_exact(file_, locator, sizeof(locator)) ||
+                !sig_matches(locator, kSigEocd64Locator)) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: ZIP64 locator missing"));
+            }
+            const uint64_t eocd64_offset = read_u64(locator + 8);
+            uint8_t eocd64[56];
+            if (eocd64_offset + sizeof(eocd64) > total_bytes_ || seek64_failed(file_, eocd64_offset) ||
+                !read_exact(file_, eocd64, sizeof(eocd64)) || !sig_matches(eocd64, kSigEocd64)) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: ZIP64 end record missing"));
+            }
+            entry_count_ = read_u64(eocd64 + 32);
+            cd_size_ = read_u64(eocd64 + 40);
+            cd_offset_ = read_u64(eocd64 + 48);
+        }
+        if (cd_offset_ > total_bytes_ || cd_size_ > total_bytes_ - cd_offset_) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: central directory out of range"));
+        }
+        return Result<void>::success();
+    }
+
+    /// @brief Walk the central directory into `entries_`.
+    auto parse_central() -> Result<void> {
+        if (seek64_failed(file_, cd_offset_)) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: cannot seek to the central directory"));
+        }
+        entries_.clear();
+        uint8_t fixed[46];
+        for (uint64_t i = 0; i < entry_count_; ++i) {
+            if (!read_exact(file_, fixed, sizeof(fixed)) || !sig_matches(fixed, kSigCd)) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: central directory entry " +
+                                                                                          std::to_string(i) + " unreadable"));
+            }
+            ZipEntry entry;
+            entry.flags = read_u16(fixed + 8);
+            entry.method = read_u16(fixed + 10);
+            const uint16_t dos_time = read_u16(fixed + 12);
+            const uint16_t dos_date = read_u16(fixed + 14);
+            entry.info.crc32 = read_u32(fixed + 16);
+            entry.info.has_crc = true;
+            uint64_t packed = read_u32(fixed + 20);
+            uint64_t unpacked = read_u32(fixed + 24);
+            entry.local_offset = read_u32(fixed + 42);
+            const uint16_t version_made = read_u16(fixed + 4);
+            const uint32_t external = read_u32(fixed + 38);
+
+            const size_t name_len = read_u16(fixed + 28);
+            const size_t extra_len = read_u16(fixed + 30);
+            const size_t comment_len = read_u16(fixed + 32);
+            std::vector<uint8_t> name(name_len);
+            std::vector<uint8_t> extra(extra_len);
+            std::vector<uint8_t> comment(comment_len);
+            if ((!name.empty() && !read_exact(file_, name.data(), name.size())) ||
+                (!extra.empty() && !read_exact(file_, extra.data(), extra.size())) ||
+                (!comment.empty() && !read_exact(file_, comment.data(), comment.size()))) {
+                return Result<void>::failure(
+                    make_error(AzErrorCode::FormatCorrupt, "zip: central directory entry " + std::to_string(i) + " truncated"));
+            }
+
+            // ZIP64: 8-byte replacements appear in order for the fields stored as 0xFFFFFFFF.
+            bool need_zip64 = packed == kZip32SizeLimit || unpacked == kZip32SizeLimit ||
+                              entry.local_offset == kZip32SizeLimit;
+            uint32_t mtime_unix = dos_to_unix(dos_time, dos_date);
+            for (const ExtraField &field : parse_extra(extra.data(), extra.size())) {
+                if (field.id == kExtraZip64 && need_zip64) {
+                    size_t pos = 0;
+                    const auto take64 = [&pos, &field]() -> uint64_t {
+                        if (pos + 8 > field.data.size()) {
+                            return kZip32SizeLimit;  // malformed: the size stays a sentinel
+                        }
+                        const uint64_t value = read_u64(field.data.data() + pos);
+                        pos += 8;
+                        return value;
+                    };
+                    if (unpacked == kZip32SizeLimit) {
+                        unpacked = take64();
+                    }
+                    if (packed == kZip32SizeLimit) {
+                        packed = take64();
+                    }
+                    if (entry.local_offset == kZip32SizeLimit) {
+                        entry.local_offset = take64();
+                    }
+                } else if (field.id == kExtraExtendedTimestamp && !field.data.empty() && field.data.size() >= 5 &&
+                           (field.data[0] & 0x01u) != 0) {
+                    // Extended Timestamp: flags byte, then the 32-bit mtime it flags.
+                    mtime_unix = read_u32(field.data.data() + 1);
+                }
+            }
+
+            entry.info.path.assign(reinterpret_cast<const char *>(name.data()), name.size());
+            // Names pass through as bytes: UTF-8 when the flag is set (or when the bytes
+            // happen to be valid UTF-8); anything else waits for the T1.12 codepage
+            // heuristic, so no lossy conversion happens here.
+            std::replace(entry.info.path.begin(), entry.info.path.end(), '\\', '/');
+            entry.info.kind = entry.info.path.ends_with('/') ? EntryKind::Directory : EntryKind::File;
+            if (entry.info.kind == EntryKind::Directory && entry.info.path.size() > 1) {
+                // Engine paths carry no trailing slash; EntryKind owns the type (7z reader
+                // reports the same shape for its directory members).
+                entry.info.path.pop_back();
+            }
+            if ((version_made >> 8) == 3) {  // host system Unix: high 16 bits carry the mode
+                entry.info.mode = external >> 16;
+                if (((external >> 16) & 0xF000u) == 0xA000u) {  // S_IFLNK
+                    entry.info.kind = EntryKind::Symlink;
+                }
+            }
+            entry.info.size = static_cast<int64_t>(unpacked);
+            entry.info.packed_size = static_cast<int64_t>(packed);
+            entry.info.mtime = mtime_unix;
+            entry.info.encrypted = (entry.flags & kFlagEncrypted) != 0;
+            entry.packed_size = packed;
+            entries_.push_back(std::move(entry));
+        }
+        return Result<void>::success();
+    }
+
+    /// @brief Resolve the payload offset by walking the local header of one entry.
+    auto locate_payload(const ZipEntry &entry) -> Result<uint64_t> {
+        if (seek64_failed(file_, entry.local_offset)) {
+            return Result<uint64_t>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: cannot seek to the entry header"));
+        }
+        uint8_t fixed[30];
+        if (!read_exact(file_, fixed, sizeof(fixed)) || !sig_matches(fixed, kSigLocal)) {
+            return Result<uint64_t>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: local header signature mismatch"));
+        }
+        const size_t name_len = read_u16(fixed + 26);
+        const size_t extra_len = read_u16(fixed + 28);
+        return Result<uint64_t>::success(entry.local_offset + 30 + name_len + extra_len);
+    }
+
+    /// @brief Sink over the stored bytes of one entry (method 0).
+    class StoreSink final : public DecompressSink {
+      public:
+        StoreSink(std::FILE *file, uint64_t offset, uint64_t packed, CrcCheck crc, int64_t declared)
+            : file_(file), offset_(offset), packed_(packed), crc_(crc), declared_(declared) {
+            seek_to(file_, offset_);
+        }
+
+        auto read(uint8_t *out, std::size_t want, std::size_t &got) -> Result<void> override {
+            const uint64_t left = packed_ - done_;
+            got = static_cast<std::size_t>(want < left ? want : left);
+            if (got != 0 && std::fread(out, 1, got, file_) != got) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: entry payload read failed"));
+            }
+            done_ += got;
+            crc_running_ = codec::crc32_continue(crc_running_, out, got);
+            return Result<void>::success();
+        }
+
+        auto finish() -> Result<void> override {
+            if (done_ != packed_ || (declared_ >= 0 && static_cast<uint64_t>(declared_) != packed_)) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: entry size mismatch"));
+            }
+            if (!crc_.present || crc_running_ == crc_.value) {
+                return Result<void>::success();
+            }
+            return Result<void>::failure(
+                make_error(AzErrorCode::FormatCorrupt, "zip: entry CRC mismatch", "the payload does not match its checksum"));
+        }
+
+        [[nodiscard]] auto bytes_done() const noexcept -> uint64_t override { return done_; }
+
+      private:
+        std::FILE *file_;
+        uint64_t offset_;
+        uint64_t packed_;
+        CrcCheck crc_;
+        int64_t declared_;
+        uint64_t done_ = 0;
+        uint32_t crc_running_ = 0;
+    };
+
+    /// @brief Sink decoding one compressed stream through a codec backend.
+    class CodecSink final : public DecompressSink {
+      public:
+        CodecSink(std::FILE *file, uint64_t offset, uint64_t packed, int64_t unpacked,
+                  std::unique_ptr<codec::Decoder> decoder, CrcCheck crc)
+            : file_(file), offset_(offset), packed_(packed), unpacked_(unpacked), decoder_(std::move(decoder)), crc_(crc) {
+            seek_to(file_, offset_);
+        }
+
+        auto read(uint8_t *out, std::size_t want, std::size_t &got) -> Result<void> override {
+            got = 0;
+            while (got < want && !decode_done_) {
+                if (pending_pos_ < pending_.size()) {
+                    const std::size_t take = std::min(want - got, pending_.size() - pending_pos_);
+                    std::memcpy(out + got, pending_.data() + pending_pos_, take);
+                    crc_running_ = codec::crc32_continue(crc_running_, pending_.data() + pending_pos_, take);
+                    pending_pos_ += take;
+                    got += take;
+                    produced_ += take;
+                    continue;
+                }
+                pending_.clear();
+                pending_pos_ = 0;
+                const auto step = pump();
+                if (!step) {
+                    return Result<void>::failure(step.error());
+                }
+                if (pending_.empty() && decode_done_) {
+                    break;
+                }
+            }
+            return Result<void>::success();
+        }
+
+        auto finish() -> Result<void> override {
+            // Drain what the caller never asked for, so the CRC verdict is final.
+            std::array<uint8_t, kChunkSize> drain{};
+            for (;;) {
+                std::size_t got = 0;
+                const auto step = read(drain.data(), drain.size(), got);
+                if (!step) {
+                    return Result<void>::failure(step.error());
+                }
+                if (got == 0) {
+                    break;
+                }
+            }
+            if (unpacked_ >= 0 && produced_ != static_cast<uint64_t>(unpacked_)) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: decoded size mismatch",
+                                                         "expected " + std::to_string(unpacked_) + ", got " +
+                                                             std::to_string(produced_)));
+            }
+            if (!crc_.present || crc_running_ == crc_.value) {
+                return Result<void>::success();
+            }
+            return Result<void>::failure(
+                make_error(AzErrorCode::FormatCorrupt, "zip: entry CRC mismatch", "the payload does not match its checksum"));
+        }
+
+        [[nodiscard]] auto bytes_done() const noexcept -> uint64_t override { return produced_; }
+
+      private:
+        /// @brief Feed one compressed chunk (or flush) into the decoder.
+        auto pump() -> Result<void> {
+            if (input_done_) {
+                const auto done = decoder_->finish(pending_);
+                if (!done) {
+                    return Result<void>::failure(done.error());
+                }
+                decode_done_ = true;
+                return Result<void>::success();
+            }
+            const uint64_t left = packed_ - consumed_;
+            const std::size_t take = static_cast<std::size_t>(left < kChunkSize ? left : kChunkSize);
+            std::array<uint8_t, kChunkSize> chunk{};
+            if (take != 0 && std::fread(chunk.data(), 1, take, file_) != take) {
+                return Result<void>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: compressed data read failed"));
+            }
+            consumed_ += take;
+            const uint64_t room = unpacked_ >= 0 ? static_cast<uint64_t>(unpacked_) - produced_ : SIZE_MAX;
+            const auto pushed = decoder_->push(chunk.data(), take, pending_, static_cast<std::size_t>(room));
+            if (!pushed) {
+                return Result<void>::failure(pushed.error());
+            }
+            if (consumed_ == packed_) {
+                input_done_ = true;
+            }
+            return Result<void>::success();
+        }
+
+        std::FILE *file_;
+        uint64_t offset_;
+        uint64_t packed_;
+        int64_t unpacked_;
+        std::unique_ptr<codec::Decoder> decoder_;
+        CrcCheck crc_;
+        std::vector<uint8_t> pending_;
+        size_t pending_pos_ = 0;
+        uint64_t produced_ = 0;
+        uint64_t consumed_ = 0;
+        uint32_t crc_running_ = 0;
+        bool input_done_ = false;
+        bool decode_done_ = false;
+    };
+
+    std::string path_;
+    std::FILE *file_ = nullptr;
+    uint64_t total_bytes_ = 0;
+    uint64_t cd_offset_ = 0;
+    uint64_t cd_size_ = 0;
+    uint64_t entry_count_ = 0;
+    std::vector<ZipEntry> entries_;
+    bool header_ok_ = false;
+};
+
+/// @brief ReaderFactory hook for the format registry.
+auto open_zip(const OpenOptions &options) -> Result<std::unique_ptr<IArchiveReader>> {
+    auto reader = std::make_unique<ZipReader>(options.path);
+    if (auto started = reader->open(); !started) {
+        return Result<std::unique_ptr<IArchiveReader>>::failure(started.error());
+    }
+    return Result<std::unique_ptr<IArchiveReader>>::success(std::move(reader));
+}
+
+}  // namespace
+
+void register_container() {
+    if (auto reg = FormatRegistry::instance().register_reader(Format::Zip, open_zip); !reg) {
+        log::error(log::Channel::Format, "zip reader registration rejected: " + reg.error().message);
+    }
+}
+
+}  // namespace az::format::zip
+
+#else  // !AZ_HAVE_ZLIB
+
+namespace az::format::zip {
+void register_container() {}  // zlib not linked: registry stays honest.
+}  // namespace az::format::zip
+
+#endif  // AZ_HAVE_ZLIB

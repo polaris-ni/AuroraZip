@@ -5,8 +5,8 @@
 
 | 组件 | 版本 | 引入方式 | 许可 | 用途 | 边界结论 |
 | --- | --- | --- | --- | --- | --- |
-| zlib | 复用 aurora 树（1.3.x） | 目标 `zlibstatic` 直接链接 | Zlib | deflate 单流编解码（zip/gzip 内核） | 非 aurora 头文件，仅链接静态库；不违反引擎边界 I-1 |
-| bzip2 | 1.0.8 | 官方源码包，自编译 7 个参考 .c | bzip2-1.0.6 风格（自由软件，含专利过期声明） | bz2 编解码 | 同上；`libbz2` 接口全部来自 `bzlib.h` |
+| zlib | 复用 aurora 树（1.3.x） | 目标 `zlibstatic` 直接链接 | Zlib | deflate 单流编解码与 zip 容器 Deflate 条目（method 8） | 非 aurora 头文件，仅链接静态库；不违反引擎边界 I-1 |
+| bzip2 | 1.0.8 | 官方源码包，自编译 7 个参考 .c | bzip2-1.0.6 风格（自由软件，含专利过期声明） | bz2 单流编解码与 zip 容器 BZip2 条目（method 12） | 同上；`libbz2` 接口全部来自 `bzlib.h` |
 | zstd | 1.5.6 | GitHub 源码，`build/cmake` 静态目标 | BSD-3（lib）+ GPLv2（extra）双许可，产品取 BSD | zst 编解码 | 仅链接 `lib` 目录产物，未使用 extra 下 GPLv2 代码（需法务复核） |
 | lz4 | 1.10.0 | GitHub 源码，`build/cmake` 静态目标 | BSD-2 | lz4 frame 编解码 | 仅链接 `lib` 目录 |
 | 7z SDK | 26.06 | GitHub 源码（ip7z/7zip），自编译 27 个 `C/*.c`（7 编解码 + 17 容器解析/解码 + 3 编码原语） | 编译文件逐头部标注 **Public domain**（Igor Pavlov）；其余文件为 GNU LGPL | LZMA1 单流（`.lzma` / FORMAT_ALONE）、7z 容器读写与 Copy/LZMA/LZMA2/PPMD/BCJ2 codec | Z7_ST=1 单线程编译，未纳入 Rar* 解码等 LGPL 文件；unRAR 只读约束在 format 注册表落实。7z 容器头由本项目自持，SDK 仅提供 codec 原语。`Z7_PPMD_SUPPORT=1` 仅打开已有 public-domain PPMD 解码路径。AES 后续批次接入时逐文件复核许可（AGENTS.md 规则 13） |

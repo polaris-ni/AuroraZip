@@ -7,13 +7,13 @@
 
 | 需求 | 优先级 | 设计落点 | 验证要点 |
 | --- | --- | --- | --- |
-| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02、§3.1 7z SDK 双轨 | 与 7-Zip 交叉互解 golden 对：LZMA1 单流（`tests/corpus/lzma1_py_200000.lzma`，`utest_lzma`）；7z 读侧（`tests/corpus/sevenz_la_4files.7z`，`utest_7z` 逐条目字节/CRC/元数据断言）；7z 写侧（`utest_7z` 全 codec × solid 自读回环 + `tools/check_7z_libarchive.py` 用 libarchive 反向逐字节比对）。zip/tar/gz/xz/zstd 创建仍待 T1.4–T1.7 |
+| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02、§3.1 7z SDK 双轨 | 与 7-Zip 交叉互解 golden 对：LZMA1 单流（`tests/corpus/lzma1_py_200000.lzma`，`utest_lzma`）；7z 读侧（`tests/corpus/sevenz_la_4files.7z`，`utest_7z` 逐条目字节/CRC/元数据断言）；7z 写侧（`utest_7z` 全 codec × solid 自读回环 + `tools/check_7z_libarchive.py` 用 libarchive 反向逐字节比对）；zip 读写（`tests/corpus/zip_py_5files.zip`，`utest_zip` + `tools/check_zip_interop.py` 用 libarchive 与 Python zipfile 双解析器反向逐字节比对）。tar/gz/xz/zstd 创建仍待 T1.5–T1.7 |
 | FR-FMT-02 bz2/zip/7z 分卷创建 | P1 | 01 §2、§8 分卷 | 竞品解包互操作（表 8-1） |
 | FR-FMT-03 SFX 创建 | P1 | 01 §8 SFX、04 §5 平台限定 | Win10/11 双击演练 |
 | FR-FMT-04 RAR 解压 | P0 | 01 §2（无 writer，结构约束）、05 §1 | 注册期 writer 拒绝断言（`tests/utest_format.cpp`）+ unRAR 合规扫描 + WinRAR7 样本 |
 | FR-FMT-05 宽解压集 | P0 | 01 §2 reader 注册表 | 注册表 caps 一致性断言（同上）+ 附录 A 逐项抽样 |
 | FR-FMT-06 分卷解压 | P0 | 01 §8 VolumeStream | .001/.z01 首卷与主文件双入口 |
-| FR-FMT-07 ZIP64+UTF-8 | P0 | 01 §8、§7 | 4GB/65535 条目用例 |
+| FR-FMT-07 ZIP64+UTF-8 | P0 | 01 §8、§7 | 写侧按需 ZIP64 升级（尺寸 4 GiB/条目数 65535/偏移阈值触发 EOCD64 对）；UTF-8 标志位（`zip_py_5files.zip` 非 ASCII 名 + `utest_zip` 断言）；4 GB 级大档实档用例待 T8 互操作矩阵 |
 | FR-FMT-08 zstd/lz4/brotli 单流解压 | P1 | 01 §3.1 双轨 | 官方参考实现交叉 |
 | FR-CMP-01 级别 1–9+预设 | P0 | 01 §3.2 参数表 | 与 7-Zip 档位对齐断言 |
 | FR-CMP-02 字典 64KB–1GB | P0 | 01 §3.1 内存账本、../ARCHITECTURE.md §4 | 内存提示实测 |

@@ -71,7 +71,9 @@ add_library(az_core STATIC
         src/core/format/archive.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
-        src/core/format/sevenz_writer.cpp)
+        src/core/format/sevenz_writer.cpp
+        src/core/format/zip.cpp
+        src/core/format/zip_writer.cpp)
 target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(az_core PUBLIC cxx_std_20)
 target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
@@ -159,12 +161,23 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_7z PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/7z")
     add_test(NAME utest_7z COMMAND utest_7z)
 
-    # Reverse golden direction: our writer's archives must decode in libarchive.
+    add_executable(utest_zip tests/utest_zip.cpp)
+    target_link_libraries(utest_zip PRIVATE az_core)
+    target_compile_definitions(utest_zip PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_zip PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/zip")
+    add_test(NAME utest_zip COMMAND utest_zip)
+
+    # Reverse golden direction: our writer's archives must decode in libarchive
+    # and python zipfile (a second independent parser).
     if (AZ_PYTHON)
         add_test(NAME check_7z_libarchive
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_7z_libarchive.py"
                          "${CMAKE_BINARY_DIR}/interop/7z")
         set_tests_properties(check_7z_libarchive PROPERTIES DEPENDS utest_7z)
+        add_test(NAME check_zip_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_zip_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop/zip")
+        set_tests_properties(check_zip_interop PROPERTIES DEPENDS utest_zip)
     endif ()
 
     add_executable(utest_api tests/utest_api.cpp)

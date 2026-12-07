@@ -16,7 +16,7 @@
 - [x] T1.1 基础件：`Result<T>`/错误码表/`EventStream`/日志通道（01 §1、ARCH §5/§6）
 - [x] T1.2 格式注册表与 `IArchiveReader/IArchiveWriter`、`FormatCaps`、`probe()` 嗅探（01 §2 AZ-CORE-01/02；FR-FMT-01/04/05）
 - [x] T1.3 7z 读写（LZMA/LZMA2/BCJ2/solid，集成 7z SDK 默认轨）（FR-FMT-01/03；01 §3.1 双轨）——读侧 `sevenz.cpp` 经 libarchive golden 语料验证；写侧 `sevenz_writer.cpp` 自持明文头 + 全 CRC，覆盖 Copy/LZMA/LZMA2/PPMD/BCJ2 × solid，`utest_7z` 自读回环 + `check_7z_libarchive` 反向互解全绿。AES（T2.1）、分卷（T1.13）、流式落盘（T1.8）不属本项，创建期如实拒绝
-- [ ] T1.4 zip 读写（Deflate/BZip2、UTF-8 标志、ZIP64）（FR-FMT-01/07；01 §8）
+- [x] T1.4 zip 读写（Deflate/BZip2、UTF-8 标志、ZIP64）（FR-FMT-01/07；01 §8）——`zip.cpp`/`zip_writer.cpp` 容器自持，Store/Deflate/BZip2、UTF-8 旗标名、0x5455 扩展时间戳、按需 ZIP64；`utest_zip` 自读回环 + `check_zip_interop`（libarchive + Python zipfile 双解析器）反向互解全绿。加密条目（T2.1）、分卷（T1.13）、注释（P2）、修复（T1.15）如实拒绝或另立任务
 - [ ] T1.5 tar 族 + 单流 gz/xz/zst/bz2 读写（FR-FMT-01/08；01 §2）
 - [ ] T1.6 解压宽格式集 reader（cab/iso/wim/chm/nsis/inno/dmg/rpm/deb/vhd… 按附录 A 分批）（FR-FMT-05，P1 项可滑入 M2）
 - [ ] T1.7 RAR4/RAR5 解压（unRAR 只读，无 writer 注册）（FR-FMT-04）
