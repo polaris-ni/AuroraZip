@@ -21,7 +21,7 @@
 - [ ] T1.6 解压宽格式集 reader（cab/iso/wim/chm/nsis/inno/dmg/rpm/deb/vhd… 按附录 A 分批）（FR-FMT-05，P1 项可滑入 M2）
 - [ ] T1.7 RAR4/RAR5 解压（unRAR 只读，无 writer 注册）（FR-FMT-04）
 - [x] T1.8 压缩流水线：两级并行、solid 分组、有界队列背压、预扫描估算（FR-CMP-01…04/13；01 §3）——`az/pipeline.h` 有界任务池（窗口 = threads×2、顺序交付、错误传播）+ `estimate_size` 采样估算（FR-CMP-13）；7z writer 块间并行 + 单大文件 2 MiB LZMA2 分片并行（分片流 `0xE0` 自洽封装 + 终止标记，SDK/liblzma/libarchive 三方解码一致），zip writer 条目级并行按序写出；`utest_pipeline` 断言顺序/背压/错误传播/估算公式。8 核加速比基准固化（T8/T1.15）、有界落盘缓冲（T1.13）另批处理
-- [ ] T1.9 档案更新五模式（add/update/sync/delete/copy）（FR-CMP-09；01 §3.2）
+- [x] T1.9 档案更新五模式（add/update/sync/delete/copy）（FR-CMP-09；01 §3.2）——`include/az/update.h` 公共接口 + `src/core/update/update.cpp`：五模式统一「同目录临时档 + 原子替换」写回（失败/取消不留半截档，原档字节不动），zip/7z/tar 共享一条路径；copy 走源档案 reader 合并重编码；条目名就地归一（T2.2 前护栏）。`utest_update` 覆盖 zip+7z 全模式、顺序保持、新旧判定、删空、copy、拒绝与原子性；`check_update_interop` 反向互解（含空 7z 必须省略 MainStreamsInfo 的结构修正）。通配/@listfile/链接策略属 T1.10
 - [ ] T1.10 输入侧：通配、列表文件 @listfile（10 万行 ≤2 s）、链接策略（FR-CMP-05/08/11）
 - [ ] T1.11 解压侧：智能解压判据、覆盖策略机、暂停/取消状态机（≤1 s）、尽力恢复（FR-EXT-01…07；01 §4）
 - [ ] T1.12 代码页处理：UTF-8 标志→启发式（置信度 0.85）→ANSI，`--codepage` 显式指定（FR-EXT-04；01 §7）

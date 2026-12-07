@@ -23,7 +23,7 @@
 | FR-CMP-06 mtime | P0 | 01 §3.2、05 pa 时间戳 | 往返误差 0 |
 | FR-CMP-07 NTFS ACL | P2 | 05 §5 pa 扩展属性 | 抽样 |
 | FR-CMP-08 链接策略 | P1 | 01 §8、05 §3 | 逃逸样本 |
-| FR-CMP-09 更新五模式 | P0 | 01 §3.2 末段 | 行为对照 7-Zip |
+| FR-CMP-09 更新五模式 | P0 | 01 §3.2 末段 | `include/az/update.h` 五模式（add 无条件替换 / update 仅更新 / sync 镜像删除 / delete 名与前缀 / copy 跨档案复制），统一「同目录临时档 + 原子替换」写回；`utest_update` 在 zip 与 7z 上跑全模式脚本（含顺序保持、新旧判定、删空档、copy 来源合成、拒绝与原子性）；`tools/check_update_interop.py` 以 libarchive（+ Python zipfile for zip）反向逐字节验证改写产物与空档案。通配/@listfile 属 T1.10 |
 | FR-CMP-10 相对路径存储 | P0 | 01 §3.2、05 §3 写侧 | 路径安全 |
 | FR-CMP-11 列表文件 | P0 | 01 §3.2、02 §4 | 10 万行 ≤2 s |
 | FR-CMP-12 注释读写 | P2 | 01 §10 工具集 | 竞品可读 |

@@ -75,6 +75,7 @@ add_library(az_core STATIC
         src/core/codec/backend_thirdparty.cpp
         src/core/codec/backend_lzma.cpp
         src/core/pipeline/compress_pipeline.cpp
+        src/core/update/update.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/registry.cpp
@@ -188,6 +189,20 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_pipeline PRIVATE az_core)
     target_compile_definitions(utest_pipeline PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME utest_pipeline COMMAND utest_pipeline)
+
+    add_executable(utest_update tests/utest_update.cpp)
+    target_link_libraries(utest_update PRIVATE az_core)
+    target_compile_definitions(utest_update PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
+    add_test(NAME utest_update COMMAND utest_update)
+
+    # Reverse direction for the update modes: the rewritten archives must decode
+    # byte-exactly in libarchive (and python zipfile for zip), empty ones included.
+    if (AZ_PYTHON)
+        add_test(NAME check_update_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_update_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop")
+        set_tests_properties(check_update_interop PROPERTIES DEPENDS utest_update)
+    endif ()
 
     add_executable(utest_tar tests/utest_tar.cpp)
     target_link_libraries(utest_tar PRIVATE az_core)

@@ -621,76 +621,81 @@ void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
 auto build_header(const std::vector<Folder> &folders, const std::vector<FileRecord> &files) -> std::vector<Byte> {
     std::vector<Byte> header;
     header.push_back(AURORA_K_NID_HEADER);
-    header.push_back(AURORA_K_NID_MAIN_STREAMS_INFO);
-    header.push_back(AURORA_K_NID_PACK_INFO);
-    // PackPos is relative to the byte after the signature header, where the packed
-    // streams start. The SDK checks PackPos + sum(sizes) <= StartHeader.NextHeaderOffset.
-    write_number(header, 0);
-    size_t packet_count = 0;
-    for (const Folder &folder : folders) {
-        packet_count += folder.pack_sizes.size();
-    }
-    write_number(header, packet_count);
-    header.push_back(AURORA_K_NID_SIZE);
-    for (const Folder &folder : folders) {
-        for (uint64_t size : folder.pack_sizes) {
-            write_number(header, size);
+    // No folder means no MainStreamsInfo at all. Emitting the section with zero folders
+    // makes libarchive report the archive as malformed ("numFolders == 0"); 7-Zip's own
+    // empty archives omit the section and keep only FilesInfo with numFiles = 0.
+    if (!folders.empty()) {
+        header.push_back(AURORA_K_NID_MAIN_STREAMS_INFO);
+        header.push_back(AURORA_K_NID_PACK_INFO);
+        // PackPos is relative to the byte after the signature header, where the packed
+        // streams start. The SDK checks PackPos + sum(sizes) <= StartHeader.NextHeaderOffset.
+        write_number(header, 0);
+        size_t packet_count = 0;
+        for (const Folder &folder : folders) {
+            packet_count += folder.pack_sizes.size();
         }
-    }
-    header.push_back(AURORA_K_NID_CRC);
-    header.push_back(1);  // all CRCs defined
-    for (const Folder &folder : folders) {
-        for (uint32_t crc : folder.pack_crcs) {
-            write_u32(header, crc);
-        }
-    }
-    header.push_back(AURORA_K_NID_END);
-
-    header.push_back(AURORA_K_NID_UNPACK_INFO);
-    header.push_back(AURORA_K_NID_FOLDER);
-    write_number(header, folders.size());
-    header.push_back(0);  // external = 0, folders are stored inline
-    for (const Folder &folder : folders) {
-        serialize_folder(folder, header);
-    }
-    header.push_back(AURORA_K_NID_CODERS_UNPACK_SIZE);
-    for (const Folder &folder : folders) {
-        for (uint64_t size : folder.unpack_sizes) {
-            write_number(header, size);
-        }
-    }
-    // No folder-level CRC: every substream carries its own CRC below, which is
-    // what the SDK reader expects when FolderCRCs is absent.
-    header.push_back(AURORA_K_NID_END);
-
-    header.push_back(AURORA_K_NID_SUB_STREAMS_INFO);
-    header.push_back(AURORA_K_NID_NUM_UNPACK_STREAM);
-    for (const Folder &folder : folders) {
-        write_number(header, folder.files.size());
-    }
-    bool has_sizes = false;
-    for (const Folder &folder : folders) {
-        if (folder.files.size() > 1) {
-            has_sizes = true;
-        }
-    }
-    if (has_sizes) {
+        write_number(header, packet_count);
         header.push_back(AURORA_K_NID_SIZE);
         for (const Folder &folder : folders) {
-            for (size_t i = 0; i + 1 < folder.files.size(); ++i) {
-                write_number(header, files[folder.files[i]].size);
+            for (uint64_t size : folder.pack_sizes) {
+                write_number(header, size);
             }
         }
-    }
-    header.push_back(AURORA_K_NID_CRC);
-    header.push_back(1);
-    for (const FileRecord &file : files) {
-        if (!file.empty_stream) {
-            write_u32(header, file.crc);
+        header.push_back(AURORA_K_NID_CRC);
+        header.push_back(1);  // all CRCs defined
+        for (const Folder &folder : folders) {
+            for (uint32_t crc : folder.pack_crcs) {
+                write_u32(header, crc);
+            }
         }
+        header.push_back(AURORA_K_NID_END);
+
+        header.push_back(AURORA_K_NID_UNPACK_INFO);
+        header.push_back(AURORA_K_NID_FOLDER);
+        write_number(header, folders.size());
+        header.push_back(0);  // external = 0, folders are stored inline
+        for (const Folder &folder : folders) {
+            serialize_folder(folder, header);
+        }
+        header.push_back(AURORA_K_NID_CODERS_UNPACK_SIZE);
+        for (const Folder &folder : folders) {
+            for (uint64_t size : folder.unpack_sizes) {
+                write_number(header, size);
+            }
+        }
+        // No folder-level CRC: every substream carries its own CRC below, which is
+        // what the SDK reader expects when FolderCRCs is absent.
+        header.push_back(AURORA_K_NID_END);
+
+        header.push_back(AURORA_K_NID_SUB_STREAMS_INFO);
+        header.push_back(AURORA_K_NID_NUM_UNPACK_STREAM);
+        for (const Folder &folder : folders) {
+            write_number(header, folder.files.size());
+        }
+        bool has_sizes = false;
+        for (const Folder &folder : folders) {
+            if (folder.files.size() > 1) {
+                has_sizes = true;
+            }
+        }
+        if (has_sizes) {
+            header.push_back(AURORA_K_NID_SIZE);
+            for (const Folder &folder : folders) {
+                for (size_t i = 0; i + 1 < folder.files.size(); ++i) {
+                    write_number(header, files[folder.files[i]].size);
+                }
+            }
+        }
+        header.push_back(AURORA_K_NID_CRC);
+        header.push_back(1);
+        for (const FileRecord &file : files) {
+            if (!file.empty_stream) {
+                write_u32(header, file.crc);
+            }
+        }
+        header.push_back(AURORA_K_NID_END);
+        header.push_back(AURORA_K_NID_END);  // end of MainStreamsInfo
     }
-    header.push_back(AURORA_K_NID_END);
-    header.push_back(AURORA_K_NID_END);  // end of MainStreamsInfo
 
     header.push_back(AURORA_K_NID_FILES_INFO);
     write_number(header, files.size());
