@@ -1,12 +1,12 @@
 /// @file tests/utest_7z.cpp
-/// @brief 7z container reader tests: cross-decode a libarchive-produced archive plus
-///        the honest-refusal paths (TASK.md T1.3, 01 §2/§9, FR-FMT-01).
+/// @brief 7z container reader/writer tests: cross-decode a libarchive-produced archive,
+///        writer self-roundtrip, and the honest-refusal paths (TASK.md T1.3, 01 §2/§9,
+///        FR-FMT-01).
 ///
 /// The fixture tests/corpus/sevenz_la_4files.7z is written by bsdtar/libarchive --
-/// a different implementation from the 7z SDK we link. Reading it byte-exactly is the
-/// external half of the golden contract, so this file is the FR-FMT-01 evidence for the
-/// reader as it stands. Our own writer lands later; when it does, the reverse direction
-/// (our archive -> foreign tool) joins as a CI step (TASK.md T8.2).
+/// a different implementation from the 7z SDK we link. Reading it byte-exactly proves
+/// one golden direction; writer outputs are placed in AZ_INTEROP_DIR for
+/// tools/check_7z_libarchive.py to decode with libarchive, proving the reverse one.
 ///
 /// Skips cleanly when the SDK container sources are not linked (AZ_HAVE_7Z_CONTAINER
 /// off), mirroring utest_lzma.cpp.
@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -80,10 +81,10 @@ void test_reader_registered() {
         std::printf("  7z container not linked in this build; skipping reader checks\n");
         return;
     }
-    // The structural RAR ban must survive real registration: no writer for 7z either
-    // until the write path lands, and never for RAR.
-    expect(!az::format::FormatRegistry::instance().has_writer(az::format::Format::SevenZip),
-           "7z writer absent until T1.3 write path lands");
+    // The structural RAR ban must survive real registration: 7z now has a writer,
+    // RAR never will (caps gate in the registry, AGENTS.md rule 7).
+    expect(az::format::FormatRegistry::instance().has_writer(az::format::Format::SevenZip),
+           "7z writer registered with the SDK linked");
     expect(!az::format::FormatRegistry::instance().has_writer(az::format::Format::Rar5), "RAR writer stays absent");
     // Leave the reader registered: the remaining checks go through the registry,
     // which is the only public entry point (I-2). Resetting here would make them
@@ -275,6 +276,145 @@ void test_probe_recognises_7z() {
     expect(az::format::probe(header, "whatever") == az::format::Format::SevenZip, "7z magic classifies");
 }
 
+#ifndef AZ_INTEROP_DIR
+#define AZ_INTEROP_DIR "."
+#endif
+
+/// @brief Deterministic names let the external libarchive gate pick up these exact
+///        archives after this test finishes (01 §9 cross-decode in both directions).
+std::string roundtrip_path(const std::string &name) {
+    const std::filesystem::path dir{AZ_INTEROP_DIR};
+    std::filesystem::create_directories(dir);
+    return (dir / (name + ".7z")).string();
+}
+
+struct Record {
+    const char *path;
+    az::format::EntryKind kind;
+    std::vector<uint8_t> bytes;
+};
+
+/// @brief Write a small archive through the registry, then read it back through the
+///        registry and compare every entry byte-exactly (01 §9).
+void roundtrip(const char *codec, bool solid, const std::vector<Record> &records, const char *what) {
+    const std::string path = roundtrip_path(std::string{what} + (solid ? "_solid" : "_plain"));
+    az::format::CreateOptions options;
+    options.codec = codec;
+    options.solid = solid;
+    auto created = az::format::FormatRegistry::instance().create_writer(az::format::Format::SevenZip, path, options);
+    if (!created.ok()) {
+        std::fprintf(stderr, "FAIL: create_writer(%s): %s\n", what, created.error().message.c_str());
+        ++g_failures;
+        return;
+    }
+    for (const Record &record : records) {
+        az::format::EntryInfo info;
+        info.path = record.path;
+        info.kind = record.kind;
+        info.size = static_cast<int64_t>(record.bytes.size());
+        info.mtime = 1700000000;
+        auto source = az::format::make_memory_reader(record.bytes);
+        auto added = created.value()->add(info, *source);
+        expect(static_cast<bool>(added), "writer add succeeds");
+    }
+    auto finished = created.value()->finish();
+    expect(static_cast<bool>(finished), "writer finish succeeds");
+    created.value().reset();
+
+    az::format::OpenOptions open;
+    open.path = path;
+    auto opened = az::format::FormatRegistry::instance().open_reader(az::format::Format::SevenZip, open);
+    if (!opened.ok()) {
+        std::fprintf(stderr, "FAIL: reopen %s: %s\n", what, opened.error().message.c_str());
+        ++g_failures;
+        return;
+    }
+    auto listed = opened.value()->list();
+    if (!listed.ok()) {
+        std::fprintf(stderr, "FAIL: list %s: %s\n", what, listed.error().message.c_str());
+        ++g_failures;
+        return;
+    }
+    expect(listed.value().size() == records.size(), "entry count survives write/read");
+    for (size_t i = 0; i < records.size() && i < listed.value().size(); ++i) {
+        const auto &entry = listed.value()[i];
+        expect(entry.path == records[i].path, "entry name survives write/read");
+        expect(entry.kind == records[i].kind, "entry kind survives write/read");
+        expect(entry.size == static_cast<int64_t>(records[i].bytes.size()), "entry size survives write/read");
+        // Empty files travel through the empty-stream bitmaps and carry no substream CRC.
+        if (records[i].kind == az::format::EntryKind::File && !records[i].bytes.empty()) {
+            expect(entry.has_crc && entry.crc32 == az::codec::crc32(records[i].bytes.data(), records[i].bytes.size()),
+                   "entry CRC survives write/read");
+        }
+        expect(entry.mtime == 1700000000, "entry mtime survives write/read");
+        if (records[i].kind == az::format::EntryKind::Directory) {
+            continue;
+        }
+        auto sink = opened.value()->open_entry(i, nullptr);
+        if (!sink.ok()) {
+            std::fprintf(stderr, "FAIL: open_entry %s (%s): %s\n", records[i].path, what,
+                         sink.error().message.c_str());
+            ++g_failures;
+            continue;
+        }
+        std::vector<uint8_t> out;
+        auto drained = az::format::drain_to_vector(*sink.value(), out);
+        expect(static_cast<bool>(drained), "drain succeeds");
+        expect(out == records[i].bytes, "payload round-trips byte-exactly");
+    }
+    // The archive stays in AZ_INTEROP_DIR: check_7z_libarchive.py decodes it with
+    // libarchive as the reverse half of the golden contract.
+}
+
+void test_writer_roundtrip() {
+    if (!az::format::FormatRegistry::instance().has_writer(az::format::Format::SevenZip)) {
+        return;
+    }
+    const std::vector<Record> records = {
+        {"alpha.txt", az::format::EntryKind::File, alpha_bytes()},
+        {"beta.txt", az::format::EntryKind::File, beta_bytes()},
+        {"sub", az::format::EntryKind::Directory, {}},
+        {"sub/gamma.dat", az::format::EntryKind::File, gamma_bytes()},
+    };
+    // Every codec, both solid modes. BCJ2 on ASCII data still exercises the four
+    // substream layout and the coder-bond parsing path.
+    for (const char *codec : {"copy", "lzma", "lzma2", "ppmd", "bcj2"}) {
+        for (const bool solid : {false, true}) {
+            roundtrip(codec, solid, records, codec);
+        }
+    }
+    // Empty files occupy the empty-stream/empty-file bitmaps, not a coder folder.
+    const std::vector<Record> with_empty = {
+        {"empty.txt", az::format::EntryKind::File, {}},
+        {"data.txt", az::format::EntryKind::File, beta_bytes()},
+    };
+    roundtrip("lzma2", true, with_empty, "empty-file");
+}
+
+void test_writer_refusals() {
+    if (!az::format::FormatRegistry::instance().has_writer(az::format::Format::SevenZip)) {
+        return;
+    }
+    az::format::CreateOptions bad;
+    bad.codec = "rot13";
+    expect(!az::format::FormatRegistry::instance()
+                .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
+                .ok(),
+           "unknown codec refused");
+    bad = az::format::CreateOptions{};
+    bad.level = 42;
+    expect(!az::format::FormatRegistry::instance()
+                .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
+                .ok(),
+           "out-of-range level refused");
+    bad = az::format::CreateOptions{};
+    bad.volume_size = "10m";
+    expect(!az::format::FormatRegistry::instance()
+                .create_writer(az::format::Format::SevenZip, roundtrip_path("refused"), bad)
+                .ok(),
+           "volumes honestly refused (T1.13)");
+}
+
 }  // namespace
 
 /// @brief Test entry.
@@ -286,6 +426,8 @@ auto main() -> int {
         test_honest_refusals();
         test_damaged_archive();
         test_probe_recognises_7z();
+        test_writer_roundtrip();
+        test_writer_refusals();
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: unexpected exception: %s\n", e.what());
         ++g_failures;

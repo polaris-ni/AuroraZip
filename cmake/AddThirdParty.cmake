@@ -178,16 +178,26 @@ if (AZ_WITH_7ZSDK)
             "${AZ_7ZSDK_SRC_DIR}/BraIA64.c"
             "${AZ_7ZSDK_SRC_DIR}/Delta.c"
             "${AZ_7ZSDK_SRC_DIR}/Ppmd7.c"
-            "${AZ_7ZSDK_SRC_DIR}/Ppmd7Dec.c")
+            "${AZ_7ZSDK_SRC_DIR}/Ppmd7Dec.c"
+            # --- 7z container writer closure (TASK.md T1.3) ---
+            # Encoder primitives for Copy/LZMA/LZMA2/PPMD/BCJ2. The container header
+            # itself is product-owned (DESIGN.md AZ-DES-03); the SDK contributes only
+            # these public-domain codecs, same license basis as the decoder closure.
+            "${AZ_7ZSDK_SRC_DIR}/Lzma2Enc.c"
+            "${AZ_7ZSDK_SRC_DIR}/Ppmd7Enc.c"
+            "${AZ_7ZSDK_SRC_DIR}/Bcj2Enc.c")
     target_include_directories(az_7zsdk PUBLIC "${AZ_7ZSDK_SRC_DIR}")
     target_compile_definitions(az_7zsdk PUBLIC Z7_ST=1)
+    # The SDK's C decoder gates PPMD behind Z7_PPMD_SUPPORT (off by default).
+    # Both the 7z reader and the writer advertise PPMD, so compile the decoder in.
+    target_compile_definitions(az_7zsdk PRIVATE Z7_PPMD_SUPPORT=1)
     if (MSVC)
         target_compile_definitions(az_7zsdk PRIVATE _CRT_SECURE_NO_DEPRECATE)
     endif ()
     set(AZ_7ZSDK_TARGET az_7zsdk)
-    message(STATUS "AuroraZip: 7z SDK compiled (26.06, Z7_ST): LZMA codec + 7z container reader")
+    message(STATUS "AuroraZip: 7z SDK compiled (26.06, Z7_ST): LZMA codec + 7z container reader/writer")
 endif ()
 
-# 7z 容器读取（solid / BCJ2 / PPMD）已随 T1.3 接入；7z 写入、AES 与 Rar* 只读
-# 解码器在后续批次接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM
+# 7z 容器读写（solid / BCJ2 / PPMD）已随 T1.3 接入；AES 与 Rar* 只读解码器
+# 在后续批次接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM
 # （NFR-LEG / 04 §6.5）。

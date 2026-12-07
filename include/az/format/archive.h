@@ -143,6 +143,8 @@ struct CreateOptions {
     std::string comment;       ///< archive comment slot, may be empty
     bool store_mtime = true;   ///< FR-CMP-06
     std::string volume_size;   ///< split size spec, empty = no volumes (01 §8)
+    bool solid = true;         ///< share one compression block across entries (01 §3.2)
+    std::size_t solid_block = 0; ///< entries per solid block, 0 = one block for all
 };
 
 /// @brief Write side of a container.

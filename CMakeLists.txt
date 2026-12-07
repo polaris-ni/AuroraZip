@@ -70,7 +70,8 @@ add_library(az_core STATIC
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/registry.cpp
-        src/core/format/sevenz.cpp)
+        src/core/format/sevenz.cpp
+        src/core/format/sevenz_writer.cpp)
 target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(az_core PUBLIC cxx_std_20)
 target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
@@ -128,6 +129,8 @@ endif ()
 
 # ---- 测试骨架 --------------------------------------------------------------
 if (AZ_BUILD_TESTS)
+    find_program(AZ_PYTHON NAMES python python3)
+
     add_executable(utest_core tests/utest_core.cpp)
     target_link_libraries(utest_core PRIVATE az_core)
     add_test(NAME utest_core COMMAND utest_core)
@@ -153,14 +156,22 @@ if (AZ_BUILD_TESTS)
     add_executable(utest_7z tests/utest_7z.cpp)
     target_link_libraries(utest_7z PRIVATE az_core)
     target_compile_definitions(utest_7z PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_7z PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/7z")
     add_test(NAME utest_7z COMMAND utest_7z)
+
+    # Reverse golden direction: our writer's archives must decode in libarchive.
+    if (AZ_PYTHON)
+        add_test(NAME check_7z_libarchive
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_7z_libarchive.py"
+                         "${CMAKE_BINARY_DIR}/interop/7z")
+        set_tests_properties(check_7z_libarchive PROPERTIES DEPENDS utest_7z)
+    endif ()
 
     add_executable(utest_api tests/utest_api.cpp)
     target_link_libraries(utest_api PRIVATE az_api)
     add_test(NAME utest_api COMMAND utest_api)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
-    find_program(AZ_PYTHON NAMES python python3)
     if (AZ_PYTHON)
         add_test(NAME check_core_layer_boundary
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_core_layer_boundary.py")

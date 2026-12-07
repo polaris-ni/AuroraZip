@@ -15,7 +15,7 @@
 
 - [x] T1.1 基础件：`Result<T>`/错误码表/`EventStream`/日志通道（01 §1、ARCH §5/§6）
 - [x] T1.2 格式注册表与 `IArchiveReader/IArchiveWriter`、`FormatCaps`、`probe()` 嗅探（01 §2 AZ-CORE-01/02；FR-FMT-01/04/05）
-- [ ] T1.3 7z 读写（LZMA/LZMA2/BCJ2/solid，集成 7z SDK 默认轨）（FR-FMT-01/03；01 §3.1 双轨）——读侧已落地（`sevenz.cpp` + `utest_7z` + golden 语料），写侧待续
+- [x] T1.3 7z 读写（LZMA/LZMA2/BCJ2/solid，集成 7z SDK 默认轨）（FR-FMT-01/03；01 §3.1 双轨）——读侧 `sevenz.cpp` 经 libarchive golden 语料验证；写侧 `sevenz_writer.cpp` 自持明文头 + 全 CRC，覆盖 Copy/LZMA/LZMA2/PPMD/BCJ2 × solid，`utest_7z` 自读回环 + `check_7z_libarchive` 反向互解全绿。AES（T2.1）、分卷（T1.13）、流式落盘（T1.8）不属本项，创建期如实拒绝
 - [ ] T1.4 zip 读写（Deflate/BZip2、UTF-8 标志、ZIP64）（FR-FMT-01/07；01 §8）
 - [ ] T1.5 tar 族 + 单流 gz/xz/zst/bz2 读写（FR-FMT-01/08；01 §2）
 - [ ] T1.6 解压宽格式集 reader（cab/iso/wim/chm/nsis/inno/dmg/rpm/deb/vhd… 按附录 A 分批）（FR-FMT-05，P1 项可滑入 M2）
