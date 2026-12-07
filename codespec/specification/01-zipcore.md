@@ -119,6 +119,7 @@ public:
 ## 5 交互事件机制（AZ-CORE-05）
 
 见 [../ARCHITECTURE.md](../ARCHITECTURE.md) §3.1。设计要点：交互点在**条目粒度**挂起（不阻塞其他任务），应答超时策略由宿主决定（CLI 非交互 `-n` 时自动应答默认值；无人值守且无 `-n` 返回退出码 1+警告）。
+- **交互机制已落地形态**（TASK.md T1.14）：`include/az/interact.h` + `src/core/interact/interact.cpp`。一个任务一个 `Gate`：引擎侧 `ask(Question)` 先登记提示、再发出 `NeedsPassword`/`NeedsOverwrite`/`NeedsCodepage` 事件（事件带 `prompt` id），然后在条件变量上等；宿主侧 `answer(Reply)`（按最旧一条）或 `answer(id, Reply)`（按事件里的 id）从任意线程应答，`apply_to_all` 由消费方记成会话级策略。三种结局：`Answered` 交付应答、`TimedOut` 交回调用层执行各自的回退（冲突→跳过、代码页→最佳猜测、密码→该条目失败）、`Cancelled`。**超时由宿主决定**：`Gate` 构造参数 0 表示交互式无限等，正数表示无人值守的截止时间；机制本身不发明默认答案，因为每种提问的正确默认值不同。`dismiss_all()` 在前端消失时释放等待者（按未应答处理），`cancel()` 是粘滞的：取消后等待者立即返回、后续提问快速失败。解压侧把 `Control` 的状态变化钩到 `Gate::cancel`（`Control::set_waker`），因此停在弹窗上的任务也能在 1 s 内响应取消（FR-EXT-05）；`Started` 事件先于第一个提问发出，前端不会收到无主的问题。密码只存在于 `Answer`，事件只带条目名与错误码（不变量 I-4，05 §4）。验证：`utest_interact` 钉住回调内应答、异线程应答、按 id 乱序应答、超时后仍可继续、dismiss、粘滞取消（<1 s）、错误 kind 拒绝、密码不泄入事件，以及解压端到端三例（异步 `answer` 的 `apply_to_all` 抑制后续提问、宿主指定的代码页落到磁盘、停在提问上的任务被取消）。密码提问的生产者（加密 reader）属 T2.1，本层只提供通道。
 
 ## 6 I/O 与临时空间（SRS §7.4）
 

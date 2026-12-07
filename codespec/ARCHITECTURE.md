@@ -40,13 +40,13 @@ Shell 扩展运行在第三方进程内，约束其稳定性预算：`azshext.dl
 引擎向上以事件流上报（`az::EventStream`，与 aurora 事件流契约同构语义但独立定义，aurora:specification/01-core.md §7）：
 
 ```cpp
-enum class AzEventKind { Started, Progress, ItemDone, Warning, Error, NeedsPassword, NeedsOverwrite, Finished, Cancelled };
+enum class AzEventKind { Started, Progress, ItemDone, Warning, Error, NeedsPassword, NeedsOverwrite, NeedsCodepage, Finished, Cancelled };
 struct AzEvent { AzEventKind kind; uint64_t task_id; double done, total; // 字节进度
-                 std::wstring item; AzErrorCode code; /*…*/ };
+                 std::string item; AzErrorCode code; uint64_t prompt; /*…*/ };
 using AzSubscriber = std::function<void(const AzEvent&)>;   // 线程：引擎侧线程，接收方自行回投
 ```
 
-`NeedsPassword` / `NeedsOverwrite` 为**反向交互事件**：任务挂起在该条目，上层应答（`az_task_answer`）后继续；GUI 弹密码框/覆盖对话框、CLI 走交互提示或按 `-n/--yes` 与 `--overwrite` 策略自动应答、非交互无应答即按退出码 1 跳过。这一机制同时服务 FR-EXT-03/09 与 FR-CLI 规则四。
+`NeedsPassword` / `NeedsOverwrite` / `NeedsCodepage` 为**反向交互事件**（`prompt` 是本次提问的 id，应答时原样带回）：任务挂起在该条目，上层应答（`az_task_answer`）后继续；GUI 弹密码框/覆盖对话框、CLI 走交互提示或按 `-n/--yes` 与 `--overwrite` 策略自动应答、非交互无应答即按退出码 1 跳过。这一机制同时服务 FR-EXT-03/09 与 FR-CLI 规则四。
 
 ### 3.2 azapi（C ABI）
 

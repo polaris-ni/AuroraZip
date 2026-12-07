@@ -77,6 +77,7 @@ add_library(az_core STATIC
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
         src/core/extract/extract.cpp
+        src/core/interact/interact.cpp
         src/core/codepage/codepage.cpp
         src/core/io/path.cpp
         src/core/io/stream.cpp
@@ -222,6 +223,14 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_io PRIVATE az_core)
     target_compile_definitions(utest_io PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/io")
     add_test(NAME utest_io COMMAND utest_io)
+
+    add_executable(utest_interact tests/utest_interact.cpp)
+    target_link_libraries(utest_interact PRIVATE az_core)
+    target_compile_definitions(utest_interact PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/interact")
+    add_test(NAME utest_interact COMMAND utest_interact)
+    # Concurrency case: a broken cancel path would park a worker forever, so the test is
+    # bounded instead of letting CI sit on it.
+    set_tests_properties(utest_interact PROPERTIES TIMEOUT 60)
 
     # Reverse direction for the update modes: the rewritten archives must decode
     # byte-exactly in libarchive (and python zipfile for zip), empty ones included.

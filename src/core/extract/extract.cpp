@@ -261,10 +261,37 @@ void emit(EventStream *stream, AzEventKind kind, std::uint64_t task, double done
 /// @brief What the conflict policy machine decided for one entry.
 enum class Choice : std::uint8_t { Write = 0, Skip, Rename };
 
+/// @brief One conflict outcome plus why it had to fall back.
+struct Decision {
+    Choice choice = Choice::Skip;
+    bool unanswered = false;  ///< no host could answer: the caller warns once
+    bool cancelled = false;   ///< the task was cancelled while parked on the prompt
+};
+
+/// @brief Map a host reply onto the policy it selects.
+/// @param kind Reply kind accepted for an overwrite prompt.
+/// @return Matching policy; Skip for anything that cannot occur.
+auto policy_of(interact::AnswerKind kind) noexcept -> Policy {
+    switch (kind) {
+    case interact::AnswerKind::Overwrite:
+        return Policy::Overwrite;
+    case interact::AnswerKind::Rename:
+        return Policy::Rename;
+    case interact::AnswerKind::KeepNewer:
+        return Policy::KeepNewer;
+    case interact::AnswerKind::Skip:
+    case interact::AnswerKind::Password:
+    case interact::AnswerKind::Codepage:
+        break;
+    }
+    return Policy::Skip;
+}
+
 /// @brief Conflict resolution state: policy, session answer, asker, diagnostics.
 class Decider {
   public:
-    Decider(Policy policy, Asker asker) : policy_(policy), asker_(std::move(asker)) {}
+    Decider(Policy policy, Asker asker, interact::Gate *gate)
+        : policy_(policy), asker_(std::move(asker)), gate_(gate) {}
 
     /// @brief Effective policy, honouring an "apply to all" answer.
     /// @return The policy in force for this conflict.
@@ -275,42 +302,67 @@ class Decider {
     [[nodiscard]] auto has_session() const -> bool { return session_.has_value(); }
 
     /// @brief Resolve one conflict.
-    /// @param conflict Entry/target/mtime triple handed to the asker.
-    /// @return What to do, plus whether the asker could not be consulted.
-    auto decide(const Conflict &conflict) -> std::pair<Choice, bool> {
+    ///
+    /// Two host shapes share one policy machine: a gate parks the task and accepts an
+    /// answer from any thread (01 §5), while `Asker` answers synchronously inside the
+    /// calling thread. With neither attached the entry is skipped and the caller warns
+    /// once -- the engine never blocks on a dialog nobody can see.
+    /// @param conflict Entry/target/mtime triple handed to the host.
+    /// @return What to do, plus whether the host was missing or the task was cancelled.
+    auto decide(const Conflict &conflict) -> Decision {
         Policy effective = policy();
         if (effective == Policy::Ask) {
-            if (!asker_) {
-                return {Choice::Skip, true};
-            }
-            const Answer answer = asker_(conflict);
-            effective = answer.policy == Policy::Ask ? Policy::Skip : answer.policy;
-            if (answer.apply_to_all) {
-                session_ = effective;
+            if (gate_ != nullptr) {
+                const interact::Reply reply = gate_->ask(interact::Question{
+                    .kind = interact::Prompt::Overwrite,
+                    .item = conflict.entry,
+                    .target = conflict.target,
+                    .entry_mtime = conflict.entry_mtime,
+                    .existing_mtime = conflict.existing_mtime,
+                });
+                if (reply.outcome == interact::Outcome::Cancelled) {
+                    return Decision{.choice = Choice::Skip, .cancelled = true};
+                }
+                if (!reply.answered()) {
+                    return Decision{.choice = Choice::Skip, .unanswered = true};
+                }
+                effective = policy_of(reply.answer.kind);
+                if (reply.answer.apply_to_all) {
+                    session_ = effective;
+                }
+            } else if (asker_) {
+                const Answer answer = asker_(conflict);
+                effective = answer.policy == Policy::Ask ? Policy::Skip : answer.policy;
+                if (answer.apply_to_all) {
+                    session_ = effective;
+                }
+            } else {
+                return Decision{.choice = Choice::Skip, .unanswered = true};
             }
         }
         switch (effective) {
             case Policy::Skip:
-                return {Choice::Skip, false};
+                return Decision{.choice = Choice::Skip};
             case Policy::Rename:
-                return {Choice::Rename, false};
+                return Decision{.choice = Choice::Rename};
             case Policy::KeepNewer:
                 // Unknown source time cannot be proved older, so it replaces: losing an
                 // entry because a container stores no mtime is worse than a rewrite.
                 if (conflict.entry_mtime != 0 && conflict.entry_mtime <= conflict.existing_mtime) {
-                    return {Choice::Skip, false};
+                    return Decision{.choice = Choice::Skip};
                 }
-                return {Choice::Write, true};
+                return Decision{.choice = Choice::Write};
             case Policy::Overwrite:
             case Policy::Ask:
             default:
-                return {Choice::Write, false};
+                return Decision{.choice = Choice::Write};
         }
     }
 
   private:
     Policy policy_;
     Asker asker_;
+    interact::Gate *gate_;
     std::optional<Policy> session_;
 };
 
@@ -321,19 +373,30 @@ class Extractor {
         : reader_(&reader),
           request_(&request),
           entries_(std::move(entries)),
-          decider_(request.options.policy, request.options.ask) {}
+          decider_(request.options.policy, request.options.ask, request.options.gate) {}
 
     /// @brief Walk every entry, isolating failures.
     /// @return Success; per-entry errors live in the report.
     auto run() -> Result<Report> {
-        resolve_names();
+        // Started goes out before any prompt: a front-end must know which task is asking
+        // before it can put the question in that task's context. The denominator is only
+        // known after layout planning, hence 0 here ("unknown") and the real total on the
+        // progress ticks that follow.
+        emit(request_->events, AzEventKind::Started, request_->task_id, 0, 0, {}, AzErrorCode::Unknown,
+             "extracting " + std::string{format::slug(request_->format)});
+        if (auto named = resolve_names(); !named) {
+            if (named.error().code == AzErrorCode::CancelledByUser) {
+                report_.cancelled = true;
+                emit(request_->events, AzEventKind::Cancelled, request_->task_id, done_, total_, {},
+                     named.error().code, named.error().message);
+                return Result<Report>::success(std::move(report_));
+            }
+            return Result<Report>::failure(named.error());
+        }
         auto planned = plan();
         if (!planned) {
             return Result<Report>::failure(planned.error());
         }
-        emit(request_->events, AzEventKind::Started, request_->task_id, 0, total_, {}, AzErrorCode::Unknown,
-             "extracting " + std::string{format::slug(request_->format)});
-
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             if (auto ready = checkpoint(); !ready) {
                 report_.cancelled = true;
@@ -344,6 +407,13 @@ class Extractor {
             extract_entry(i, entries_[i]);
             report_.bytes_written = static_cast<std::uint64_t>(done_);
             emit(request_->events, AzEventKind::Progress, request_->task_id, done_, total_, {});
+            if (report_.cancelled) {
+                // The prompt or a block boundary observed the cancel; stop here instead of
+                // opening one more entry, and let the caller see an explicit Cancelled.
+                emit(request_->events, AzEventKind::Cancelled, request_->task_id, done_, total_, {},
+                     AzErrorCode::CancelledByUser, "extract: cancelled by the user");
+                break;
+            }
         }
         if (!report_.cancelled) {
             emit(request_->events, AzEventKind::Finished, request_->task_id, done_, total_, {},
@@ -362,7 +432,7 @@ class Extractor {
     /// below the confidence threshold the best candidate is still used -- a non-interactive
     /// run must make progress -- and the report carries the ambiguity so the caller can
     /// offer the choice (TASK.md T1.14 owns the prompt itself).
-    void resolve_names() {
+    auto resolve_names() -> Result<void> {
         std::vector<az::codepage::Sample> samples;
         samples.reserve(entries_.size());
         for (const auto &entry : entries_) {
@@ -372,8 +442,36 @@ class Extractor {
         report_.name_codepage = detected.cp == 0 ? az::codepage::kUtf8 : detected.cp;
         report_.name_confidence = detected.confidence;
         report_.name_ambiguous = detected.ambiguous();
+        if (report_.name_ambiguous && request_->options.gate != nullptr) {
+            // Below the threshold the host may know better, so park the task and ask
+            // (01 §5). The guess stays in the report until an answer replaces it, which
+            // makes a timeout cost nothing beyond the warning below.
+            const interact::Reply reply = request_->options.gate->ask(interact::Question{
+                .kind = interact::Prompt::Codepage,
+                .item = request_->archive,
+                .suggested_codepage = report_.name_codepage,
+                .confidence = report_.name_confidence,
+                .code = AzErrorCode::JobspecInvalid,
+            });
+            if (reply.outcome == interact::Outcome::Cancelled) {
+                return Result<void>::failure(make_error(AzErrorCode::CancelledByUser, "extract: cancelled by the user"));
+            }
+            if (reply.answered()) {
+                unsigned chosen = 0;
+                if (az::codepage::parse(reply.answer.payload, chosen) && chosen != 0) {
+                    report_.name_codepage = chosen;
+                    report_.name_confidence = 1.0;
+                    report_.name_ambiguous = false;
+                } else {
+                    emit(request_->events, AzEventKind::Warning, request_->task_id, 0.0, 0.0, {},
+                         AzErrorCode::JobspecInvalid,
+                         "unrecognised answer \"" + reply.answer.payload + "\"; keeping " +
+                             az::codepage::slug(report_.name_codepage));
+                }
+            }
+        }
         if (report_.name_codepage == az::codepage::kUtf8) {
-            return;
+            return Result<void>::success();
         }
         for (auto &entry : entries_) {
             if (entry.name_utf8) {
@@ -391,6 +489,7 @@ class Extractor {
                      std::to_string(static_cast<int>(report_.name_confidence * 100.0)) +
                      "%), pass --codepage=<cp> to override");
         }
+        return Result<void>::success();
     }
 
     /// @brief Resolve the destination root and the wrapper prefix.
@@ -485,14 +584,18 @@ class Extractor {
                                     .target = to_utf8(target),
                                     .entry_mtime = entry.mtime,
                                     .existing_mtime = disk_mtime(target)};
-            const auto [resolved, unanswered] = decider_.decide(conflict);
-            if (unanswered && !warned_no_asker_) {
+            const Decision decided = decider_.decide(conflict);
+            if (decided.cancelled) {
+                report_.cancelled = true;
+                return;
+            }
+            if (decided.unanswered && !warned_no_asker_) {
                 warned_no_asker_ = true;
                 emit(request_->events, AzEventKind::Warning, request_->task_id, done_, total_,
                      entry.path, AzErrorCode::JobspecInvalid,
                      "conflict policy is ask but no answer channel is attached; skipping conflicts");
             }
-            choice = resolved;
+            choice = decided.choice;
         }
         if (choice == Choice::Skip) {
             ++report_.skipped;
@@ -838,31 +941,70 @@ auto run(const Request &request) -> Result<Report> {
     }
     Request resolved = request;
     resolved.format = format;
+    // A parked prompt must not outlive a cancel (01 §4/§5): the control wakes the gate,
+    // which releases every waiter at once. The hook is removed on the way out so a
+    // caller-owned control never keeps a pointer to a gate that may already be gone.
+    const bool wake_on_cancel = request.control != nullptr && request.options.gate != nullptr;
+    if (wake_on_cancel) {
+        interact::Gate *gate = request.options.gate;
+        request.control->set_waker([gate] { gate->cancel(); });
+    }
     Extractor extractor(reader, resolved, std::move(listed.value()));
-    return extractor.run();
+    auto result = extractor.run();
+    if (wake_on_cancel) {
+        request.control->set_waker({});
+    }
+    return result;
 }
 
 void Control::pause() {
-    const std::scoped_lock lock(mutex_);
-    if (state_ == State::Running) {
-        state_ = State::Paused;
+    std::function<void()> waker;
+    {
+        const std::scoped_lock lock(mutex_);
+        if (state_ == State::Running) {
+            state_ = State::Paused;
+            waker = waker_;
+        }
+    }
+    wake_.notify_all();
+    if (waker) {
+        waker();
     }
 }
 
 void Control::resume() {
-    const std::scoped_lock lock(mutex_);
-    if (state_ == State::Paused) {
-        state_ = State::Running;
+    std::function<void()> waker;
+    {
+        const std::scoped_lock lock(mutex_);
+        if (state_ == State::Paused) {
+            state_ = State::Running;
+            waker = waker_;
+        }
     }
     wake_.notify_all();
+    if (waker) {
+        waker();
+    }
 }
 
 void Control::cancel() {
-    const std::scoped_lock lock(mutex_);
-    if (state_ != State::Cancelled) {
-        state_ = State::Cancelling;
+    std::function<void()> waker;
+    {
+        const std::scoped_lock lock(mutex_);
+        if (state_ != State::Cancelled) {
+            state_ = State::Cancelling;
+            waker = waker_;
+        }
     }
     wake_.notify_all();
+    if (waker) {
+        waker();
+    }
+}
+
+void Control::set_waker(std::function<void()> waker) {
+    const std::scoped_lock lock(mutex_);
+    waker_ = std::move(waker);
 }
 
 auto Control::state() const -> State {

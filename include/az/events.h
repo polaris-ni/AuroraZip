@@ -33,6 +33,7 @@ enum class AzEventKind : int {
     Error,          ///< fatal or per-entry failure
     NeedsPassword,  ///< reverse prompt: task parked on an encrypted entry
     NeedsOverwrite, ///< reverse prompt: task parked on a name conflict
+    NeedsCodepage,  ///< reverse prompt: task parked on an ambiguous entry-name code page
     Finished,       ///< task reached a terminal state
     Cancelled,      ///< task cancelled by the user (exit 255)
 };
@@ -51,6 +52,7 @@ struct AzEvent {
     std::string item;                  ///< UTF-8 entry/path context (never a password)
     AzErrorCode code = AzErrorCode::Unknown;  ///< meaningful for Warning/Error/Needs*
     std::string message;               ///< optional human detail, ASCII-safe source text
+    std::uint64_t prompt = 0;          ///< Needs* prompt id to answer; 0 for other kinds
 };
 
 /// @brief Subscriber callback; invoked on the engine thread that emitted the event.

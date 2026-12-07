@@ -23,6 +23,8 @@ auto to_slug(AzEventKind kind) noexcept -> const char * {
         return "needs-password";
     case AzEventKind::NeedsOverwrite:
         return "needs-overwrite";
+    case AzEventKind::NeedsCodepage:
+        return "needs-codepage";
     case AzEventKind::Finished:
         return "finished";
     case AzEventKind::Cancelled:
@@ -32,14 +34,14 @@ auto to_slug(AzEventKind kind) noexcept -> const char * {
 }
 
 auto EventStream::State::add(AzSubscriber fn) -> std::size_t {
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::scoped_lock lock(mutex_);
     const std::size_t token = next_token_++;
     subs_.emplace_back(token, std::move(fn));
     return token;
 }
 
 void EventStream::State::drop(std::size_t token) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::scoped_lock lock(mutex_);
     for (auto it = subs_.begin(); it != subs_.end(); ++it) {
         if (it->first == token) {
             subs_.erase(it);
@@ -49,7 +51,7 @@ void EventStream::State::drop(std::size_t token) {
 }
 
 auto EventStream::State::snapshot() const -> std::vector<std::pair<std::size_t, AzSubscriber>> {
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::scoped_lock lock(mutex_);
     return subs_;
 }
 

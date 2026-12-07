@@ -5,6 +5,7 @@
 /// because the real runner is still TASK.md T0.3.
 
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,7 +15,7 @@
 
 namespace {
 
-int g_failures = 0;
+int g_failures = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): 断言计数按本测试框架惯例集中一处
 
 void expect(bool condition, const char *what) {
     if (!condition) {
@@ -28,6 +29,7 @@ void expect(bool condition, const char *what) {
 void test_event_slugs() {
     expect(std::string{az::to_slug(az::AzEventKind::NeedsPassword)} == "needs-password", "password slug");
     expect(std::string{az::to_slug(az::AzEventKind::NeedsOverwrite)} == "needs-overwrite", "overwrite slug");
+    expect(std::string{az::to_slug(az::AzEventKind::NeedsCodepage)} == "needs-codepage", "codepage slug");
     expect(std::string{az::to_slug(az::AzEventKind::ItemDone)} == "item-done", "item slug");
     expect(std::string{az::to_slug(az::AzEventKind::Cancelled)} == "cancelled", "cancelled slug");
 }
@@ -36,8 +38,8 @@ void test_fan_out() {
     az::EventStream stream;
     std::vector<std::string> a;
     std::vector<std::string> b;
-    auto sub_a = stream.subscribe([&](const az::AzEvent &e) { a.push_back(std::string{az::to_slug(e.kind)}); });
-    auto sub_b = stream.subscribe([&](const az::AzEvent &e) { b.push_back(std::string{az::to_slug(e.kind)}); });
+    auto sub_a = stream.subscribe([&](const az::AzEvent &e) { a.emplace_back(az::to_slug(e.kind)); });
+    auto sub_b = stream.subscribe([&](const az::AzEvent &e) { b.emplace_back(az::to_slug(e.kind)); });
 
     az::AzEvent started;
     started.kind = az::AzEventKind::Started;
@@ -89,7 +91,10 @@ void test_manual_unsubscribe_and_move() {
     {
         auto owner = stream.subscribe([&](const az::AzEvent &) { ++second; });
         auto moved = std::move(owner);
-        expect(moved.valid() && !owner.valid(), "move transfers ownership");
+        // Only the moved-to handle is inspected: reading the moved-from one would be a
+        // use-after-move, and the count below already proves the token moved with it.
+        expect(moved.valid(), "move transfers ownership");
+        expect(stream.subscriber_count() == 1, "the moved-to handle is the only registration");
         stream.emit(az::AzEvent{});
         expect(second == 1, "moved-to handle still subscribed");
     }
@@ -145,7 +150,7 @@ void test_level_and_channel_filters() {
     az::log::Logger::instance().reset();
     std::vector<std::string> seen;
     const uint64_t token = az::log::Logger::instance().add_sink(
-        [&](const az::log::Record &r) { seen.push_back(std::string{az::log::to_slug(r.level)}); });
+        [&](const az::log::Record &r) { seen.emplace_back(az::log::to_slug(r.level)); });
 
     az::log::Logger::instance().set_min_level(az::log::Level::Warn);
     az::log::debug(az::log::Channel::Task, "dropped debug");
@@ -180,7 +185,7 @@ void test_error_record_carries_slug() {
     az::log::Logger::instance().write_error(err, az::log::Channel::Crypto, 9);
     expect(seen.size() == 1, "write_error emits one record");
     if (!seen.empty()) {
-        expect(seen[0].rfind("crypto-wrong-password: ", 0) == 0, "slug prefixes the message");
+        expect(seen[0].starts_with("crypto-wrong-password: "), "slug prefixes the message");
         expect(seen[0].find("retype the password") != std::string::npos, "suggestion included");
     }
     az::log::Logger::instance().remove_sink(token);
@@ -209,7 +214,7 @@ void test_file_sink() {
     az::log::info(az::log::Channel::Task, "written after close must not reach the file");
 
     std::FILE *check = nullptr;
-#if defined(_WIN32)
+#ifdef _WIN32
     fopen_s(&check, path.c_str(), "rb");
 #else
     check = std::fopen(path.c_str(), "rb");
@@ -234,16 +239,21 @@ void test_file_sink() {
 /// @brief Test entry.
 /// @return Number of failed assertions.
 auto main() -> int {
-    test_event_slugs();
-    test_fan_out();
-    test_unsubscribe();
-    test_manual_unsubscribe_and_move();
-    test_emit_reentrancy();
+    try {
+        test_event_slugs();
+        test_fan_out();
+        test_unsubscribe();
+        test_manual_unsubscribe_and_move();
+        test_emit_reentrancy();
 
-    test_log_slugs_and_format();
-    test_level_and_channel_filters();
-    test_error_record_carries_slug();
-    test_file_sink();
+        test_log_slugs_and_format();
+        test_level_and_channel_filters();
+        test_error_record_carries_slug();
+        test_file_sink();
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "FAIL: unexpected exception: %s\n", error.what());
+        ++g_failures;
+    }
 
     if (g_failures == 0) {
         std::printf("utest_events: all checks passed\n");

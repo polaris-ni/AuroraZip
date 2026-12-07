@@ -40,6 +40,7 @@
 #include "az/events.h"
 #include "az/format/archive.h"
 #include "az/format/format.h"
+#include "az/interact.h"
 
 namespace az::extract {
 
@@ -104,10 +105,19 @@ class Control {
     /// @return Success when the worker may continue, CancelledByUser when it must stop.
     [[nodiscard]] auto checkpoint() -> Result<void>;
 
+    /// @brief Register a hook invoked whenever the state changes (pause/resume/cancel).
+    ///
+    /// Runs outside the control's lock and must not block. A task uses it to wake threads
+    /// that are parked somewhere other than `checkpoint()` -- a reverse-interaction prompt
+    /// is the case that matters (01 §5): cancel must reach a task waiting for a human.
+    /// @param waker Callback; an empty function removes the hook.
+    void set_waker(std::function<void()> waker);
+
   private:
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     State state_ = State::Running;
+    std::function<void()> waker_;
 };
 
 /// @brief One same-name conflict handed to the asker.
@@ -135,7 +145,8 @@ struct Options {
     Mode mode = Mode::Smart;             ///< layout
     Policy policy = Policy::Ask;         ///< conflict policy
     std::string out_dir;                 ///< "" = the archive's own directory
-    Asker ask;                           ///< null = nobody can answer: skip + warning
+    Asker ask;                           ///< synchronous host: answers on the spot
+    interact::Gate *gate = nullptr;      ///< asynchronous host: parks the task (01 §5)
     PasswordRef password = nullptr;      ///< entry decryption (T2.1 fills this in)
     unsigned codepage = 0;               ///< `--codepage`; 0 = resolve per archive (01 §7)
 };
