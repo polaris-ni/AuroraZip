@@ -5,8 +5,7 @@ cmake-build-*/
 
 # 本地环境与 IDE
 .claude/settings.local.json
-.idea/workspace.xml
-.idea/tasks.xml
+.idea/
 .vs/
 *.user
 

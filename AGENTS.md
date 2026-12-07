@@ -72,5 +72,6 @@ ctest --test-dir build         # 全量测试 + check_* 门禁
 12. **引用须可达且随仓库分发**：文档引用写仓库相对路径+章节锚点；禁引 `build*/`、`*.draft.md`、本机绝对路径（aurora 框架路径除外，须在 §4 表中登记）；未落地事项标「计划/待定」。
 13. **third_party 不许修改**：需要补丁时写入 `third_party/overlay/<pkg>/` 并在 SBOM 登记；许可变更（unRAR 条款、LGPL 边界）必须法务复核后才可合入。
 14. **触及设计基线的改动先写提案**：动 JobSpec Schema、分层边界、CLI 保留字或性能门槛前，在 `codespec/changes/<语义短名>/proposal.md` 写清动机、变更内容、验收判据与回写落点，评审通过后落码；日常小修不需要。
+15. **Aurora 框架 BUG / 缺口只记录不擅修**：aurora 为外部依赖，可能存在缺陷或能力缺口。编写 AuroraZip 过程中一旦发现（API 行为与文档不符、崩溃、性能异常、缺失能力等），须**及时**登记到 `docs/aurora-issues.md`（逐条写：发现日期、现象与复现要点、影响的 AuroraZip 模块、临时绕行方案、「计划/待定」状态），并在对应代码处以注释引用条目编号；**不得擅自修改 aurora 仓库源码修复**，框架侧修复由 aurora 仓库自身流程处理。
 
 > 进度与验收的事实来源：SPEC.md（需求）→ codespec/（设计）→ TRACEABILITY.md（对应）→ TASK.md（推进）。任何一处与代码冲突，先修文档再动工。
