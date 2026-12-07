@@ -8,11 +8,11 @@
 | 需求 | 优先级 | 设计落点 | 验证要点 |
 | --- | --- | --- | --- |
 | FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02、§3.1 7z SDK 双轨 | 与 7-Zip 交叉互解 golden 对：LZMA1 单流（`tests/corpus/lzma1_py_200000.lzma`，`utest_lzma`）；7z 读侧（`tests/corpus/sevenz_la_4files.7z`，`utest_7z` 逐条目字节/CRC/元数据断言）；7z 写侧（`utest_7z` 全 codec × solid 自读回环 + `tools/check_7z_libarchive.py` 用 libarchive 反向逐字节比对）；zip 读写（`tests/corpus/zip_py_5files.zip`，`utest_zip` + `tools/check_zip_interop.py` 用 libarchive 与 Python zipfile 双解析器反向逐字节比对）；tar 读写（`tests/corpus/tar_la_*.tar`，`utest_tar` + `tools/check_tar_interop.py`）；gz/bz2/xz/zst 单流（`tests/corpus/streams_*`，`utest_streams` + `tools/check_streams_interop.py`）。br/lz4 单流创建待 FR-FMT-08 |
-| FR-FMT-02 bz2/zip/7z 分卷创建 | P1 | 01 §2、§8 分卷 | 竞品解包互操作（表 8-1） |
+| FR-FMT-02 bz2/zip/7z 分卷创建 | P1 | 01 §2、§8 分卷 | `az::io::split` 把单档滚切成 `name.001…`（片大小参数化、重跑清旧尾），适用于 7z/tar/单流的透明切分；`check_volume_interop` 用 Python 校验「非末片等长 + 拼接字节等于原档 + libarchive 可解拼接体」。zip 多盘分卷明确拒绝（需 EOCD 盘号/按盘偏移，属容器写侧），留待写侧支持；7-Zip 原生 `.001` 解包的竞品实测待 T8 矩阵机 |
 | FR-FMT-03 SFX 创建 | P1 | 01 §8 SFX、04 §5 平台限定 | Win10/11 双击演练 |
 | FR-FMT-04 RAR 解压 | P0 | 01 §2（无 writer，结构约束）、05 §1 | 注册期 writer 拒绝断言（`tests/utest_format.cpp`）+ unRAR 合规扫描 + WinRAR7 样本 |
 | FR-FMT-05 宽解压集 | P0 | 01 §2 reader 注册表 | 注册表 caps 一致性断言（同上）+ 附录 A 逐项抽样 |
-| FR-FMT-06 分卷解压 | P0 | 01 §8 VolumeStream | .001/.z01 首卷与主文件双入口 |
+| FR-FMT-06 分卷解压 | P0 | 01 §8 VolumeStream | `az::io::discover` 接受首卷 `.001` 与主文件名双入口，编号缺口报 `io-volume-missing`（末片缺失与更短档案不可区分，靠容器校验兜底）；解压前把多卷合并到任务临时目录再交现有 reader，`VolumeReader` 另提供流式跨卷读。`.z01`/`.z02` 入口暂拒绝（多盘 zip 需按盘偏移）。`utest_io` 端到端：切分 → 双入口解压 → 缺中卷中止；`check_volume_interop` 外部校验分片契约 |
 | FR-FMT-07 ZIP64+UTF-8 | P0 | 01 §8、§7 | 写侧按需 ZIP64 升级（尺寸 4 GiB/条目数 65535/偏移阈值触发 EOCD64 对）；UTF-8 标志位（`zip_py_5files.zip` 非 ASCII 名 + `utest_zip` 断言）；tar 侧长名/非 ASCII 名走 PAX `path`（`tar_la_pax_6files.tar` + `utest_tar`）；4 GB 级大档实档用例待 T8 互操作矩阵 |
 | FR-FMT-08 zstd/lz4/brotli 单流解压 | P1 | 01 §3.1 双轨 | zst 单流读写已随 T1.5 落地（`tests/corpus/streams_la_delta.bin.zst`，`utest_streams` + `check_streams_interop`，bsdtar/libzstd 交叉）；lz4/br 单流待后续批次，官方参考实现交叉 |
 | FR-CMP-01 级别 1–9+预设 | P0 | 01 §3.2 参数表 | 各 writer `level` 校验 + 越界拒绝（utest_7z/utest_zip）；与 7-Zip 档位对齐断言待 T8 基准 |

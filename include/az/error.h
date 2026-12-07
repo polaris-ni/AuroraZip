@@ -28,6 +28,7 @@ enum class AzErrorCode : int {
     IoVolumeMissing,         ///< split volume neighbour not found
     IoDiskFull,              ///< pre-flight space check failed
     IoPathTooLong,           ///< path exceeds the supported limit
+    IoCloudPlaceholder,      ///< a cloud placeholder would have to hydrate before reading
     EngineNotImplemented,    ///< skeleton stage: capability not built yet
     OutOfMemory,             ///< dict x threads over allocation (exit 8)
     CancelledByUser,         ///< user cancel (exit 255)

@@ -31,6 +31,9 @@
 
 #include "az/codepage.h"
 #include "az/format/registry.h"
+#include "az/io/path.h"
+#include "az/io/tempdir.h"
+#include "az/io/volume.h"
 
 namespace az::extract {
 namespace {
@@ -414,10 +417,18 @@ class Extractor {
         }
         report_.root = to_utf8(root_);
         prefix_ = plan_prefix(entries_, request_->options.mode, request_->archive);
+        std::int64_t largest = 0;
         for (const auto &entry : entries_) {
             if (entry.size > 0) {
                 total_ += static_cast<double>(entry.size);
+                largest = std::max(largest, entry.size);
             }
+        }
+        // Pre-flight (01 §6): the run cannot succeed if even the biggest single entry does
+        // not fit. A full-output estimate is the compression task's business, not this one.
+        auto space = io::ensure_space(report_.root, static_cast<std::uint64_t>(largest));
+        if (!space) {
+            return Result<void>::failure(space.error());
         }
         return Result<void>::success();
     }
@@ -773,9 +784,36 @@ auto rename_candidate(const std::string &name, unsigned attempt) -> std::string 
 }
 
 auto run(const Request &request) -> Result<Report> {
+    // Entry points may be a volume set (a.7z.001 or the base name). Readers take one path,
+    // so a multi-part set is joined into a task temp file first; TASK.md T1.13 owns both
+    // halves of that contract.
+    auto discovered = io::discover(request.archive);
+    if (!discovered) {
+        return Result<Report>::failure(discovered.error());
+    }
+    std::unique_ptr<io::TempDir> scratch;
+    std::string open_path = request.archive;
+    if (discovered.value().parts.size() > 1) {
+        auto temp = io::TempDir::create(io::temp_root(), request.task_id);
+        if (!temp) {
+            return Result<Report>::failure(temp.error());
+        }
+        scratch = std::move(temp.value());
+        open_path = scratch->path() + "/joined";
+        auto joined = io::join(discovered.value(), open_path);
+        if (!joined) {
+            return Result<Report>::failure(joined.error());
+        }
+    }
+    if (io::placeholder_state(open_path) != io::Placeholder::No) {
+        emit(request.events, AzEventKind::Warning, request.task_id, 0.0, 0.0, request.archive,
+             AzErrorCode::IoCloudPlaceholder,
+             "the archive is a cloud placeholder; reading it may block while it is downloaded");
+    }
+
     Format format = request.format;
     if (format == Format::Unknown) {
-        format = format::probe(read_header(request.archive), request.archive);
+        format = format::probe(read_header(open_path), open_path);
     }
     if (format == Format::Unknown) {
         return Result<Report>::failure(make_error(AzErrorCode::FormatUnsupported,
@@ -783,7 +821,7 @@ auto run(const Request &request) -> Result<Report> {
                                                   "pass -f/--format or check the file extension"));
     }
     format::OpenOptions options;
-    options.path = request.archive;
+    options.path = open_path;
     auto opened = format::FormatRegistry::instance().open_reader(format, options);
     if (!opened) {
         return Result<Report>::failure(opened.error());

@@ -78,6 +78,10 @@ add_library(az_core STATIC
         src/core/update/update.cpp
         src/core/extract/extract.cpp
         src/core/codepage/codepage.cpp
+        src/core/io/path.cpp
+        src/core/io/stream.cpp
+        src/core/io/volume.cpp
+        src/core/io/tempdir.cpp
         src/core/fs/listfile.cpp
         src/core/fs/enumerate.cpp
         src/core/format/format.cpp
@@ -214,6 +218,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_codepage PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/codepages")
     add_test(NAME utest_codepage COMMAND utest_codepage)
 
+    add_executable(utest_io tests/utest_io.cpp)
+    target_link_libraries(utest_io PRIVATE az_core)
+    target_compile_definitions(utest_io PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/io")
+    add_test(NAME utest_io COMMAND utest_io)
+
     # Reverse direction for the update modes: the rewritten archives must decode
     # byte-exactly in libarchive (and python zipfile for zip), empty ones included.
     if (AZ_PYTHON)
@@ -239,6 +248,15 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_codepage_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/codepages")
         set_tests_properties(check_codepage_interop PROPERTIES DEPENDS utest_codepage)
+    endif ()
+
+    # Volume sets: python checks the parts are a faithful byte split of the archive, which
+    # is what a `.001` set means to every other tool.
+    if (AZ_PYTHON)
+        add_test(NAME check_volume_interop
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_volume_interop.py"
+                         "${CMAKE_BINARY_DIR}/interop/io")
+        set_tests_properties(check_volume_interop PROPERTIES DEPENDS utest_io)
     endif ()
 
     add_executable(utest_tar tests/utest_tar.cpp)

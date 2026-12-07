@@ -124,6 +124,7 @@ public:
 
 - 读写均经 4 MB 环形缓冲 + 顺序预读；网络路径（UNC）自动降并发并提示 OneDrive 按需文件（`io-cloud-placeholder`，NFR-COM）。
 - 临时目录 `%TEMP%\AuroraZip\{taskid}\`（可配）；启动时清扫孤儿目录（持有互斥锁的除外）；空间预检 = 估算输出 + 最大单文件解压展开；加密任务临时文件任务结束即覆写清零（FR-SEC-07 的默认子集）。
+- **I/O 层已落地形态**（TASK.md T1.13）：`include/az/io/{path,stream,volume,tempdir}.h` + `src/core/io/`。路径：UTF-8 ↔ 原生走 `to_path`/`to_utf8`（`u8string` 构造，不经 ANSI 代码页），Win32 超过 248 字符或以空格/点结尾的绝对路径加 `\\?\` 前缀（已是扩展路径则不动），UNC 判定与「网络目标并发钳到 1」（`effective_threads`，已接在 `update::apply` 的 `CreateOptions.threads` 上），云占位文件按 `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`/`OFFLINE` 识别并在解压前发一条 `Warning`（错误码 `io-cloud-placeholder`）。缓冲：`FileReader`（4 MB 窗口，满足 `ByteReader`，`update` 的磁盘输入已改走它）与 `FileWriter`（4 MB 窗口，供分卷滚动用），均以 `span` 传参避免指针算术。分卷（FR-FMT-02/06）：`split()` 把单档滚切成 `name.001…`（每片不超过指定字节数，末片为余量，重跑先清旧尾），`discover()` 接受「首卷 `.001`」与「主文件名」两个入口，编号出现缺口即 `io-volume-missing`（末片丢失无法与更短的档案区分，交给容器 CRC 兜底，已如实记入 TRACEABILITY）；`join()` 与 `VolumeReader` 分别提供落盘合并与流式跨卷读。解压路径在打开容器前 `discover`，多卷时合并到任务临时目录（reader 至今按路径打开，这是 T1.13 的取舍：代价为等长临时空间，后续 reader 接受字节源即可去掉）。临时空间：`TempDir` 以独占锁文件（Win `CreateFileW` 共享模式 0 / POSIX `flock`）区分在跑任务与孤儿，`sweep_orphans()` 启动清扫、`ensure_space()` 预检（解压按最大单条目）、`wipe_file()` 零覆写后删除。分卷的显式拒绝：zip 字节切分与 `.z01` 入口（多盘 zip 的 EOCD 需盘号与按盘偏移，属容器写侧能力）返回 `format-unsupported`，不产出别的工具读不了的碎片。
 
 ## 7 文件名代码页处理（FR-EXT-04 / SRS §7.2）
 

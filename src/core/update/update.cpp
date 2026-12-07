@@ -30,6 +30,8 @@
 #endif
 
 #include "az/format/registry.h"
+#include "az/io/path.h"
+#include "az/io/stream.h"
 
 namespace az::update {
 namespace {
@@ -226,41 +228,6 @@ class SinkReader final : public format::ByteReader {
     std::optional<Error> failure_;
 };
 
-/// @brief Writer-side source over one file on disk.
-class FileReader final : public format::ByteReader {
-  public:
-    FileReader(const FileReader &) = delete;
-    auto operator=(const FileReader &) -> FileReader & = delete;
-    FileReader(FileReader &&) = delete;
-    auto operator=(FileReader &&) -> FileReader & = delete;
-
-    explicit FileReader(const std::string &path) : file_(std::fopen(path.c_str(), "rb")) {}
-
-    ~FileReader() override {
-        if (file_ != nullptr) {
-            std::fclose(file_);
-        }
-    }
-
-    [[nodiscard]] auto is_open() const -> bool { return file_ != nullptr; }
-
-    auto read(std::uint8_t *out, std::size_t want, std::size_t &got) -> Result<void> override {
-        got = std::fread(out, 1, want, file_);
-        bytes_read_ += got;
-        if (got < want && std::ferror(file_) != 0) {
-            return Result<void>::failure(
-                make_error(AzErrorCode::IoDiskFull, "update: read failed on the input file", "check the file is readable"));
-        }
-        return Result<void>::success();
-    }
-
-    [[nodiscard]] auto bytes_done() const -> std::uint64_t { return bytes_read_; }
-
-  private:
-    std::FILE *file_ = nullptr;
-    std::uint64_t bytes_read_ = 0;
-};
-
 /// @brief Payload-free entry (directories) handed to a writer.
 auto write_empty(IArchiveWriter &writer, const EntryInfo &info) -> Result<std::uint64_t> {
     auto empty = format::make_memory_reader({});
@@ -320,17 +287,17 @@ auto write_from_input(IArchiveWriter &writer, const Input &input) -> Result<std:
         }
         return Result<std::uint64_t>::success(static_cast<std::uint64_t>(input.link_target.size()));
     }
-    FileReader source(input.path);
-    if (!source.is_open()) {
-        return Result<std::uint64_t>::failure(make_error(AzErrorCode::IoDiskFull,
-                                                        "update: cannot open input \"" + input.path + "\"",
-                                                        "check the path and the read permission"));
+    // Same 4 MiB window every other pipeline stage sees (TASK.md T1.13); the writer never
+    // knows the bytes arrive through it.
+    auto source = io::FileReader::open(input.path);
+    if (!source) {
+        return Result<std::uint64_t>::failure(source.error());
     }
-    auto added = writer.add(info, source);
+    auto added = writer.add(info, *source.value());
     if (!added) {
         return Result<std::uint64_t>::failure(added.error());
     }
-    return Result<std::uint64_t>::success(source.bytes_done());
+    return Result<std::uint64_t>::success(source.value()->bytes_read());
 }
 
 /// @brief One opened copy source: reader plus its name index.
@@ -467,6 +434,8 @@ auto apply(const Request &request) -> Result<Report> {
         return Result<Report>::failure(resolved.error());
     }
     const Format format = resolved.value();
+    format::CreateOptions create = request.create;
+    create.threads = io::effective_threads(create.threads, request.archive);
     if (!supports_update(format)) {
         return Result<Report>::failure(
             make_error(AzErrorCode::FormatUnsupported,
@@ -573,7 +542,7 @@ auto apply(const Request &request) -> Result<Report> {
     TempFile temp_guard(temp);
     SourceCache sources;
     {
-        auto created = FormatRegistry::instance().create_writer(format, temp, request.create);
+        auto created = FormatRegistry::instance().create_writer(format, temp, create);
         if (!created) {
             return Result<Report>::failure(created.error());
         }

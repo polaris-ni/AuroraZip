@@ -37,6 +37,8 @@ auto to_slug(AzErrorCode code) noexcept -> const char * {
         return "io-disk-full";
     case AzErrorCode::IoPathTooLong:
         return "io-path-too-long";
+    case AzErrorCode::IoCloudPlaceholder:
+        return "io-cloud-placeholder";
     case AzErrorCode::EngineNotImplemented:
         return "engine-not-implemented";
     case AzErrorCode::OutOfMemory:
