@@ -86,4 +86,14 @@ auto can_create(Format format) noexcept -> bool;
 /// @return Success, or FormatUnsupported naming the readable-but-not-writable format.
 [[nodiscard]] auto ensure_creatable(const std::string &format_name) -> Result<void>;
 
+/// @brief Validate that a format name is extract-capable (AZ-CORE-02 read side).
+///
+/// The symmetric guard of `ensure_creatable`: used before a task is scheduled so a
+/// never-readable format reports `format-unsupported` (exit 7) instead of surfacing a
+/// pipeline gap. Unknown and empty names pass through -- the extension fallback and
+/// probe own that decision.
+/// @param format_name Format name from the command line (empty = infer).
+/// @return Success, or FormatUnsupported for a create-only format.
+[[nodiscard]] auto ensure_extractable(const std::string &format_name) -> Result<void>;
+
 }  // namespace az::format

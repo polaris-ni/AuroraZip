@@ -61,10 +61,15 @@ add_library(az_core STATIC
         src/core/version.cpp
         src/core/jobspec.cpp
         src/core/error.cpp
+        src/core/events.cpp
+        src/core/logger.cpp
         src/core/engine.cpp
         src/core/codec/codec.cpp
         src/core/codec/backend_thirdparty.cpp
-        src/core/format/format.cpp)
+        src/core/codec/backend_lzma.cpp
+        src/core/format/format.cpp
+        src/core/format/archive.cpp
+        src/core/format/registry.cpp)
 target_include_directories(az_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(az_core PUBLIC cxx_std_20)
 target_compile_definitions(az_core PUBLIC ${AZ_WINDOWS_DEFINITIONS})
@@ -84,6 +89,10 @@ endif ()
 if (TARGET "${AZ_LZ4_TARGET}")
     target_compile_definitions(az_core PRIVATE AZ_HAVE_LZ4=1)
     target_link_libraries(az_core PRIVATE "${AZ_LZ4_TARGET}")
+endif ()
+if (TARGET "${AZ_7ZSDK_TARGET}")
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_LZMA=1)
+    target_link_libraries(az_core PRIVATE "${AZ_7ZSDK_TARGET}")
 endif ()
 
 add_library(az_pa STATIC src/pa/platform.cpp)
@@ -122,9 +131,23 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_core PRIVATE az_core)
     add_test(NAME utest_core COMMAND utest_core)
 
+    add_executable(utest_events tests/utest_events.cpp)
+    target_link_libraries(utest_events PRIVATE az_core)
+    add_test(NAME utest_events COMMAND utest_events)
+
     add_executable(utest_codec tests/utest_codec.cpp)
     target_link_libraries(utest_codec PRIVATE az_core)
     add_test(NAME utest_codec COMMAND utest_codec)
+
+    add_executable(utest_format tests/utest_format.cpp)
+    target_link_libraries(utest_format PRIVATE az_core)
+    add_test(NAME utest_format COMMAND utest_format)
+
+    add_executable(utest_lzma tests/utest_lzma.cpp)
+    target_link_libraries(utest_lzma PRIVATE az_core)
+    # The golden cross-decode fixture is located relative to the repo root.
+    target_compile_definitions(utest_lzma PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME utest_lzma COMMAND utest_lzma)
 
     add_executable(utest_api tests/utest_api.cpp)
     target_link_libraries(utest_api PRIVATE az_api)

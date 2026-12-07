@@ -548,6 +548,14 @@ auto JobSpec::validate() const -> Result<void> {
             return creatable;
         }
     }
+    // Read-side mirror of the guard above (AZ-CORE-02): a create-only format never
+    // reaches the pipeline as an extract target either.
+    if (action == AzAction::Extract || action == AzAction::ExtractFlat || action == AzAction::List ||
+        action == AzAction::Test || action == AzAction::Info || action == AzAction::Delete) {
+        if (auto extractable = az::format::ensure_extractable(format); !extractable) {
+            return extractable;
+        }
+    }
     if (use_stdin && use_stdout) {
         return Result<void>::failure(
             make_error(AzErrorCode::CliOptionConflict, "--stdin and --stdout cannot both be set"));

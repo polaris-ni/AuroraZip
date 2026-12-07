@@ -24,6 +24,7 @@
 
 #include "az/az_api.h"
 #include "az/jobspec.h"
+#include "az/logger.h"
 #include "az/version.h"
 
 namespace {
@@ -357,6 +358,22 @@ auto real_main(int argc, char **argv) -> int {
 
     az::JobSpec job;
     to_jobspec(invocation.value(), job);
+
+    // Engine log channel (codespec/ARCHITECTURE.md §6): -v raises verbosity,
+    // --log=<file> tees an append-mode file sink for this run.
+    az::log::ScopedFileSink file_sink;
+    if (!job.log_path.empty()) {
+        if (auto opened = file_sink.open(job.log_path); !opened.ok()) {
+            std::fprintf(stderr, "%s: %s\n", az::kCliCommand, opened.error().message.c_str());
+        }
+    }
+    az::log::Logger::instance().set_min_level(job.verbosity >= 2 ? az::log::Level::Debug
+                                           : job.verbosity == 1 ? az::log::Level::Info
+                                                                : az::log::Level::Warn);
+    az::log::Logger::instance().write(az::log::Level::Info, az::log::Channel::Task,
+                                      std::string{"cli start action="} +
+                                          az::JobSpec::action_name(job.action) +
+                                          " archive=" + job.archive);
 
     if (!job.quiet) {
         std::printf("%s\n", az::build_banner().c_str());

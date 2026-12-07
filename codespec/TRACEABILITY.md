@@ -7,11 +7,11 @@
 
 | 需求 | 优先级 | 设计落点 | 验证要点 |
 | --- | --- | --- | --- |
-| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02 | 与 7-Zip 交叉互解 golden 对 |
+| FR-FMT-01 创建 7z/zip/tar/gz/xz/zstd | P0 | 01 §2 AZ-CORE-01/02 | 与 7-Zip 交叉互解 golden 对（LZMA1 语料已入库 `tests/corpus/`，`utest_lzma` 断言） |
 | FR-FMT-02 bz2/zip/7z 分卷创建 | P1 | 01 §2、§8 分卷 | 竞品解包互操作（表 8-1） |
 | FR-FMT-03 SFX 创建 | P1 | 01 §8 SFX、04 §5 平台限定 | Win10/11 双击演练 |
-| FR-FMT-04 RAR 解压 | P0 | 01 §2（无 writer，结构约束）、05 §1 | unRAR 合规扫描 + WinRAR7 样本 |
-| FR-FMT-05 宽解压集 | P0 | 01 §2 reader 注册表 | 附录 A 逐项抽样 |
+| FR-FMT-04 RAR 解压 | P0 | 01 §2（无 writer，结构约束）、05 §1 | 注册期 writer 拒绝断言（`tests/utest_format.cpp`）+ unRAR 合规扫描 + WinRAR7 样本 |
+| FR-FMT-05 宽解压集 | P0 | 01 §2 reader 注册表 | 注册表 caps 一致性断言（同上）+ 附录 A 逐项抽样 |
 | FR-FMT-06 分卷解压 | P0 | 01 §8 VolumeStream | .001/.z01 首卷与主文件双入口 |
 | FR-FMT-07 ZIP64+UTF-8 | P0 | 01 §8、§7 | 4GB/65535 条目用例 |
 | FR-FMT-08 zstd/lz4/brotli 单流解压 | P1 | 01 §3.1 双轨 | 官方参考实现交叉 |

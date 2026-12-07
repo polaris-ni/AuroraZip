@@ -229,4 +229,23 @@ auto ensure_creatable(const std::string &format_name) -> Result<void> {
     return Result<void>::success();
 }
 
+auto ensure_extractable(const std::string &format_name) -> Result<void> {
+    if (format_name.empty()) {
+        return Result<void>::success();  // probe/extension fallback decides for this run
+    }
+    Format format = Format::Unknown;
+    if (!from_slug(format_name, format)) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "unknown format \"" + format_name + "\"",
+                       "supported: 7z, zip, tar, gz, bz2, xz, zst, rar"));
+    }
+    if (!caps_of(format).can_extract) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                "format \"" + std::string{slug(format)} +
+                                                    "\" cannot be extracted by this product",
+                                                "this container is create-only"));
+    }
+    return Result<void>::success();
+}
+
 }  // namespace az::format

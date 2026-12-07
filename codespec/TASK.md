@@ -13,8 +13,8 @@
 
 ## T1 · 核心引擎 zipcore（M0 PoC → M1 主体）
 
-- [ ] T1.1 基础件：`Result<T>`/错误码表/`EventStream`/日志通道（01 §1、ARCH §5/§6）
-- [ ] T1.2 格式注册表与 `IArchiveReader/IArchiveWriter`、`FormatCaps`、`probe()` 嗅探（01 §2 AZ-CORE-01/02；FR-FMT-01/04/05）
+- [x] T1.1 基础件：`Result<T>`/错误码表/`EventStream`/日志通道（01 §1、ARCH §5/§6）
+- [x] T1.2 格式注册表与 `IArchiveReader/IArchiveWriter`、`FormatCaps`、`probe()` 嗅探（01 §2 AZ-CORE-01/02；FR-FMT-01/04/05）
 - [ ] T1.3 7z 读写（LZMA/LZMA2/BCJ2/solid，集成 7z SDK 默认轨）（FR-FMT-01/03；01 §3.1 双轨）
 - [ ] T1.4 zip 读写（Deflate/BZip2、UTF-8 标志、ZIP64）（FR-FMT-01/07；01 §8）
 - [ ] T1.5 tar 族 + 单流 gz/xz/zst/bz2 读写（FR-FMT-01/08；01 §2）

@@ -1,0 +1,167 @@
+/// @file src/core/format/registry.cpp
+/// @brief Format registry with the structural writer gate (codespec/specification/01 §2).
+
+#include "az/format/registry.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace az::format {
+
+auto FormatRegistry::instance() -> FormatRegistry & {
+    static FormatRegistry singleton;
+    return singleton;
+}
+
+auto FormatRegistry::register_reader(Format format, ReaderFactory factory) -> Result<void> {
+    if (!factory) {
+        return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid, "null reader factory",
+                                                "register a callable that returns a reader"));
+    }
+    // caps is the frozen contract; registering a reader for a decode-forbidden format
+    // would make the capability report lie, so it is rejected here.
+    if (!caps_of(format).can_extract) {
+        return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                std::string{"format \""} + slug(format) + "\" is not extractable",
+                                                "only register readers for formats marked readable"));
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto &[served, existing] : readers_) {
+        if (served == format) {
+            existing = std::move(factory);  // replace, so re-init after reset() is idempotent
+            return Result<void>::success();
+        }
+    }
+    readers_.emplace_back(format, std::move(factory));
+    return Result<void>::success();
+}
+
+auto FormatRegistry::register_writer(Format format, WriterFactory factory) -> Result<void> {
+    if (!factory) {
+        return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid, "null writer factory",
+                                                "register a callable that returns a writer"));
+    }
+    // The RAR gate. caps.can_create is false for Rar4/Rar5 and for every decode-only
+    // container, and no code path can reach here claiming otherwise without also
+    // changing the frozen table in format.cpp (01 §2, AGENTS.md rule 7).
+    if (!caps_of(format).can_create) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::FormatUnsupported,
+                       std::string{"format \""} + slug(format) + "\" cannot be created by this product",
+                       "RAR creation is out of scope (licence); choose 7z, zip or tar"));
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto &[served, existing] : writers_) {
+        if (served == format) {
+            existing = std::move(factory);
+            return Result<void>::success();
+        }
+    }
+    writers_.emplace_back(format, std::move(factory));
+    return Result<void>::success();
+}
+
+auto FormatRegistry::has_reader(Format format) const -> bool {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::any_of(readers_.begin(), readers_.end(),
+                       [format](const auto &entry) { return entry.first == format; });
+}
+
+auto FormatRegistry::has_writer(Format format) const -> bool {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::any_of(writers_.begin(), writers_.end(),
+                       [format](const auto &entry) { return entry.first == format; });
+}
+
+auto FormatRegistry::open_reader(Format format, const OpenOptions &options) const
+    -> Result<std::unique_ptr<IArchiveReader>> {
+    ReaderFactory factory;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &entry : readers_) {
+            if (entry.first == format) {
+                factory = entry.second;
+                break;
+            }
+        }
+    }
+    if (!factory) {
+        const std::string name{slug(format)};
+        if (!caps_of(format).can_extract) {
+            return Result<std::unique_ptr<IArchiveReader>>::failure(
+                make_error(AzErrorCode::FormatUnsupported, "format \"" + name + "\" cannot be extracted",
+                           "supported for extraction: 7z, zip, tar, gz, bz2, xz, zst, rar"));
+        }
+        return Result<std::unique_ptr<IArchiveReader>>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "no reader registered for \"" + name + "\"",
+                       "the container implementation for this format has not landed yet"));
+    }
+    if (options.path.empty()) {
+        return Result<std::unique_ptr<IArchiveReader>>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "empty archive path", "pass -a <archive>"));
+    }
+    return factory(options);
+}
+
+auto FormatRegistry::create_writer(Format format, const std::string &path, const CreateOptions &options) const
+    -> Result<std::unique_ptr<IArchiveWriter>> {
+    WriterFactory factory;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &entry : writers_) {
+            if (entry.first == format) {
+                factory = entry.second;
+                break;
+            }
+        }
+    }
+    if (!factory) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(
+            make_error(AzErrorCode::FormatUnsupported,
+                       std::string{"cannot create \""} + slug(format) + "\": no writer registered",
+                       "supported for creation: 7z, zip, tar, gz, bz2, xz, zst, lz4"));
+    }
+    if (path.empty()) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "empty archive path", "pass -a <archive>"));
+    }
+    return factory(path, options);
+}
+
+auto FormatRegistry::readable_formats() const -> std::vector<std::string> {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    out.reserve(readers_.size());
+    for (const auto &entry : readers_) {
+        out.emplace_back(slug(entry.first));
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+auto FormatRegistry::writable_formats() const -> std::vector<std::string> {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    out.reserve(writers_.size());
+    for (const auto &entry : writers_) {
+        out.emplace_back(slug(entry.first));
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+void FormatRegistry::reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    readers_.clear();
+    writers_.clear();
+}
+
+void register_builtin_containers() {
+    // Container implementations arrive in TASK.md T1.3-T1.7 (7z, zip, tar, then the
+    // decode-only set). Deliberately empty for now: the pipeline then reports
+    // format-unsupported, which is truthful, instead of writing a partial file.
+}
+
+}  // namespace az::format
