@@ -15,6 +15,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,9 +25,11 @@
 #include "aurora/cli/command.h"
 
 #include "az/az_api.h"
+#include "az/crypto/password.h"
 #include "az/jobspec.h"
 #include "spec.h"
 #include "rules.h"
+#include "credentials.h"
 #include "az/logger.h"
 #include "az/version.h"
 
@@ -152,12 +156,8 @@ auto to_jobspec(const aurora::cli::Invocation &invocation, az::JobSpec &job) -> 
         }
     }
 
-    if (args.explicitly_given("password")) {
-        const auto &values = args.values("password");
-        const std::string last = !values.empty() ? values.back().raw_text() : std::string{};
-        if (last.empty()) {
-            job.password_prompt = true;  // bare -p prompts with echo disabled
-        }
+    if (args.flag("password-prompt")) {
+        job.password_prompt = true;  // bare -p prompts with echo disabled
     }
     take(args, "password-file", job.password_file);
 
@@ -169,6 +169,43 @@ auto to_jobspec(const aurora::cli::Invocation &invocation, az::JobSpec &job) -> 
     job.use_stdin = args.flag("stdin");
     job.use_stdout = args.flag("stdout");
     job.json_output = args.flag("json");
+}
+
+/// @brief FR-CLI-04 precedence: --password-file > -p<pwd> (warned) > bare -p prompt.
+/// @return false on a read/allocation failure; `error` carries the message.
+auto acquire_password(const aurora::cli::Arguments &args, const az::JobSpec &job,
+                      std::shared_ptr<az::SecureBuffer> &secret, std::string &error) -> bool {
+    if (!job.password_file.empty()) {
+        return az::cli::load_password_file(job.password_file, secret, error);
+    }
+    if (args.explicitly_given("password")) {
+        const auto &values = args.values("password");
+        std::string text;
+        if (!values.empty()) {
+            if (auto value = values.back().as<std::string>(); value.ok()) {
+                text = value.value();
+            }
+        }
+        if (!text.empty()) {
+            try {
+                secret = std::make_shared<az::SecureBuffer>(text);
+            } catch (const std::bad_alloc &) {
+                az::crypto::secure_wipe(text.data(), text.size());
+                error = "cannot allocate a password buffer";
+                return false;
+            }
+            az::crypto::secure_wipe(text.data(), text.size());
+            std::fprintf(stderr,
+                         "%s: warning: a password on the command line is visible in the process list; "
+                         "prefer --password-file or bare -p\n",
+                         az::kCliCommand);
+            return true;
+        }
+    }
+    if (args.flag("password-prompt")) {
+        return az::cli::prompt_password(secret, error);
+    }
+    return true;
 }
 
 auto real_main(int argc, char **argv) -> int {
@@ -250,15 +287,39 @@ auto real_main(int argc, char **argv) -> int {
     // Invariant I-2: the only way in is the azapi C ABI, fed by the JobSpec JSON.
     az_error_info detail = {};
     detail.struct_size = sizeof(az_error_info);
-    az_status submission = AZ_OK;
-    az_task task = az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
+    std::shared_ptr<az::SecureBuffer> secret;
+    std::string password_error;
+    if (!acquire_password(invocation.value().arguments, job, secret, password_error)) {
+        std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, password_error.c_str(),
+                     az::to_slug(az::AzErrorCode::CliOptionInvalid));
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+
+    az_task task = az_job_from_json(job.to_json().c_str(), &detail);
     if (task == nullptr) {
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand,
                      detail.message != nullptr ? detail.message : "task was not accepted");
         if (detail.suggestion != nullptr && detail.suggestion[0] != '\0') {
             std::fprintf(stderr, "  %s\n", detail.suggestion);
         }
-        return static_cast<int>(submission);
+        return static_cast<int>(AZ_COMMAND_LINE);
+    }
+    if (secret != nullptr) {
+        const az_status attached =
+            az_job_set_password(task, reinterpret_cast<const char *>(secret->bytes().data()), secret->size(), &detail);
+        if (attached != AZ_OK) {
+            std::fprintf(stderr, "%s: %s\n", az::kCliCommand,
+                         detail.message != nullptr ? detail.message : "cannot attach the password");
+            az_task_free(task);
+            return static_cast<int>(attached);
+        }
+    }
+    const az_status started = az_task_start(task, nullptr, nullptr, &detail);
+    if (started != AZ_OK) {
+        std::fprintf(stderr, "%s: %s\n", az::kCliCommand,
+                     detail.message != nullptr ? detail.message : "task could not start");
+        az_task_free(task);
+        return static_cast<int>(started);
     }
     const az_status status = az_task_wait(task, 0, &detail);
     if (status != AZ_OK) {

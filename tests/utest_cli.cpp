@@ -3,6 +3,8 @@
 ///        vocabulary and `validate(spec)` (TASK.md T4.1, SPEC.md table 6-1/6-2).
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <string_view>
@@ -10,6 +12,7 @@
 
 #include "aurora/cli/command.h"
 
+#include "credentials.h"
 #include "rules.h"
 #include "spec.h"
 
@@ -198,6 +201,65 @@ void test_last_wins() {
     expect(az::cli::last_wins_warnings(az::cli::command_spec(), static_cast<int>(counted.size()), counted.data())
                .empty(),
            "counted -vv is intentional and stays silent");
+
+    std::vector<std::string> bare_storage = {"aurorazip", "-l", "locked.7z", "-p"};
+    std::vector<const char *> bare;
+    for (const auto &token : bare_storage) {
+        bare.push_back(token.c_str());
+    }
+    const auto bare_tokens =
+        az::cli::normalize_last_wins(az::cli::command_spec(), static_cast<int>(bare.size()), bare.data());
+    auto parsed_bare = aurora::cli::parse(az::cli::command_spec(), bare_tokens).value();
+    expect(parsed_bare.arguments.flag("password-prompt"), "a trailing bare -p becomes --password-prompt");
+    expect(parsed_bare.arguments.values("password").empty(), "a trailing bare -p carries no value");
+}
+
+void test_password_file() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "aurora_cli_test";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    auto write = [&](const fs::path &path, std::string_view text) {
+        std::ofstream stream(path, std::ios::binary);
+        stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+    };
+    auto bytes_of = [](const std::shared_ptr<az::SecureBuffer> &buffer) {
+        if (!buffer) {
+            return std::string{};
+        }
+        const auto data = buffer->bytes();
+        return std::string{reinterpret_cast<const char *>(data.data()), data.size()};
+    };
+
+    const fs::path lf = dir / "lf.txt";
+    write(lf, "aurora-7z-aes-test\n");
+    std::shared_ptr<az::SecureBuffer> loaded;
+    std::string error;
+    expect(az::cli::load_password_file(lf.string(), loaded, error), "a password file loads");
+    expect(bytes_of(loaded) == "aurora-7z-aes-test", "one trailing LF is stripped");
+
+    const fs::path crlf = dir / "crlf.txt";
+    write(crlf, "aurora-7z-aes-test\r\n");
+    loaded.reset();
+    expect(az::cli::load_password_file(crlf.string(), loaded, error), "a CRLF password file loads");
+    expect(bytes_of(loaded) == "aurora-7z-aes-test", "a trailing CRLF is stripped");
+
+    const fs::path inner = dir / "inner.txt";
+    write(inner, "two\nlines");
+    loaded.reset();
+    expect(az::cli::load_password_file(inner.string(), loaded, error), "only the final newline is stripped");
+    expect(bytes_of(loaded) == "two\nlines", "an embedded newline stays in the password");
+
+    const fs::path big = dir / "big.txt";
+    write(big, std::string(70 * 1024, 'x'));
+    loaded.reset();
+    expect(!az::cli::load_password_file(big.string(), loaded, error), "a file above 64 KiB is rejected");
+    expect(error.find("64") != std::string::npos, "the size failure names the 64 KiB cap");
+
+    loaded.reset();
+    expect(!az::cli::load_password_file((dir / "missing.txt").string(), loaded, error),
+           "a missing password file is reported");
+    expect(!error.empty(), "the missing file carries a reason");
 }
 
 }  // namespace
@@ -212,6 +274,7 @@ auto main() -> int {
     test_positionals();
     test_short_group_rule();
     test_last_wins();
+    test_password_file();
 
     if (g_failures == 0) {
         std::printf("utest_cli: all checks passed\n");

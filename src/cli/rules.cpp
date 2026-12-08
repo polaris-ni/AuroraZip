@@ -117,6 +117,14 @@ auto scan_events(const CommandSpec &spec, int argc, const char *const *argv) -> 
         for (std::size_t pos = 1; pos < token.size(); ++pos) {
             const OptionSchema *option = find_short(spec, token[pos]);
             Event event{.option = option, .tokens = {"-" + std::string(1, token[pos])}};
+            if (option->long_name == "password" && pos + 1 == token.size()) {
+                // Bare `-p` never consumes the next token (it might be the archive):
+                // rewrite it to the long-only prompt flag.
+                event.option = find_long(spec, "password-prompt");
+                event.tokens = {"--password-prompt"};
+                events.push_back(std::move(event));
+                break;
+            }
             if (option->kind != ValueKind::Bool) {
                 const std::string tail = token.substr(pos + 1);
                 if (!tail.empty()) {

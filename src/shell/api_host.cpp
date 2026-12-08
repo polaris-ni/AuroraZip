@@ -95,6 +95,7 @@ struct ApiHost::Impl {
     decltype(&az_job_validate) validate = nullptr;
     decltype(&az_job_from_json) from_json = nullptr;
     decltype(&az_job_execute) execute = nullptr;
+    decltype(&az_job_set_password) set_password = nullptr;
     decltype(&az_task_start) start = nullptr;
     decltype(&az_task_wait) wait = nullptr;
     decltype(&az_task_status) status = nullptr;
@@ -141,6 +142,7 @@ auto ApiHost::load(const std::string &module_name, std::string &error) -> bool {
                     bind(module, "az_job_validate", table.validate, error) &&
                     bind(module, "az_job_from_json", table.from_json, error) &&
                     bind(module, "az_job_execute", table.execute, error) &&
+                    bind(module, "az_job_set_password", table.set_password, error) &&
                     bind(module, "az_task_start", table.start, error) &&
                     bind(module, "az_task_wait", table.wait, error) &&
                     bind(module, "az_task_status", table.status, error) &&
@@ -159,6 +161,7 @@ auto ApiHost::load(const std::string &module_name, std::string &error) -> bool {
     impl_->validate = table.validate;
     impl_->from_json = table.from_json;
     impl_->execute = table.execute;
+    impl_->set_password = table.set_password;
     impl_->start = table.start;
     impl_->wait = table.wait;
     impl_->status = table.status;
@@ -181,6 +184,7 @@ void ApiHost::unload() noexcept {
     impl_->validate = nullptr;
     impl_->from_json = nullptr;
     impl_->execute = nullptr;
+    impl_->set_password = nullptr;
     impl_->start = nullptr;
     impl_->wait = nullptr;
     impl_->status = nullptr;
@@ -213,6 +217,11 @@ auto ApiHost::from_json(const char *jobspec_json, az_error_info *err_out) const 
 
 auto ApiHost::execute(const char *jobspec_json, az_event_cb cb, void *user, az_status *status_out) const -> az_task {
     return loaded() ? impl_->execute(jobspec_json, cb, user, status_out) : nullptr;
+}
+
+auto ApiHost::set_password(az_task task, const char *utf8, size_t length, az_error_info *err_out) const
+    -> az_status {
+    return loaded() ? impl_->set_password(task, utf8, length, err_out) : AZ_COMMAND_LINE;
 }
 
 auto ApiHost::start(az_task task, az_event_cb cb, void *user, az_error_info *err_out) const -> az_status {

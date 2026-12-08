@@ -35,7 +35,7 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 - 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
 - 短名冻结基线（SPEC.md V1.4）：`-l`/`-d` 归动作 `--list`/`--delete`（附录 B.2 迁移锚点）；压缩级别短名为 `-z`；字典大小仅长指令 `--dict`。全部占用位登记 `docs/cli-reserved.md`。
-- 仅长指令：`--dict / --json / --progress / --log / --password-file / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，SRS 规则六）。
+- 仅长指令：`--dict / --json / --progress / --log / --password-file / --password-prompt / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，SRS 规则六）。
 - `--include/--exclude` 可重复：`Arity::value()` + 重复计数 `count()` 收集为数组。
 
 ## 4 输入输出通道（FR-CLI-05）
@@ -65,7 +65,9 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 ## 6 密码传递（FR-CLI-04）
 
-优先级 `--password-file` > `-p<pwd>`（进程列表泄露，文档+stderr 一次性 WARN 明示）> 交互提示。`--password-file` 读入即 `SecureBuffer` 装载、句柄关闭即清零；三种途径最终都归一为 `PasswordRef`（分册 05 §4），保证与 GUI 同一密码生命周期策略。
+优先级 `--password-file` > `-p<pwd>` / `--password <pwd>`（进程列表与命令行历史泄露，文档+stderr 一次性 WARN 明示）> 交互提示（裸 `-p` 或 `--password-prompt`）。`--password-file` 读入即 `SecureBuffer` 装载（上限 64 KiB、只剥离一个末尾 CRLF/LF、临时字符串读完清零），三种途径最终都归一为 `shared_ptr<SecureBuffer>`（分册 05 §4），保证与 GUI 同一密码生命周期策略；密码不进入 JobSpec JSON，经 `az_job_set_password` 在 ready 句柄上附加，start 后拒绝。
+
+**落地形态（T4.4）**：`src/cli/credentials.{h,cpp}` 负责文件读取与无回显提示（Windows `ReadConsoleW` + `ENABLE_ECHO_INPUT`，POSIX `termios` 关 `ECHO`，stdin 重定向回退 `getline`）；声明表 `--password/-p` 为 exactly_one，`--password-prompt` 仅长；规则层把裸 `-p`（独立 token 或短组末位、无 attached 值）改写为 `--password-prompt`，因此裸 `-p` 永不吞下一个 token。`src/cli/main.cpp` 的 `acquire_password` 按上述优先级取值，`real_main` 走 `az_job_from_json → az_job_set_password → az_task_start → az_task_wait`。
 
 ## 7 AURORAZIP_OPTIONS（FR-CLI-10，P2）
 

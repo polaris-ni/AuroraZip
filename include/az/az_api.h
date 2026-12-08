@@ -12,6 +12,7 @@
 /// `az_job_execute` is the one-call convenience form: compile, start and return the
 /// handle. A task is single-use; a second start returns AZ_COMMAND_LINE.
 
+#include <stddef.h>
 #include <stdint.h>
 
 #if defined(_WIN32)
@@ -124,6 +125,15 @@ AZ_API az_task az_job_from_json(const char *jobspec_json, az_error_info *err_out
 /// @param status_out Optional submission status; AZ_OK when a handle is returned.
 /// @return Handle, or NULL when validation failed or allocation failed.
 AZ_API az_task az_job_execute(const char *jobspec_json, az_event_cb cb, void *user, az_status *status_out);
+
+/// @brief Attach password bytes to a ready task before it starts (FR-CLI-04).
+/// @param task Handle from az_job_from_json in the ready state.
+/// @param utf8 Password bytes; may be NULL only when length is 0.
+/// @param length Byte count; embedded NULs are preserved.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when stored in a SecureBuffer; AZ_COMMAND_LINE for NULL/already-started.
+/// @note The bytes are copied once and never enter the JobSpec JSON (invariant I-4).
+AZ_API az_status az_job_set_password(az_task task, const char *utf8, size_t length, az_error_info *err_out);
 
 /// @brief Start a task previously built by az_job_from_json.
 /// @param task Handle in the ready state.

@@ -56,6 +56,8 @@ class ApiHost {
     [[nodiscard]] auto from_json(const char *jobspec_json, az_error_info *err_out) const -> az_task;
     [[nodiscard]] auto execute(const char *jobspec_json, az_event_cb cb, void *user,
                                az_status *status_out) const -> az_task;
+    [[nodiscard]] auto set_password(az_task task, const char *utf8, size_t length, az_error_info *err_out) const
+        -> az_status;
     [[nodiscard]] auto start(az_task task, az_event_cb cb, void *user, az_error_info *err_out) const -> az_status;
     [[nodiscard]] auto wait(az_task task, uint32_t timeout_ms, az_error_info *err_out) const -> az_status;
     [[nodiscard]] auto status(az_task task) const -> az_status;

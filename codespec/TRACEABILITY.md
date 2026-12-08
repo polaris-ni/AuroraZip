@@ -64,7 +64,7 @@
 | FR-CLI-01 动作指令集 | P0 | 02 §2/§3 | 逐条自动化。`src/cli/spec.cpp` 的静态声明表含 11 个动作互斥组 + `-?/--help` early view（12 动作），`utest_cli` 断言动作/短名/互斥关系，`utest_cli` + CLI 冒烟覆盖 `-l/--help`；逐条语义对照仍属 T8 |
 | FR-CLI-02 选项指令集 | P0 | 02 §3（短/长/连写哈希一致用例） | 同上。`src/cli/spec.cpp` 覆盖表 6-2 全量选项与扩展（preset/codepage/progress/log/post-action/extract-mode/`--no-*`），V1.4 冻结位 `-z/--dict/-l/-d` 由 `utest_cli` 钉死；`src/cli/rules.cpp` 在解析前落实规则二/三/四（短组首位动作、末位取值复检、单值 last-wins 归并与告警），`utest_cli` + CLI 冒烟覆盖；短/长/连写哈希一致用例属 T4.9 |
 | FR-CLI-03 退出码 | P0 | 02 §5 单源映射表 | 每码触发用例。`include/az/exit_map.h` + `src/core/exit_map.cpp` 是唯一映射表，`utest_exit` 覆盖全部 19 个 `AzErrorCode` 并实测取消 255/缺失档 2；CLI 冒烟实测 0/1/2/7 |
-| FR-CLI-04 密码三途径 | P0 | 02 §6、05 §4 | 进程列表审计 |
+| FR-CLI-04 密码三途径 | P0 | 02 §6、05 §4 | 进程列表审计。`src/cli/credentials.{h,cpp}` 实现 `--password-file`（64 KiB、剥离一个 CRLF/LF、临时串清零）与无回显提示（Win `ReadConsoleW`/POSIX `termios`，重定向回退）；声明表 `--password/-p<pwd>` + long-only `--password-prompt`，裸 `-p` 由 `rules.cpp` 改写成 prompt、不吞下一 token；内联值 stderr 一次性 WARN。三途径统一 `SecureBuffer`，经 `az_job_set_password` 在 ready 句柄附加、start 后拒绝，密码不入 JobSpec JSON。`utest_api`/`utest_shell`/`utest_cli` + 7z AES CLI 冒烟覆盖 |
 | FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合 |
 | FR-CLI-06 --json | P1 | 02 §4（schema 版本化） | schema 校验 |
 | FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染 |

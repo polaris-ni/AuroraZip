@@ -170,7 +170,7 @@ target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
 # The CLI declaration table lives in its own target so the table itself can be
 # validated/tested without launching the process (TASK.md T4.1).
-add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp)
+add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp src/cli/credentials.cpp)
 target_include_directories(az_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
 target_link_libraries(az_cli PUBLIC az_core az_aurora_interface)
 az_setup_aurora_consumer(az_cli)
@@ -449,6 +449,7 @@ if (AZ_BUILD_TESTS)
 
     add_executable(utest_shell tests/utest_shell.cpp)
     target_link_libraries(utest_shell PRIVATE az_shell az_core)
+    target_compile_definitions(utest_shell PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_dependencies(utest_shell azapi)
     add_test(NAME utest_shell COMMAND utest_shell)
 
@@ -473,6 +474,7 @@ if (AZ_BUILD_TESTS)
 
     add_executable(utest_api tests/utest_api.cpp)
     target_link_libraries(utest_api PRIVATE az_api)
+    target_compile_definitions(utest_api PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME utest_api COMMAND utest_api)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.

@@ -3,6 +3,7 @@
 ///        (TASK.md T3.3, codespec/specification/04 §1).
 
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -105,6 +106,22 @@ void test_dynamic_loader(const char *argv0) {
     az_status submission = AZ_OK;
     expect(host.execute("{}", nullptr, nullptr, &submission) == nullptr, "invalid execute returns no handle");
     expect(submission == AZ_COMMAND_LINE, "invalid execute reports a usage status");
+
+    az::JobSpec locked;
+    locked.action = az::AzAction::List;
+    locked.archive = std::string{AZ_REPO_ROOT} + "/tests/corpus/sevenz_7z_aes_header.7z";
+    az_task secret_task = host.from_json(locked.to_json().c_str(), &detail);
+    expect(secret_task != nullptr, "the password fixture loads through the dynamic table");
+    if (secret_task != nullptr) {
+        auto secret_detail = error_record();
+        const char *wrong = "wrong-password";
+        expect(host.set_password(secret_task, wrong, std::strlen(wrong), &secret_detail) == AZ_OK,
+               "set_password crosses the DLL boundary");
+        expect(host.start(secret_task, nullptr, nullptr, &secret_detail) == AZ_OK, "the locked task starts");
+        expect(host.wait(secret_task, 5000, &secret_detail) == AZ_FATAL,
+               "the wrong password reaches the fatal exit through the loader");
+        host.free(secret_task);
+    }
 
     host.unload();
     expect(!host.loaded() && host.version() == nullptr, "unload releases the module");

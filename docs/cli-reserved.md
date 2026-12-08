@@ -28,11 +28,11 @@
 | `-z` | `--level` | 选项 | **V1.4** | 取值 0-9；由 `-l` 改定（避让动作 `-l/--list`） |
 | `-j` | `--threads` | 选项 | V1.3 | 取值 n/all |
 | `-o` | `--out` | 选项 | V1.3 | 取值 |
-| `-p` | `--password` | 选项 | V1.3 | 可缺值（交互提示） |
+| `-p` | `--password` | 选项 | V1.3 | 取值；裸 `-p` 归一为 `--password-prompt` |
 
 ## 仅长指令（短位保留）
 
-`--dict`（V1.4 起取消原 `-d` 短位，避让动作 `-d/--delete`）、`--volume`、`--overwrite`、`--keep-old`、`--skip`、`--include`、`--exclude`、`--sfx`、`--stdin`、`--stdout`、`--json`、`--progress`、`--log`、`--algorithm`、`--password-file`、`--codepage`、`--preset`、`--extract-mode`、`--post-action`。
+`--dict`（V1.4 起取消原 `-d` 短位，避让动作 `-d/--delete`）、`--volume`、`--overwrite`、`--keep-old`、`--skip`、`--include`、`--exclude`、`--sfx`、`--stdin`、`--stdout`、`--json`、`--progress`、`--log`、`--algorithm`、`--password-file`、`--password-prompt`、`--codepage`、`--preset`、`--extract-mode`、`--post-action`。
 
 ## 空闲短位
 

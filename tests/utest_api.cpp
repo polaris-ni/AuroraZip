@@ -62,6 +62,41 @@ void test_validate_accepts_engine_json() {
     expect(az_job_validate(job.to_json().c_str(), &detail) == AZ_OK, "engine-produced json validates");
 }
 
+void test_password_attachment() {
+    az::JobSpec list;
+    list.action = az::AzAction::List;
+    list.archive = std::string{AZ_REPO_ROOT} + "/tests/corpus/sevenz_7z_aes_header.7z";
+
+    auto detail = error_record();
+    expect(az_job_set_password(nullptr, "x", 1, &detail) == AZ_COMMAND_LINE, "null handle rejects a password");
+    az_task task = az_job_from_json(list.to_json().c_str(), &detail);
+    expect(task != nullptr, "password fixture job is ready");
+    if (task == nullptr) {
+        return;
+    }
+    expect(az_job_set_password(task, nullptr, 1, &detail) == AZ_COMMAND_LINE, "null bytes with length reject");
+    const char *wrong = "wrong-password";
+    expect(az_job_set_password(task, wrong, std::strlen(wrong), &detail) == AZ_OK, "password attaches before start");
+    expect(az_task_start(task, nullptr, nullptr, &detail) == AZ_OK, "task starts with the attached password");
+    expect(az_job_set_password(task, wrong, std::strlen(wrong), &detail) == AZ_COMMAND_LINE,
+           "a started task rejects a late password");
+    expect(az_task_wait(task, 0, &detail) == AZ_FATAL, "a wrong password fails the encrypted header");
+    az_task_free(task);
+
+    detail = error_record();
+    task = az_job_from_json(list.to_json().c_str(), &detail);
+    expect(task != nullptr, "second password job is ready");
+    if (task == nullptr) {
+        return;
+    }
+    const char *right = "aurora-7z-aes-test";
+    expect(az_job_set_password(task, right, std::strlen(right), &detail) == AZ_OK, "correct password attaches");
+    expect(az_task_start(task, nullptr, nullptr, &detail) == AZ_OK, "second task starts");
+    expect(az_task_wait(task, 0, &detail) == AZ_OK, "the correct password lists the encrypted header");
+    az_task_free(task);
+}
+
+
 void test_handle_lifecycle() {
     az::JobSpec job;
     job.action = az::AzAction::List;
@@ -159,6 +194,7 @@ auto main() -> int {
     test_version_strings();
     test_validate_rejects_garbage();
     test_validate_accepts_engine_json();
+    test_password_attachment();
     test_handle_lifecycle();
     test_execute_add_and_list();
     test_execute_rejects_bad_json();

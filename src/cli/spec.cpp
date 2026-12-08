@@ -151,9 +151,10 @@ auto command_spec() noexcept -> const CommandSpec & {
         spec.options.push_back(value_option("out", 'o', "DIR", "extraction output directory"));
         {
             OptionSchema password =
-                value_option("password", 'p', "PWD", "password; prompt interactively when given bare");
-            password.help = "password (prompt when empty); beware of shell history leakage";
+                value_option("password", 'p', "PWD", "password; use -p<pwd> or --password <pwd>");
+            password.help = "password (beware of shell history leakage); bare -p prompts";
             spec.options.push_back(std::move(password));
+            spec.options.push_back(flag_option("password-prompt", '\0', "read the password from the terminal (bare -p)"));
         }
         spec.options.push_back(value_option("password-file", '\0', "PATH", "read the password from a file"));
         spec.options.push_back(value_option("volume", '\0', "SIZE", "split size, e.g. 100m"));

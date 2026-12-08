@@ -265,6 +265,28 @@ az_task az_job_from_json(const char *jobspec_json, az_error_info *err_out) {
     }
 }
 
+az_status az_job_set_password(az_task task, const char *utf8, size_t length, az_error_info *err_out) {
+    clear(err_out);
+    if (task == nullptr || (utf8 == nullptr && length != 0)) {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "cannot attach a password to this task"));
+        return AZ_COMMAND_LINE;
+    }
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (task->started) {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid,
+                                     "a task password must be attached before start"));
+        return AZ_COMMAND_LINE;
+    }
+    try {
+        const std::string_view bytes = (utf8 != nullptr) ? std::string_view{utf8, length} : std::string_view{};
+        task->job.password = std::make_shared<az::SecureBuffer>(bytes);
+    } catch (const std::bad_alloc &) {
+        fill(err_out, az::make_error(az::AzErrorCode::OutOfMemory, "cannot allocate a password buffer"));
+        return AZ_OUT_OF_MEMORY;
+    }
+    return AZ_OK;
+}
+
 az_status az_task_start(az_task task, az_event_cb cb, void *user, az_error_info *err_out) {
     clear(err_out);
     if (task == nullptr) {
