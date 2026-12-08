@@ -187,10 +187,15 @@ if (AZ_BUILD_CLI)
     az_setup_aurora_consumer(azcli)
 endif ()
 
+# GUI 视图模型（条目过滤/排序）不依赖 aurora，单独成库以便无 GUI 环境也能测。
+add_library(az_gui_model STATIC src/gui/entry_index.cpp)
+target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 if (AZ_BUILD_GUI)
     add_executable(azgui src/gui/main.cpp)
     set_target_properties(azgui PROPERTIES OUTPUT_NAME "aurorazip-gui")
-    target_link_libraries(azgui PRIVATE az_api az_aurora_interface)
+    target_link_libraries(azgui PRIVATE az_api az_aurora_interface az_gui_model)
     if (WIN32)
         target_link_libraries(azgui PRIVATE shell32)
     endif ()
@@ -516,6 +521,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_api PRIVATE az_api)
     target_compile_definitions(utest_api PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME utest_api COMMAND utest_api)
+
+    # T5.3: 10 万条目过滤/排序的时间与排列正确性（只测视图模型，不启 GUI）。
+    add_executable(utest_gui_entries tests/utest_gui_entries.cpp)
+    target_link_libraries(utest_gui_entries PRIVATE az_gui_model)
+    add_test(NAME utest_gui_entries COMMAND utest_gui_entries)
+    set_tests_properties(utest_gui_entries PROPERTIES TIMEOUT 60)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)

@@ -52,7 +52,7 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 
 ### AZ-GUI-02 · 大档案虚拟列表（P0 性能项）
 
-条目视图**必须**用 `LazyList`（`item_extent=28`、`cache_extent≈2 屏`）或 `GridView`；`ListView/DataTable/TreeView` 是全量实例化，仅用于侧栏树与小面板（千级以内）——aurora 明确契约：数据变更 `invalidate_items()`、总数变化 `set_count()`、搜索后重挂 `ItemBuilder`（aurora:specification/04-widget.md）。10 万条目验收（FR-GUI-02）路径：`entries` 源 vector 一次装填 → LazyList 只物化可见行 → 增量搜索用后台线程 `au::async` 算命中集，`computed` 切换 `ItemBuilder` 索引表，≤ 1 s。列头排序仅 permutation 索引，不复制条目。
+条目视图**必须**用 `LazyList`（`item_extent=32`，对齐 `UI_DESIGN.html` v2 的 32dp 行高；`cache_extent≈2 屏`）或 `GridView`；`ListView/DataTable/TreeView` 是全量实例化，仅用于侧栏树与小面板（千级以内）——aurora 明确契约：数据变更 `invalidate_items()`、总数变化 `set_count()`、搜索后重挂 `ItemBuilder`（aurora:specification/04-widget.md）。10 万条目验收（FR-GUI-02）路径：`entries` 源 vector 一次装填并由 `shared_ptr<const>` 共享 → LazyList 只物化可见行 → 增量搜索用后台 `au::async` 算命中集（`build_entry_order` 只产出 `uint32_t` permutation，不复制条目），回主线程后换 `ItemBuilder` 索引表并丢弃过期世代结果，≤ 1 s。列头排序只改 permutation；同键按源序稳定。外部异步结果换表后的重排依赖场景根显式 `invalidate_subtree_caches()` + `mark_needs_layout()`（aurora-issue AI-007，框架入口待补）。当前实现见 `src/gui/entry_index.{h,cpp}` 与 `src/gui/main.cpp`；10 万条目模型验收为 `utest_gui_entries`（过滤 8.7 ms、按大小排序 4.7 ms、按名称排序 143.6 ms），界面侧可用 `AURORAZIP_GUI_STRESS=100000` 复现真实 LazyList 滚动/搜索。
 
 ## 4 交互流
 

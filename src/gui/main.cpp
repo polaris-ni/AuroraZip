@@ -7,7 +7,12 @@
 /// compression logic lives here; user intent is compiled into a JobSpec and
 /// submitted through the azapi C ABI exactly like the CLI does (invariant I-2).
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,10 +27,12 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #endif
 
 #include "aurora/aurora.h"
+#include "aurora/state/async.h"
 
 #include "az/az_api.h"
 #include "az/jobspec.h"
 #include "az/version.h"
+#include "gui/entry_index.h"
 
 namespace azgui {
 
@@ -103,9 +110,33 @@ struct AppState {
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
+  /// @brief 过滤后的可见条目数（状态栏计数）。
+  au::State<int> visible_entries{0};
+
+  /// @brief 档案条目快照；加载后不变，后台搜索只读它。
+  std::shared_ptr<const std::vector<EntryInfo>> entries;
+  /// @brief 条目虚拟列表；搜索/排序结果回主线程后换 builder。
+  std::shared_ptr<au::LazyList> entry_list;
+
+  /// @brief 当前查询词（搜索框每次编辑写入）。
+  au::State<std::string> query{std::string{}};
+  /// @brief 当前排序键与方向（表头点击写入）。
+  au::State<EntryColumn> sort_column{EntryColumn::Name};
+  au::State<bool> sort_ascending{true};
+  /// @brief 查询世代：只有最新一次的结果允许换列表（丢弃迟到结果）。
+  std::uint64_t query_generation = 0;
+  /// @brief 场景根控件（非拥有）；异步结果换表后请求整树重排。
+  au::Widget *scene_root = nullptr;
+
   /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5 接任务中心）。
   bool task_running = false;
 };
+
+/// @brief 按当前查询词/排序参数在后台重算可见下标（回投主线程换列表）。
+void refresh_entries_async(AppState &state);
+
+/// @brief 点击表头：同列切方向，异列换键并回到升序。
+void toggle_entry_sort(AppState &state, EntryColumn column);
 
 /// @brief Submit a JobSpec through the C ABI and render the outcome into the
 /// status line.
@@ -203,6 +234,11 @@ void submit(const az::JobSpec &job, AppState &state) {
           .set_padding(au::EdgeInsets{
               .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
   search.set_modifier(au::Modifier{}.width(236.0F).height(32.0F));
+  // 增量搜索：每次编辑只把词写入状态，真正的过滤在后台线程算，回主线程换表。
+  search.set_on_changed([&state](const std::string &text) {
+    state.query.set(text);
+    refresh_entries_async(state);
+  });
 
   auto bar = au::ToolBar(
       {au::Node{std::move(open_button)}, au::Node{std::move(add_button)},
@@ -326,27 +362,250 @@ private:
   return au::Node{std::move(row)};
 }
 
-/// @brief 构建条目区：表头 + 虚拟列表占位（T5.3 接真实枚举数据）。
-/// @param state Root state（表头显示当前档案）。
+/// @brief 字节数的人类可读形式。
+[[nodiscard]] auto format_bytes(std::uint64_t size) -> std::string {
+  constexpr double kKb = 1024.0;
+  constexpr double kMb = kKb * 1024.0;
+  const double bytes = static_cast<double>(size);
+  char text[32];
+  if (bytes >= kMb) {
+    std::snprintf(text, sizeof(text), "%.1f MB", bytes / kMb);
+  } else if (bytes >= kKb) {
+    std::snprintf(text, sizeof(text), "%.1f KB", bytes / kKb);
+  } else {
+    std::snprintf(text, sizeof(text), "%.0f B", bytes);
+  }
+  return text;
+}
+
+/// @brief 原始大小（目录显示 "--"）。
+[[nodiscard]] auto format_size(const EntryInfo &entry) -> std::string {
+  return entry.directory ? "--" : format_bytes(entry.size);
+}
+
+/// @brief 压缩后大小（目录显示 "--"）。
+[[nodiscard]] auto format_packed(const EntryInfo &entry) -> std::string {
+  return entry.directory ? "--" : format_bytes(entry.packed);
+}
+
+/// @brief 修改时间显示为 `MM-DD HH:MM`（本地时区）。
+[[nodiscard]] auto format_modified(std::int64_t epoch_seconds) -> std::string {
+  std::tm local = {};
+#ifdef _WIN32
+  if (localtime_s(&local, &epoch_seconds) != 0) {
+    return "--";
+  }
+#else
+  std::tm *converted = std::localtime(&epoch_seconds);
+  if (converted == nullptr) {
+    return "--";
+  }
+  local = *converted;
+#endif
+  char text[32];
+  if (std::strftime(text, sizeof(text), "%m-%d %H:%M", &local) == 0) {
+    return "--";
+  }
+  return text;
+}
+
+/// @brief 条目行的五列文本。
+[[nodiscard]] auto entry_cells(const EntryInfo &entry)
+    -> std::vector<std::string> {
+  const std::string display_name =
+      entry.directory ? entry.name + "/" : entry.name;
+  return {display_name, format_size(entry), format_packed(entry),
+          format_modified(entry.modified), entry.directory ? "D" : "A"};
+}
+
+/// @brief 把一份下标排列装进虚拟列表（只换 builder，不复制条目）。
+void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
+  auto source = state.entries;
+  const int count = static_cast<int>(order.size());
+  state.visible_entries.set(count);
+  if (!state.entry_list) {
+    return;
+  }
+  state.entry_list->set_count(0); // 先清空存活行，避免新排列复用旧文本
+  state.entry_list->set_count(count);
+  state.entry_list->set_item_builder(
+      [source, order = std::move(order)](int index) -> au::Node {
+        if (!source || index < 0 ||
+            static_cast<std::size_t>(index) >= order.size() ||
+            order[static_cast<std::size_t>(index)] >= source->size()) {
+          return entry_row({"", "", "", "", ""});
+        }
+        return entry_row(entry_cells((*source)[static_cast<std::size_t>(
+            order[static_cast<std::size_t>(index)])]));
+      });
+  state.entry_list->invalidate_items();
+  // aurora-issue: AI-007 —— LazyList 自身是重排边界，外部数据回调只标脏它时
+  // 祖先布局缓存不失效；这里清整树缓存并从根标脏，保证下一帧真正重排列表。
+  if (state.scene_root != nullptr) {
+    state.scene_root->invalidate_subtree_caches();
+    state.scene_root->mark_needs_layout();
+  }
+}
+
+/// @brief 当前查询参数（主线程读状态后交给后台）。
+[[nodiscard]] auto current_query(AppState &state) -> EntryQuery {
+  EntryQuery query;
+  query.needle = state.query.get();
+  query.column = state.sort_column.get();
+  query.ascending = state.sort_ascending.get();
+  return query;
+}
+
+void refresh_entries_async(AppState &state) {
+  if (!state.entries) {
+    return;
+  }
+  const std::uint64_t generation = ++state.query_generation;
+  auto source = state.entries;
+  auto task = au::async([source, query = current_query(state)]() {
+    return build_entry_order(*source, query);
+  });
+  task.then([&state,
+             generation](const au::Result<std::vector<std::uint32_t>> &result) {
+    if (generation != state.query_generation) {
+      return; // 迟到的旧查询结果直接丢弃
+    }
+    if (!result) {
+      state.status.set(std::string{"entry search failed"});
+      return;
+    }
+    apply_entry_order(state, result.value());
+  });
+}
+
+void toggle_entry_sort(AppState &state, EntryColumn column) {
+  if (state.sort_column.get() == column) {
+    state.sort_ascending.set(!state.sort_ascending.get());
+  } else {
+    state.sort_column.set(column);
+    state.sort_ascending.set(true);
+  }
+  refresh_entries_async(state);
+}
+
+/// @brief 表头单元：可点击切排序，当前列显示方向。
+[[nodiscard]] auto header_cell(AppState &state, const char *label,
+                               EntryColumn column, float width, bool expand)
+    -> au::Node {
+  au::Text cell;
+  const std::string base{label};
+  cell.set_content(au::computed([base, column, sort_column = state.sort_column,
+                                 ascending = state.sort_ascending] {
+    std::string text = base;
+    if (sort_column.get() == column) {
+      text += ascending.get() ? " ^" : " v";
+    }
+    return au::LocalizedString{std::move(text)};
+  }));
+  cell.set_font_size(12.0F);
+  auto modifier =
+      expand ? au::Modifier{}.expand() : au::Modifier{}.width(width);
+  modifier = modifier.clickable(
+      [&state, column] { toggle_entry_sort(state, column); });
+  cell.set_modifier(std::move(modifier));
+  return au::Node{std::move(cell)};
+}
+
+/// @brief 骨架阶段的示例条目（真实枚举经 azapi 在 T5.4 接入）。
+///
+/// 设 `AURORAZIP_GUI_STRESS=100000` 时生成同规模的合成条目，仅用于 10 万条目
+/// 滚动/搜索的手工验收（上限 20 万，避免误用拖垮机器）。
+[[nodiscard]] auto make_sample_entries() -> std::vector<EntryInfo> {
+  const std::int64_t base_time = 1765000000; // 本地时间约 12-06 前后
+  std::size_t stress_count = 0;
+  if (const char *raw = std::getenv("AURORAZIP_GUI_STRESS"); raw != nullptr) {
+    const unsigned long long parsed = std::strtoull(raw, nullptr, 10);
+    stress_count = static_cast<std::size_t>(
+        std::min<unsigned long long>(parsed, 200000ULL));
+  }
+  if (stress_count > 0) {
+    std::vector<EntryInfo> entries;
+    entries.reserve(stress_count);
+    char name[64];
+    for (std::size_t i = 0; i < stress_count; ++i) {
+      std::snprintf(name, sizeof(name), "arch/%03zu/file%06zu.bin",
+                    (i / 1000) % 100, i);
+      entries.push_back(
+          EntryInfo{.name = name,
+                    .size = (i * 7919) % 1000003,
+                    .packed = (i * 104729) % 999983,
+                    .modified = base_time + static_cast<std::int64_t>(i * 37),
+                    .directory = false});
+    }
+    return entries;
+  }
+  return {
+      EntryInfo{.name = "docs",
+                .size = 0,
+                .packed = 0,
+                .modified = base_time + 3000,
+                .directory = true},
+      EntryInfo{.name = "docs/readme.md",
+                .size = 4200,
+                .packed = 1840,
+                .modified = base_time + 3000,
+                .directory = false},
+      EntryInfo{.name = "docs/report.pdf",
+                .size = 1258291,
+                .packed = 491520,
+                .modified = base_time + 7320,
+                .directory = false},
+      EntryInfo{.name = "assets",
+                .size = 0,
+                .packed = 0,
+                .modified = base_time - 3600,
+                .directory = true},
+      EntryInfo{.name = "assets/logo.png",
+                .size = 33178,
+                .packed = 32666,
+                .modified = base_time - 3600,
+                .directory = false},
+  };
+}
+
+/// @brief 构建条目区：可排序表头 + LazyList 虚拟列表（03-gui.md §3）。
+/// @param state Root state（搜索/排序结果写回列表与计数）。
 /// @return 条目区节点。
 [[nodiscard]] auto build_entry_view(AppState &state) -> au::Node {
-  auto header = entry_row({"Name", "Size", "Packed", "Modified", ""});
-  const std::vector<std::vector<std::string>> rows{
-      {"docs/", "--", "--", "12-08 09:10", "D"},
-      {"docs/readme.md", "4.1 KB", "1.8 KB", "12-08 09:10", "A"},
-      {"docs/report.pdf", "1.2 MB", "480 KB", "12-08 10:22", "A"},
-      {"assets/", "--", "--", "12-07 18:04", "D"},
-      {"assets/logo.png", "32.4 KB", "31.9 KB", "12-07 18:04", "A"},
-  };
-  auto list = au::LazyList(
-      static_cast<int>(rows.size()),
-      [rows](int index) -> au::Node {
-        return entry_row(rows[static_cast<std::size_t>(index)]);
-      },
-      32.0F);
-  list.set_modifier(au::Modifier{}.expand());
+  if (!state.entries) {
+    auto holder =
+        std::make_shared<std::vector<EntryInfo>>(make_sample_entries());
+    state.entries = holder;
+  }
 
-  auto column = au::Column({header, au::Node{std::move(list)}});
+  auto list = std::make_shared<au::LazyList>(
+      0, [](int) -> au::Node { return entry_row({"", "", "", "", ""}); },
+      32.0F);
+  // 不把 LazyList 自己设为 expand：让它保持非重排边界，脏标记才能上溯到外层
+  // 承载盒；外层 expand 盒负责吃满剩余高度并重排列表（aurora-issue: AI-007）。
+  state.entry_list = list;
+  // 首屏同步算一次：此时主循环尚未在岗，不能用 au::async。
+  apply_entry_order(state,
+                    build_entry_order(*state.entries, current_query(state)));
+
+  auto blank = au::Text(au::TextProps().set_content(std::string{}));
+  blank.set_modifier(au::Modifier{}.width(28.0F));
+  auto header = au::Row({
+      header_cell(state, "Name", EntryColumn::Name, 0.0F, true),
+      header_cell(state, "Size", EntryColumn::Size, 92.0F, false),
+      header_cell(state, "Packed", EntryColumn::Packed, 92.0F, false),
+      header_cell(state, "Modified", EntryColumn::Modified, 104.0F, false),
+      au::Node{std::move(blank)},
+  });
+  header.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  header.set_modifier(au::Modifier{}.height(32.0F));
+
+  ThemedPanel list_holder(au::Node{state.entry_list},
+                          ThemedPanel::Role::Surface);
+  list_holder.set_modifier(au::Modifier{}.expand());
+
+  auto column = au::Column(
+      {au::Node{std::move(header)}, au::Node{std::move(list_holder)}});
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   column.set_modifier(au::Modifier{}.expand().padding(12.0F));
   return au::Node{std::move(column)};
@@ -425,10 +684,18 @@ private:
 /// @param state Root state。
 /// @return 状态栏节点。
 [[nodiscard]] auto build_status_bar(AppState &state) -> au::Node {
+  auto count =
+      au::Text(au::TextProps()
+                   .set_content(au::computed([visible = state.visible_entries] {
+                     return au::LocalizedString{std::to_string(visible.get()) +
+                                                " items"};
+                   }))
+                   .set_font_size(11.0F));
   auto version = au::Text(au::TextProps()
                               .set_content(std::string{az::build_banner()})
                               .set_font_size(11.0F));
-  auto bar = au::StatusBar({status_label(state), au::Node{std::move(version)}});
+  auto bar = au::StatusBar({status_label(state), au::Node{std::move(count)},
+                            au::Node{std::move(version)}});
   bar.set_bar_height(34.0F);
   bar.set_padding(au::EdgeInsets{
       .left = 16.0F, .top = 2.0F, .right = 16.0F, .bottom = 10.0F});
@@ -566,7 +833,9 @@ auto main(int argc, char **argv) -> int {
   auto main_window = std::move(window.value());
   main_window->set_theme_style(azgui::pinned_theme_style());
 
-  au::Node root{au::ThemeProvider{theme, azgui::build_root(state)}};
+  auto themed = au::ThemeProvider{theme, azgui::build_root(state)};
+  au::Node root{std::move(themed)};
+  state.scene_root = &root.widget();
 
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
 
