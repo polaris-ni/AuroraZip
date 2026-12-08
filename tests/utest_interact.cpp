@@ -17,13 +17,16 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -148,17 +151,28 @@ void test_password_question() {
     az::EventStream events;
     Recorder recorder(events);
     Gate gate(&events, 11);
-    std::thread host([&gate] {
+    auto secret = std::make_shared<az::SecureBuffer>("s3cret");
+    std::thread host([&gate, secret] {
         if (!wait_for_pending(gate, 1)) {
             return;
         }
         const std::uint64_t id = gate.pending_ids().front();
-        (void)gate.answer(id, Answer{.kind = AnswerKind::Password, .payload = "s3cret"});
+        const auto text_only = gate.answer(id, Answer{.kind = AnswerKind::Password});
+        expect(!text_only && text_only.error().code == AzErrorCode::CliOptionInvalid,
+               "a password answer without a buffer is refused");
+        (void)gate.answer(id, Answer{.kind = AnswerKind::Password, .secret = secret});
     });
     const Reply reply = gate.ask(Question{.kind = Prompt::Password, .item = "secret.txt"});
     host.join();
     expect(reply.outcome == Outcome::Answered, "a password prompt is answered");
-    expect(reply.answer.payload == "s3cret", "the password reaches the engine unchanged");
+    expect(reply.answer.secret != nullptr, "the buffer reaches the engine");
+    expect(reply.answer.secret != nullptr && reply.answer.secret->size() == 6, "the buffer keeps its length");
+    const auto held = reply.answer.secret == nullptr ? std::span<const std::byte>{} : reply.answer.secret->bytes();
+    std::string seen_bytes;
+    for (const std::byte value : held) {
+        seen_bytes.push_back(static_cast<char>(std::to_integer<unsigned char>(value)));
+    }
+    expect(seen_bytes == "s3cret", "the password reaches the engine unchanged");
     expect(gate.pending() == 0, "an answered prompt leaves the queue");
 
     const auto seen = recorder.all();
@@ -252,7 +266,7 @@ void test_mismatched_answer_rejected() {
         if (!wait_for_pending(gate, 1)) {
             return;
         }
-        const auto wrong = gate.answer(Answer{.kind = AnswerKind::Password, .payload = "nope"});
+        const auto wrong = gate.answer(Answer{.kind = AnswerKind::Password});
         expect(!wrong && wrong.error().code == AzErrorCode::CliOptionInvalid,
                "a password answer cannot settle an overwrite prompt");
         const auto right = gate.answer(Answer{.kind = AnswerKind::Rename});

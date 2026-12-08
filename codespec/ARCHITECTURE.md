@@ -81,7 +81,7 @@ zipcore 不直接调 Win32：文件、时间戳、重解析点、CSPRNG、DPAPI 
 ## 6 日志与诊断
 
 - 引擎日志：分级 + 通道（format/task/crypto），`--log=<file>` 由 CLI 注入文件 sink；GUI 写 `%LOCALAPPDATA%\AuroraZip\logs\`（滚动 5×2 MB）。
-- **硬约束**：日志、错误消息、事件流中不得出现密码明文与解密后的敏感内容（FR-SEC-05）；日志器带红字过滤器（password 字段类型化排除，非字符串打码）。
+- **硬约束**：日志、错误消息、事件流中不得出现密码明文与解密后的敏感内容（FR-SEC-05）；日志器对秘密做**类型化排除**而非字符串打码——接受 `SecureBuffer` 的 `write` 重载 `= delete`（`include/az/logger.h`），`SecureBuffer` 无文本转换，`JobSpec::to_json()` 不输出密码，故"把密码写进日志/JSON"在编译期或序列化面即失败（05-security.md §4）。
 - 匿名统计/崩溃上报默认关闭、明示同意（FR-DEP-06），实现为独立 `diagnostics` 模块，可编译期整体移除。
 
 ## 7 配置与持久化

@@ -497,6 +497,9 @@ auto JobSpec::to_json() const -> std::string {
     append_str(out, first, "log", log_path);
     append_str(out, first, "comment", comment);
     append_str(out, first, "post_action", post_action);
+    // The password is deliberately absent: a secret never enters the serialized form
+    // (05 §4, invariant I-4). A journal snapshot is this same document, so the exclusion
+    // covers the crash-recovery path as well.
     out += '}';
     return out;
 }
@@ -567,6 +570,14 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
     FlatObject obj;
     if (auto parsed = obj.parse(text); !parsed) {
         return Result<JobSpec>::failure(parsed.error());
+    }
+
+    // A secret is not a JSON field: refuse it by name before the generic unknown-key
+    // guard so the message says why instead of "unknown key" (05 §4, invariant I-4).
+    if (obj.find("password") != nullptr) {
+        return Result<JobSpec>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "password is not part of the JSON schema",
+                       "supply the secret through the SecureBuffer/azapi channel, never as text"));
     }
 
     static const std::vector<std::string> kKnown = {

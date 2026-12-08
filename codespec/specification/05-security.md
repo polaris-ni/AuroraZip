@@ -33,16 +33,26 @@
 ## 4 密码生命周期（FR-SEC-05 / I-4）
 
 ```cpp
-class SecureBuffer {            // 唯一密码载体类型
-  std::vector<uint8_t> bytes_;  // VirtualLock 防换页；析构 explicit_bzero
-  // 禁拷贝；禁 operator<<；非 friend 序列化直接 static_assert 拒绝
+class SecureBuffer {                     // 唯一密码载体类型
+  std::unique_ptr<std::byte[]> data_;    // 一次分配，容量只增；VirtualLock/mlock 防换页
+  std::size_t capacity_, size_;          // clear 后保留分配但内容清零
+  bool locked_;
+  // 禁拷贝；禁移动；无 text()/无 operator<<；无到 string/string_view 的转换
 };
-using PasswordRef = const SecureBuffer*;  // 引擎 API 只收引用，不复制存储
+using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制存储
 ```
 
-- 任务级作用域：`JobSpec` 持 `shared_ptr<SecureBuffer>`，任务终态（含失败/取消）析构即清零；GUI 会话记忆（FR-EXT-09）= `State<shared_ptr<SecureBuffer>>`，窗口关闭清零。
-- 禁止面：不进日志（§../ARCHITECTURE.md 6 类型化剔除）、不进 journal/崩溃转储（转储过滤规则登记 `MiniDumpWriter` 参数排除该内存区）、不进事件流 payload、CLI `-p` 时 stderr WARN 命令行历史风险（FR-CLI-04）。
-- 审计：内存转储 grep 口令样本用例（8.1 节 RTM，FR-SEC-05 验收「日志与内存转储审计通过」）。
+- 任务级作用域：`JobSpec` 持 `shared_ptr<SecureBuffer>`，任务终态（含失败/取消）析构即清零；GUI 会话记忆（FR-EXT-09）= `State<shared_ptr<SecureBuffer>>`，窗口关闭清零。`shared_ptr` 共享**同一块**缓冲，引用计数归零时才抹掉字节，不存在"复制密码"的中间态。
+- 禁止面：不进日志（`az::log::Logger` 收 `SecureBuffer` 的重载 `= delete`，见 ../ARCHITECTURE.md §6 类型化剔除）、不进 journal/崩溃转储（journal 快照即 `JobSpec::to_json()`，密码字段不在 schema 内；`jobspec_from_json()` 对 `password` 键显式拒绝。转储内存区排除登记于 `MiniDumpWriter` 参数，随 T7.4 落地）、不进事件流 payload（`AzEvent` 只有文本字段，`SecureBuffer` 不可赋值进去；密码只经 `interact::Answer::secret` 这一条通道，Gate 只暂存指针）、CLI `-p` 时 stderr WARN 命令行历史风险（FR-CLI-04）。
+- 审计：内存转储 grep 口令样本用例（8.1 节 RTM，FR-SEC-05 验收「日志与内存转储审计通过」）。转储侧过滤未落地前，本项的审计判据是**类型强制 + 可见出口的可编译性断言**：流、事件字段、日志器、字符串构造、拷贝/移动五类出口在 `utest_secure` 中以 `static_assert` 钉死不可表达，运行期再验清零、共享与序列化排除。
+
+**已落地形态（TASK.md T2.3）**：`include/az/crypto/password.h` + `src/core/crypto/password.cpp`。
+
+- 存储与清零：构造时把调用方字节拷入自有分配（`make_unique<std::byte[]>`，容量只增、永不复用旧内容的指针）；`clear()` 先 `secure_wipe` 全部容量再把 `size` 置 0 并**保留分配**（这样"清零零化"可被测试观测，且重输密码不必再分配），析构/重赋值同样先抹后释。清零走 Win `SecureZeroMemory` / POSIX volatile 写循环——普通 `memset` 对即将释放的内存可能被优化器删掉。
+- 页锁定：`VirtualLock`（Win）/`mlock`（POSIX）尽力而为；失败只意味着字节可能入页文件，不削弱清零，`page_locked()` 仅供诊断，调用方不得据其判断"密码是否可用"。
+- 类型面：无拷贝/移动构造与赋值（移动会让旧对象留下未抹副本）；`bytes()` 返回 `span<const std::byte>`，没有 `text()`；`az::crypto::secure_wipe()` 公开给 T2.1 的密钥材料复用。
+- 通道：`interact::Answer` 的密码字段是 `std::shared_ptr<SecureBuffer> secret`；`Gate::fits` 要求 Password 应答必须带非空指针，缺缓冲的应答按 `CliOptionInvalid` 拒绝（机制层不发明空密码）。`JobSpec::password` 为同类型 `shared_ptr`，`to_json()` 不输出、`jobspec_from_json()` 见键即拒。
+- 验证：`utest_secure` 覆盖构造/长度/4096 字节整存、`clear` 逐字节归零（读取保留的旧区间）、`assign` 替换与扩容、`secure_wipe` 作用于裸区间、JobSpec 序列化无秘密且副本共享指针、Gate 回传同一缓冲；`utest_interact` 的密码用例改为缓冲通道并补"无缓冲拒绝"断言。转储过滤与 `MiniDumpWriter` 参数属 T7.4，命令行 `-p` 风险提示属 T4.4，本项不越界声明。
 
 ## 5 内容风险提示（FR-SEC-08）
 

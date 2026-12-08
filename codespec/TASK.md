@@ -33,7 +33,7 @@
 
 - [ ] T2.1 7z AES-256 + 头部加密；zip AE-1/AE-2 写入；ZipCrypto 仅读+告警（FR-SEC-01/02；05 §1）
 - [ ] T2.2 路径净化单点 `sanitize_path()` + 安全样本集 100% 拦截 CI 门禁（FR-SEC-03；05 §3）
-- [ ] T2.3 `SecureBuffer` 密码生命周期 + 日志/转储/事件流排除审计（FR-SEC-05；05 §4、I-4）
+- [x] T2.3 `SecureBuffer` 密码生命周期 + 日志/转储/事件流排除审计（FR-SEC-05；05 §4、I-4）——`include/az/crypto/password.h` + `src/core/crypto/password.cpp`：唯一秘密载体，构造即拷入自有分配，`clear`/重赋值/析构先 `secure_wipe`（Win `SecureZeroMemory` / POSIX volatile 写循环，防优化）再释放，`clear` 保留分配以便测试观测归零并复用容量；`VirtualLock`/`mlock` 页锁定尽力而为，失败只降级为「可能入页文件」，不削弱清零。禁拷贝禁移动（`shared_ptr` 共享同一缓冲，不复制字节），无 `text()`/无 `operator<<`/无字符串转换；`az::log::Logger` 的 `SecureBuffer` 重载 `= delete`；`JobSpec::to_json()` 永不输出密码，`jobspec_from_json()` 见 `password` 键即拒（journal 快照同源，一并覆盖）；`interact::Answer` 的密码通道改为 `shared_ptr<SecureBuffer> secret`，Gate 只暂存指针，缺 secret 的 Password 应答按 `CliOptionInvalid` 拒绝。`utest_secure` 编译期钉死五类出口不可表达（流/事件字段/日志/字符串构造/拷贝移动），运行期验逐字节归零、assign 扩容、JSON 无秘密、Gate 同一指针；`utest_interact` 密码用例改缓冲通道并补「无缓冲拒绝」。转储内存区过滤（`MiniDumpWriter` 参数）属 T7.4、CLI `-p` 历史风险提示属 T4.4，本项只做类型强制面
 - [ ] T2.4 CSPRNG 接入 pa 层（SRS §3.4）
 - [ ] T2.5 P1/P2：密码强度指示、可执行告警清单、DPAPI 密码库、临时擦除（FR-SEC-04/06/07/08；05 §2/§5/§6/§7）
 

@@ -54,7 +54,9 @@ auto Gate::event_kind(Prompt kind) noexcept -> AzEventKind {
 auto Gate::fits(Prompt prompt, const Answer &answer) noexcept -> bool {
     switch (prompt) {
     case Prompt::Password:
-        return answer.kind == AnswerKind::Password;
+        // A password reply without a buffer is not an answer: the engine will not invent
+        // an empty secret, and a plain string is not a password channel (05 §4).
+        return answer.kind == AnswerKind::Password && answer.secret != nullptr;
     case Prompt::Codepage:
         return answer.kind == AnswerKind::Codepage;
     case Prompt::Overwrite:

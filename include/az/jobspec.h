@@ -7,10 +7,14 @@
 /// GUI / CLI / Shell build a JobSpec and hand it to the engine through `az_job_execute`;
 /// no front-end may reach engine internals directly. The struct is serializable to a
 /// flat JSON object so a Shell menu or a second process can replay the exact same task.
+/// The one exception is `password`: secrets are carried by `SecureBuffer` and never
+/// appear in the document (05 §4, invariant I-4).
 
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "az/crypto/password.h"
 #include "az/error.h"
 
 namespace az {
@@ -91,6 +95,15 @@ struct JobSpec {
     std::string log_path;
     std::string comment;
     std::string post_action = "none";           ///< none | shutdown | sleep | exit
+
+    /// @brief Secret needed by the task, shared not copied (05 §4, TASK.md T2.3).
+    ///
+    /// A `shared_ptr` shares the one `SecureBuffer` between the host session and the task;
+    /// the bytes are wiped when the last owner drops it. This field is deliberately outside
+    /// the JSON schema: `to_json()` never emits it, and `jobspec_from_json()` rejects a
+    /// `password` key, so a journal snapshot cannot smuggle a secret. The C ABI hands the
+    /// buffer over through `azapi` (TASK.md T3.1), not through the text document.
+    std::shared_ptr<SecureBuffer> password;
 
     /// @brief Action slug, as it appears in JSON and CLI round-trip output.
     /// @return Stable lowercase name.

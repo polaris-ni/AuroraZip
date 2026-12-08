@@ -43,7 +43,7 @@
 | FR-SEC-02 zip AE/ZipCrypto | P0 | 05 §1 | 三方互解 |
 | FR-SEC-03 路径穿越 | P0 | 05 §3（I-5 单点） | 样本集 100% 拦截（CI 门禁） |
 | FR-SEC-04 强度指示 | P1 | 05 §2 | UI 走查 |
-| FR-SEC-05 密码零落盘 | P0 | 05 §4（I-4 类型强制） | 转储/日志审计用例 |
+| FR-SEC-05 密码零落盘 | P0 | 05 §4（I-4 类型强制） | 转储/日志审计用例 | `az::SecureBuffer`（`az/crypto/password.h` + `src/core/crypto/password.cpp`）：唯一秘密载体，禁拷贝/禁移动、无文本转换、`clear`/析构先 `secure_wipe` 再释放，`VirtualLock`/`mlock` 尽力页锁定；日志器收秘密的重载 `= delete`；`JobSpec::to_json()` 不含密码、`jobspec_from_json()` 见 `password` 键即拒（journal 快照同源）；`interact::Answer::secret` 是唯一密码通道，Gate 只存指针。`utest_secure` 以 `static_assert` 钉死流/事件字段/日志/字符串构造/拷贝移动五类出口不可表达，运行期验归零与共享；`utest_interact` 验无缓冲应答被拒。转储过滤（`MiniDumpWriter`）属 T7.4，命令行 `-p` 提示属 T4.4 |
 | FR-SEC-06 密码管理器 | P2 | 05 §6 | 明文不落盘 |
 | FR-SEC-07 临时擦除 | P2 | 05 §7 | 抽样扫描 |
 | FR-SEC-08 可执行告警 | P1 | 05 §5 | 列表可配 |

@@ -19,8 +19,10 @@
 ///    fail one encrypted entry — while the run keeps going. Nothing here invents a
 ///    default answer, because the right default differs per prompt.
 ///  - **No secret ever enters the event stream** (invariant I-4, 05 §4). The password is
-///    only carried in the `Answer`; the event exposes the entry name and the error code,
-///    which is all a dialog needs to pick its wording.
+///    only carried in `Answer::secret` -- a `SecureBuffer` reference, never text -- while
+///    the event exposes the entry name and the error code, which is all a dialog needs to
+///    pick its wording. The gate stores whatever pointer the host handed over; it never
+///    copies the bytes.
 ///
 /// Cancellation: a parked prompt must not outlive a cancel. `Control` wakes the gate (the
 /// extraction layer registers the waker), `Gate::cancel` is sticky, and every waiter
@@ -30,10 +32,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "az/crypto/password.h"
 #include "az/error.h"
 #include "az/events.h"
 
@@ -80,11 +84,16 @@ struct Question {
     std::string message;                     ///< ASCII-safe detail; never a secret
 };
 
-/// @brief One reply. `payload` belongs to the consumer of the prompt.
+/// @brief One reply. `payload` and `secret` belong to the consumer of the prompt.
+///
+/// A `Password` reply must carry `secret`; a plain string is not an acceptable password
+/// channel (05 §4, I-4). `Codepage` keeps using `payload` because a code page number is
+/// not a secret.
 struct Answer {
     AnswerKind kind = AnswerKind::Skip;
-    std::string payload;      ///< password or code page text; empty for the policy kinds
-    bool apply_to_all = false;///< remember this reply for the rest of the task
+    std::string payload;                    ///< code page text for `Codepage`; empty otherwise
+    std::shared_ptr<SecureBuffer> secret;   ///< password buffer for `Password`; null otherwise
+    bool apply_to_all = false;              ///< remember this reply for the rest of the task
 };
 
 /// @brief Result of one parked exchange.

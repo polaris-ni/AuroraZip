@@ -71,6 +71,7 @@ add_library(az_core STATIC
         src/core/events.cpp
         src/core/logger.cpp
         src/core/engine.cpp
+        src/core/crypto/password.cpp
         src/core/codec/codec.cpp
         src/core/codec/backend_thirdparty.cpp
         src/core/codec/backend_lzma.cpp
@@ -260,6 +261,10 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_interact PRIVATE az_core)
     target_compile_definitions(utest_interact PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/interact")
     add_test(NAME utest_interact COMMAND utest_interact)
+
+    add_executable(utest_secure tests/utest_secure.cpp)
+    target_link_libraries(utest_secure PRIVATE az_core)
+    add_test(NAME utest_secure COMMAND utest_secure)
     # Concurrency case: a broken cancel path would park a worker forever, so the test is
     # bounded instead of letting CI sit on it.
     set_tests_properties(utest_interact PROPERTIES TIMEOUT 60)
