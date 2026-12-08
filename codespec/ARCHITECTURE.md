@@ -67,7 +67,7 @@ AZ_API void        az_task_free(az_task);                     // 等待并释放
 AZ_API az_status   az_last_error(az_error_info* out);
 ```
 
-句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段，只追加不删字段。事件记录 `az_event_info` 携带 `kind/code/task_id/prompt/done/total/item/message`，`Needs*` 的 `prompt` 仅用于关联，应答一律走 `az_task_answer(kind, payload)`；密码 payload 只在调用内复制进 `SecureBuffer`，事件与错误记录均不含秘密。`az_job_execute` 是 `from_json + start` 的便捷形态；无事件回调时 Gate 以 3 s 超时兜底，避免无人应答的密码/覆盖提问挂死任务。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑。设计变更记录见 `changes/t31-c-abi-async/proposal.md`。
+句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段，只追加不删字段。事件记录 `az_event_info` 携带 `kind/code/task_id/prompt/done/total/item/message`，`Needs*` 的 `prompt` 仅用于关联，应答一律走 `az_task_answer(kind, payload)`；密码 payload 只在调用内复制进 `SecureBuffer`，事件与错误记录均不含秘密。`az_job_execute` 是 `from_json + start` 的便捷形态；无事件回调时 Gate 以 3 s 超时兜底，避免无人应答的密码/覆盖提问挂死任务。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑：`include/az/shell/api_host.h` 用 `LoadLibraryW`/`dlopen` 动态解析上表，`include/az/shell/host.h` 把菜单选择编译成 JobSpec（TASK.md T3.3），COM 接口本体属 T6.1/T6.2。设计变更记录见 `changes/t31-c-abi-async/proposal.md` 与 `changes/t33-com-api-host/proposal.md`。
 
 ### 3.3 平台抽象（引擎侧）
 

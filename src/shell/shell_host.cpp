@@ -9,20 +9,9 @@
 #include <string>
 #include <vector>
 
-#include "az/jobspec.h"
+#include "az/shell/host.h"
 
 namespace az::shell {
-
-/// @brief Menu item identifiers offered by the context menu (SPEC.md table 4-7).
-enum class MenuCommand : int {
-    ExtractHere = 0,
-    SmartExtract,
-    ExtractToNamedDir,
-    CompressToZip,
-    CompressTo7z,
-    AddToArchive,
-    TestIntegrity,
-};
 
 /// @brief Compile a menu selection plus the selected paths into a JobSpec.
 ///

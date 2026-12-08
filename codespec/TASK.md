@@ -41,7 +41,7 @@
 
 - [x] T3.1 C ABI：`az_job_from_json/validate/execute/cancel/answer`、句柄与 UTF-8 约定（ARCH §3.2）
 - [x] T3.2 JobSpec Schema `az.jobspec.v1` 评审冻结 + 双向序列化器（DESIGN AZ-DES-01）——`codespec/schemas/az.jobspec.v1.schema.json` + `codespec/specification/07-jobspec.md` 冻结 31 键；`JobSpec::to_json()` 规范形（固定顺序、全键默认值、密码永不出现），`jobspec_from_json()` 严格语法/类型/必填/未知键/重复键/尾随内容，`utest_jobspec` 覆盖默认与全字段往返、逐类拒绝、枚举与 validate 分层；`check_jobspec_schema` 门禁核对 schema/writer/reader 键序与 JSON 类型一致。后续新增字段/动作一律升级 schema id
-- [ ] T3.3 COM 薄封装（供 azshext）（ARCH §3.2）
+- [x] T3.3 COM 薄封装（供 azshext）（ARCH §3.2）——`include/az/shell/host.h` 把菜单动作编译为 JobSpec（纯函数，500 项 O(n) 无阻塞）；`include/az/shell/api_host.h` + `src/shell/api_host.cpp` 以 `LoadLibraryW`/`dlopen` 动态解析 13 个 C ABI 导出（version/schema/validate/from_json/execute/start/wait/status/id/cancel/answer/free/last_error），`unload` 释放且不静态链接引擎；CMake 新增共享目标 `azapi`（`AZ_API_SHARED`/`AZ_API_BUILDING`），`az_shell` 不再链 `az_api`；`utest_shell` 覆盖菜单表与真实 DLL 加载/执行/卸载/重载，全量 48/48。COM 接口本体（IContextMenu3/IExplorerCommand/IDropTarget）仍属 T6.1/T6.2
 
 ## T4 · CLI（M1）
 

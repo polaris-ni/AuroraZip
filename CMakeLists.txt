@@ -156,9 +156,16 @@ add_library(az_api STATIC src/api/az_api.cpp)
 target_include_directories(az_api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_api PUBLIC az_core az_pa)
 
-add_library(az_shell STATIC src/shell/shell_host.cpp)
+# The shell extension loads this module dynamically (04 §1, TASK.md T3.3); the static
+# target above stays for CLI/GUI and unit tests that want no DLL boundary.
+add_library(azapi SHARED src/api/az_api.cpp)
+target_include_directories(azapi PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(azapi PRIVATE az_core az_pa)
+target_compile_definitions(azapi PRIVATE AZ_API_SHARED AZ_API_BUILDING)
+
+add_library(az_shell STATIC src/shell/shell_host.cpp src/shell/api_host.cpp)
 target_include_directories(az_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(az_shell PUBLIC az_api)
+target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
 # ---- 表现层：仅这里触及 aurora ---------------------------------------------
 if (AZ_BUILD_CLI)
@@ -431,6 +438,11 @@ if (AZ_BUILD_TESTS)
                          "${CMAKE_CURRENT_SOURCE_DIR}")
         set_tests_properties(check_wide_interop PROPERTIES DEPENDS "utest_cab;utest_rpm;utest_deb;utest_iso;utest_cpio;utest_ar")
     endif ()
+
+    add_executable(utest_shell tests/utest_shell.cpp)
+    target_link_libraries(utest_shell PRIVATE az_shell az_core)
+    add_dependencies(utest_shell azapi)
+    add_test(NAME utest_shell COMMAND utest_shell)
 
     # JobSpec v1 freeze: schema, canonical writer and strict reader share one key set.
     if (AZ_PYTHON)
