@@ -9,12 +9,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +31,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #endif
 
 #include "aurora/app/file_dialog.h"
+#include "aurora/app/scheduler.h"
 #include "aurora/aurora.h"
 #include "aurora/state/async.h"
 
@@ -36,6 +40,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/jobspec.h"
 #include "az/version.h"
 #include "gui/entry_index.h"
+#include "gui/task_model.h"
 #include "gui/wizard_model.h"
 
 namespace azgui {
@@ -131,6 +136,7 @@ struct WizardState {
   au::State<std::string> exclude{std::string{}};
   au::State<std::string> error{std::string{}};
   au::State<int> input_count{0};
+  au::State<int> input_revision{0}; ///< 选中集合变化的响应式世代
 
   std::vector<std::string> inputs;  ///< 主线程持有的输入路径集合
   au::Dialog *dialog = nullptr;     ///< 非拥有；覆盖层根
@@ -138,6 +144,89 @@ struct WizardState {
   au::Form *archive_form = nullptr;
   au::Form *password_form = nullptr;
   bool initialized = false;
+};
+
+/// @brief Event-side accumulation for one task (worker threads only).
+///
+/// The C callback runs on an engine thread, so it never touches aurora State or
+/// widgets. It records the newest progress and the last message; the main-thread
+/// poller turns those into a snapshot (invariant I-3).
+struct TaskEventSink {
+  std::atomic<double> done{0.0};
+  std::atomic<double> total{-1.0};
+  std::atomic<bool> saw_progress{false};
+  std::mutex message_mutex;
+  std::string message;
+
+  void observe(const az_event_info &event) {
+    if (event.struct_size != sizeof(az_event_info)) {
+      return;
+    }
+    if (event.kind == AZ_EVENT_PROGRESS || event.kind == AZ_EVENT_ITEM_DONE) {
+      done.store(event.done, std::memory_order_relaxed);
+      total.store(event.total, std::memory_order_relaxed);
+      saw_progress.store(true, std::memory_order_relaxed);
+    }
+    if ((event.kind == AZ_EVENT_ERROR || event.kind == AZ_EVENT_WARNING) &&
+        event.message != nullptr) {
+      std::lock_guard<std::mutex> lock(message_mutex);
+      message = event.message;
+    }
+  }
+
+  [[nodiscard]] auto last_message() -> std::string {
+    std::lock_guard<std::mutex> lock(message_mutex);
+    return message;
+  }
+};
+
+/// @brief One submitted task, including the native handle while it is live.
+struct TaskEntry {
+  std::uint64_t id = 0;
+  az_task handle = nullptr;
+  std::string title;
+  std::string action;
+  azgui::TaskPhase phase = azgui::TaskPhase::Queued;
+  std::shared_ptr<TaskEventSink> sink;
+  azgui::ProgressTracker progress;
+  double done = 0.0;
+  double total = -1.0;
+  std::string message;
+  std::chrono::steady_clock::time_point started{};
+};
+
+/// @brief Reactive slots for one fixed TaskDock row.
+struct TaskRowView {
+  au::State<std::string> title{std::string{"No tasks"}};
+  au::State<std::string> meta{std::string{"Tasks you start appear here."}};
+  au::State<double> fraction{0.0};
+  au::State<bool> paused{false};
+  au::State<bool> visible{true};
+  std::uint64_t entry_id = 0;
+  au::Widget *container = nullptr;
+  au::Button *pause_button = nullptr;
+  au::Button *cancel_button = nullptr;
+};
+
+/// @brief Task-centre state: queue, counters and the fixed dock rows.
+struct TaskCenterState {
+  static constexpr std::size_t kMaxActive = 10;
+  static constexpr std::size_t kMaxRows = 2;
+  static constexpr std::size_t kFullRows = 10;
+
+  std::vector<std::shared_ptr<TaskEntry>> entries;
+  au::State<int> active{0};
+  au::State<int> queued{0};
+  au::State<int> submitted{0};
+  au::State<bool> expanded{false};
+  std::array<TaskRowView, kMaxRows> rows;
+  std::array<TaskRowView, kFullRows> full_rows;
+  au::Widget *dock_card = nullptr;
+  /// @brief Expanded task-centre window (UI_DESIGN #s-tasks).
+  au::Dialog *dialog = nullptr;
+  au::Widget *full_scene_root = nullptr;
+  /// @brief 任务采样定时器（主线程 scheduler，200 ms）。
+  au::TimerHandle refresh_timer;
 };
 
 /// @brief Application root state (codespec/specification/03 §3).
@@ -166,68 +255,477 @@ struct AppState {
   au::Widget *scene_root = nullptr;
   /// @brief 压缩向导（模态覆盖层）。
   WizardState wizard;
+  /// @brief 任务中心（T5.5）。
+  TaskCenterState tasks;
+  /// @brief 关窗三选一确认浮层（非拥有）。
+  au::Dialog *close_dialog = nullptr;
+  au::Widget *close_scene_root = nullptr;
+  bool close_when_idle = false;
+  std::uint32_t close_window_id = 0;
+  /// @brief Application 指针；关窗三选一确认后用于 `close_window`。
+  au::Application *app = nullptr;
 
-  /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5 接任务中心）。
+  /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5）。
   bool task_running = false;
 };
 
 /// @brief 按当前查询词/排序参数在后台重算可见下标（回投主线程换列表）。
 void refresh_entries_async(AppState &state);
 
+/// @brief Cancel every live task and drop queued handles (close gate / task window).
+void cancel_all_tasks(AppState &state);
+
+/// @brief Drop terminal rows from the dock and expanded window.
+void clear_finished_tasks(AppState &state);
+
 /// @brief 点击表头：同列切方向，异列换键并回到升序。
 void toggle_entry_sort(AppState &state, EntryColumn column);
 
-/// @brief Submit a JobSpec through the C ABI and render the outcome into the
-/// status line.
+/// @brief Short display name of a UTF-8 path (no directory).
+[[nodiscard]] auto path_name(const std::string &utf8) -> std::string {
+  if (utf8.empty()) {
+    return "(none)";
+  }
+  return std::filesystem::path{utf8}.filename().string();
+}
+
+/// @brief One-line task title for the dock.
+/// @param job Compiled task.
+/// @return ASCII-safe description (user paths keep their own bytes).
+[[nodiscard]] auto task_title(const az::JobSpec &job) -> std::string {
+  const std::string action{az::JobSpec::action_name(job.action)};
+  std::string title = action;
+  if (job.action == az::AzAction::Add) {
+    title += " " + (job.inputs.size() == 1
+                        ? path_name(job.inputs.front())
+                        : std::to_string(job.inputs.size()) + " inputs");
+    title += " -> " + path_name(job.archive);
+    return title;
+  }
+  if (job.action == az::AzAction::Extract) {
+    title += " " + path_name(job.archive) + " -> ";
+    title += job.out_dir.empty() ? "same folder" : path_name(job.out_dir);
+    return title;
+  }
+  title += " " + path_name(job.archive);
+  return title;
+}
+
+/// @brief C event callback: worker thread, records into the sink only.
+void on_task_event(const az_event_info *event, void *user) {
+  if (event == nullptr || user == nullptr) {
+    return;
+  }
+  static_cast<TaskEventSink *>(user)->observe(*event);
+}
+
+/// @brief Count entries in one of the live phases.
+[[nodiscard]] auto count_live(const TaskCenterState &center) -> std::size_t {
+  std::size_t live = 0;
+  for (const auto &entry : center.entries) {
+    if (entry->phase == azgui::TaskPhase::Running ||
+        entry->phase == azgui::TaskPhase::Paused ||
+        entry->phase == azgui::TaskPhase::Cancelling) {
+      ++live;
+    }
+  }
+  return live;
+}
+
+/// @brief Start queued handles until the concurrency cap is reached.
+void pump_tasks(TaskCenterState &center) {
+  std::size_t live = count_live(center);
+  for (auto &entry : center.entries) {
+    if (live >= TaskCenterState::kMaxActive) {
+      break;
+    }
+    if (entry->phase != azgui::TaskPhase::Queued || entry->handle == nullptr) {
+      continue;
+    }
+    az_error_info detail = {};
+    detail.struct_size = sizeof(az_error_info);
+    const az_status started = az_task_start(entry->handle, &on_task_event,
+                                            entry->sink.get(), &detail);
+    if (started == AZ_OK) {
+      entry->phase = azgui::TaskPhase::Running;
+      entry->started = std::chrono::steady_clock::now();
+      ++live;
+    } else {
+      entry->phase = azgui::TaskPhase::Failed;
+      entry->message =
+          detail.message != nullptr ? detail.message : "cannot start task";
+      az_task_free(entry->handle);
+      entry->handle = nullptr;
+    }
+  }
+}
+
+/// @brief Format one dock row from its entry.
+[[nodiscard]] auto task_meta(const TaskEntry &entry, std::size_t queue_pos,
+                             const azgui::ProgressInfo &progress)
+    -> std::string {
+  switch (entry.phase) {
+  case azgui::TaskPhase::Queued:
+    return "Queued" + (queue_pos > 0
+                           ? " | #" + std::to_string(queue_pos + 1)
+                           : std::string{});
+  case azgui::TaskPhase::Running: {
+    // Input can be fully consumed while the container is still compressing or
+    // flushing its trailer; "100% | ETA 0:00" there would claim completion early.
+    if (progress.known && progress.fraction >= 0.999) {
+      return "Finalizing | " + azgui::format_bytes(progress.done);
+    }
+    std::string text;
+    if (progress.known) {
+      text = std::to_string(azgui::progress_percent(progress)) + "%";
+    } else {
+      text = "Working";
+    }
+    if (progress.speed > 0.5) {
+      text += " | " + azgui::format_bytes(progress.speed) + "/s";
+    }
+    if (progress.eta_seconds >= 0) {
+      text += " | ETA " + azgui::format_eta(progress.eta_seconds);
+    }
+    return text;
+  }
+  case azgui::TaskPhase::Paused: {
+    std::string text = "Paused";
+    if (progress.known) {
+      text += " | " + std::to_string(azgui::progress_percent(progress)) + "%";
+    }
+    return text;
+  }
+  case azgui::TaskPhase::Cancelling:
+    return "Cancelling...";
+  case azgui::TaskPhase::Succeeded:
+    return "Done" + (entry.done > 0.0
+                         ? " | " + azgui::format_bytes(entry.done)
+                         : std::string{});
+  case azgui::TaskPhase::Failed:
+    return "Failed" + (entry.message.empty()
+                           ? std::string{}
+                           : " | " + entry.message);
+  case azgui::TaskPhase::Cancelled:
+    return "Cancelled";
+  }
+  return {};
+}
+
+/// @brief Whether a phase is terminal (handle already released).
+[[nodiscard]] auto task_terminal(azgui::TaskPhase phase) -> bool {
+  return phase == azgui::TaskPhase::Succeeded ||
+         phase == azgui::TaskPhase::Failed ||
+         phase == azgui::TaskPhase::Cancelled;
+}
+
+/// @brief Bind one row slot to an entry, or blank it when entry is null.
+/// @param state Root state (queue position scan).
+/// @param row Row slot.
+/// @param entry Entry to show; null hides the row.
+void bind_task_row(AppState &state, TaskRowView &row, const TaskEntry *entry) {
+  const bool visible = entry != nullptr;
+  row.visible.set(visible);
+  if (!visible) {
+    row.entry_id = 0;
+    row.title.set(std::string{});
+    row.meta.set(std::string{});
+    row.fraction.set(0.0);
+    row.paused.set(false);
+    if (row.pause_button != nullptr) {
+      row.pause_button->set_enabled(false);
+    }
+    if (row.cancel_button != nullptr) {
+      row.cancel_button->set_enabled(false);
+    }
+    return;
+  }
+  row.entry_id = entry->id;
+  row.title.set(entry->title);
+  row.paused.set(entry->phase == azgui::TaskPhase::Paused);
+  if (row.pause_button != nullptr) {
+    row.pause_button->set_enabled(azgui::task_can_pause(entry->phase));
+  }
+  if (row.cancel_button != nullptr) {
+    row.cancel_button->set_enabled(azgui::task_can_cancel(entry->phase));
+  }
+  row.fraction.set(entry->progress.info().known
+                       ? entry->progress.info().fraction
+                       : 0.0);
+  std::size_t queue_pos = 0;
+  if (entry->phase == azgui::TaskPhase::Queued) {
+    for (const auto &other : state.tasks.entries) {
+      if (other.get() == entry) {
+        break;
+      }
+      if (other->phase == azgui::TaskPhase::Queued) {
+        ++queue_pos;
+      }
+    }
+  }
+  row.meta.set(task_meta(*entry, queue_pos, entry->progress.info()));
+}
+
+/// @brief Reflow the two-row dock and the expanded task-centre window.
+void apply_task_dock_layout(AppState &state) {
+  auto &center = state.tasks;
+
+  // Dock: live work first, then the most recent terminal rows.
+  std::vector<std::shared_ptr<TaskEntry>> dock_order;
+  dock_order.reserve(center.entries.size());
+  for (const auto &entry : center.entries) {
+    if (!task_terminal(entry->phase)) {
+      dock_order.push_back(entry);
+    }
+  }
+  for (auto it = center.entries.rbegin(); it != center.entries.rend(); ++it) {
+    if (task_terminal((*it)->phase)) {
+      dock_order.push_back(*it);
+    }
+  }
+  const std::size_t shown =
+      std::min(TaskCenterState::kMaxRows,
+               std::max<std::size_t>(1, dock_order.size()));
+  for (std::size_t i = 0; i < center.rows.size(); ++i) {
+    auto &row = center.rows[i];
+    if (i < shown && i < dock_order.size()) {
+      bind_task_row(state, row, dock_order[i].get());
+      continue;
+    }
+    bind_task_row(state, row, nullptr);
+    if (i == 0) {
+      row.title.set(std::string{"No tasks"});
+      row.meta.set(std::string{"Tasks you start appear here."});
+    }
+  }
+  if (center.dock_card != nullptr) {
+    const float height = 40.0F + 44.0F * static_cast<float>(shown);
+    center.dock_card->set_modifier(au::Modifier{}.expand().height(height));
+  }
+
+  // Expanded window: newest first, ten visible rows.
+  for (std::size_t i = 0; i < center.full_rows.size(); ++i) {
+    const TaskEntry *entry = nullptr;
+    if (i < center.entries.size()) {
+      entry = center.entries[center.entries.size() - 1 - i].get();
+    }
+    bind_task_row(state, center.full_rows[i], entry);
+  }
+}
+
+/// @brief Main-thread snapshot: sample progress, reap finished handles, refill.
+void refresh_task_center(AppState &state) {
+  auto &center = state.tasks;
+  pump_tasks(center);
+  const auto now = std::chrono::duration<double>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count();
+  for (auto &entry : center.entries) {
+    if (entry->handle == nullptr || task_terminal(entry->phase)) {
+      continue;
+    }
+    const double done = entry->sink->done.load(std::memory_order_relaxed);
+    const double total = entry->sink->total.load(std::memory_order_relaxed);
+    if (entry->sink->saw_progress.load(std::memory_order_relaxed)) {
+      entry->done = done;
+      entry->total = total;
+      entry->progress.sample(done, total, now);
+    }
+    const az_status status = az_task_status(entry->handle);
+    if (status == AZ_PENDING) {
+      continue;
+    }
+    az_error_info detail = {};
+    detail.struct_size = sizeof(az_error_info);
+    const az_status final = az_task_wait(entry->handle, 1, &detail);
+    entry->message = detail.message != nullptr ? detail.message
+                                               : entry->sink->last_message();
+    switch (final) {
+    case AZ_OK:
+    case AZ_WARNING:
+      entry->phase = azgui::TaskPhase::Succeeded;
+      if (final == AZ_WARNING && entry->message.empty()) {
+        entry->message = "completed with warnings";
+      }
+      break;
+    case AZ_CANCELLED:
+      entry->phase = azgui::TaskPhase::Cancelled;
+      break;
+    default:
+      entry->phase = azgui::TaskPhase::Failed;
+      if (entry->message.empty()) {
+        entry->message = "failed";
+      }
+      break;
+    }
+    az_task_free(entry->handle);
+    entry->handle = nullptr;
+    state.status.set(entry->title + " -> " +
+                     (entry->phase == azgui::TaskPhase::Succeeded ? "ok"
+                                                                  : "failed"));
+  }
+  // A slot freed above may admit more queued work in the same tick.
+  pump_tasks(center);
+
+  const std::size_t live = count_live(center);
+  std::size_t queued = 0;
+  for (const auto &entry : center.entries) {
+    if (entry->phase == azgui::TaskPhase::Queued) {
+      ++queued;
+    }
+  }
+  center.active.set(static_cast<int>(live));
+  center.queued.set(static_cast<int>(queued));
+  center.submitted.set(static_cast<int>(center.entries.size()));
+  state.task_running = live > 0 || queued > 0;
+  apply_task_dock_layout(state);
+  if (state.close_when_idle && !state.task_running && state.app != nullptr) {
+    state.close_when_idle = false;
+    state.app->close_window(state.close_window_id);
+  }
+}
+
+/// @brief Find one live entry by id.
+[[nodiscard]] auto find_task(TaskCenterState &center, std::uint64_t id)
+    -> std::shared_ptr<TaskEntry> {
+  for (const auto &entry : center.entries) {
+    if (entry->id == id) {
+      return entry;
+    }
+  }
+  return nullptr;
+}
+
+/// @brief Pause/resume one row.
+void task_toggle_pause(AppState &state, std::uint64_t id) {
+  auto entry = find_task(state.tasks, id);
+  if (entry == nullptr || entry->handle == nullptr) {
+    return;
+  }
+  if (entry->phase == azgui::TaskPhase::Running) {
+    if (az_task_pause(entry->handle) == AZ_OK) {
+      entry->phase = azgui::TaskPhase::Paused;
+    }
+  } else if (entry->phase == azgui::TaskPhase::Paused) {
+    if (az_task_resume(entry->handle) == AZ_OK) {
+      entry->phase = azgui::TaskPhase::Running;
+    }
+  }
+  refresh_task_center(state);
+}
+
+/// @brief Cancel one row; queued tasks never start.
+void task_cancel(AppState &state, std::uint64_t id) {
+  auto entry = find_task(state.tasks, id);
+  if (entry == nullptr) {
+    return;
+  }
+  if (entry->phase == azgui::TaskPhase::Queued) {
+    if (entry->handle != nullptr) {
+      az_task_free(entry->handle);
+      entry->handle = nullptr;
+    }
+    entry->phase = azgui::TaskPhase::Cancelled;
+  } else if (entry->phase == azgui::TaskPhase::Running ||
+             entry->phase == azgui::TaskPhase::Paused) {
+    if (entry->handle != nullptr && az_task_cancel(entry->handle) == AZ_OK) {
+      entry->phase = azgui::TaskPhase::Cancelling;
+    }
+  }
+  refresh_task_center(state);
+}
+
+/// @brief Drop terminal rows from the dock.
+void clear_finished_tasks(AppState &state) {
+  std::erase_if(state.tasks.entries, [](const std::shared_ptr<TaskEntry> &entry) {
+    return task_terminal(entry->phase) && entry->handle == nullptr;
+  });
+  refresh_task_center(state);
+}
+
+/// @brief Ask every live task to stop and mark queued work cancelled.
+void cancel_all_tasks(AppState &state) {
+  for (const auto &entry : state.tasks.entries) {
+    if (entry->phase == azgui::TaskPhase::Queued) {
+      if (entry->handle != nullptr) {
+        az_task_free(entry->handle);
+        entry->handle = nullptr;
+      }
+      entry->phase = azgui::TaskPhase::Cancelled;
+    } else if (entry->phase == azgui::TaskPhase::Running ||
+               entry->phase == azgui::TaskPhase::Paused) {
+      if (entry->handle != nullptr) {
+        az_task_cancel(entry->handle);
+        entry->phase = azgui::TaskPhase::Cancelling;
+      }
+    }
+  }
+  refresh_task_center(state);
+}
+
+/// @brief Submit a JobSpec into the task centre and return immediately.
 ///
-/// During the skeleton stage the engine answers synchronously ("not
-/// implemented"), so the call runs inline on the UI thread. Once the task
-/// scheduler lands this becomes au::async with the reply posted back through
-/// MainQueue (invariant I-3); the UI never blocks on a task handle.
+/// Never waits on the handle: the engine runs on its own thread, and the
+/// main-thread poller (`refresh_task_center`) samples progress and reaps
+/// terminals (invariant I-3).
 /// @param job Compiled task.
 /// @param state Root state to update.
 void submit(const az::JobSpec &job, AppState &state) {
+  auto &center = state.tasks;
   az_error_info detail = {};
   detail.struct_size = sizeof(az_error_info);
-  az_status submission = AZ_OK;
-  state.task_running = true;
-  az_task task = nullptr;
-  if (job.password && !job.password->empty()) {
+  az_task handle = az_job_from_json(job.to_json().c_str(), &detail);
+  az_status submission = handle != nullptr ? AZ_OK : AZ_COMMAND_LINE;
+  if (handle != nullptr && job.password && !job.password->empty()) {
     // 密码只能经 ready 句柄附加（FR-CLI-04，不变量 I-4），JSON 里永远没有它。
-    task = az_job_from_json(job.to_json().c_str(), &detail);
-    if (task != nullptr) {
-      const auto bytes = job.password->bytes();
-      submission = az_job_set_password(
-          task, reinterpret_cast<const char *>(bytes.data()), bytes.size(),
-          &detail);
-      if (submission == AZ_OK) {
-        submission = az_task_start(task, nullptr, nullptr, &detail);
-      }
+    const auto bytes = job.password->bytes();
+    submission = az_job_set_password(
+        handle, reinterpret_cast<const char *>(bytes.data()), bytes.size(),
+        &detail);
+    if (submission != AZ_OK) {
+      az_task_free(handle);
+      handle = nullptr;
     }
-  } else {
-    task = az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
-  }
-  az_status status = submission;
-  if (task != nullptr && submission == AZ_OK) {
-    // The GUI task centre (TASK.md T5.5) will move this wait off the UI thread;
-    // until then the skeleton blocks once per explicit submit.
-    status = az_task_wait(task, 0, &detail);
-  }
-  if (task != nullptr) {
-    az_task_free(task);
   }
   if (job.password) {
     job.password->clear();
   }
-  state.task_running = false;
 
-  std::string text{az::JobSpec::action_name(job.action)};
-  text += " -> ";
-  text += (status == AZ_OK)
-              ? "ok"
-              : (detail.message != nullptr ? detail.message : "failed");
-  state.status.set(std::move(text));
+  auto entry = std::make_shared<TaskEntry>();
+  entry->id = static_cast<std::uint64_t>(center.entries.size() + 1);
+  entry->handle = handle;
+  entry->title = task_title(job);
+  entry->action = az::JobSpec::action_name(job.action);
+  entry->sink = std::make_shared<TaskEventSink>();
+  if (handle == nullptr) {
+    entry->phase = azgui::TaskPhase::Failed;
+    entry->message =
+        detail.message != nullptr ? detail.message : "cannot build the task";
+  }
+  center.entries.push_back(entry);
   state.submissions.set(state.submissions.get() + 1);
+  if (handle == nullptr) {
+    state.status.set(entry->title + " -> " + entry->message);
+  } else {
+    state.status.set("Queued: " + entry->title);
+  }
+  refresh_task_center(state);
+}
+
+/// @brief Poll engine progress on the main thread at 5 Hz.
+///
+/// Registered as an `au::Scheduler` interval so the callback runs inside the UI
+/// frame loop; a raw worker posting through `MainQueue` is dropped whenever the
+/// app has no on-duty loop yet, which used to leave rows frozen at "Running 100%".
+void start_task_poller(AppState &state, au::Application &app) {
+  state.tasks.refresh_timer = app.scheduler().set_interval(
+      std::chrono::milliseconds{200},
+      [&state] { refresh_task_center(state); });
+}
+
+/// @brief Stop sampling before state teardown.
+void stop_task_poller(AppState &state) {
+  state.tasks.refresh_timer.cancel();
 }
 
 /// @brief Derive a display-ready status line from the reactive state.
@@ -559,6 +1057,7 @@ private:
     if (picked && !picked.value().empty()) {
       wizard.inputs = picked.value();
       wizard.input_count.set(static_cast<int>(wizard.inputs.size()));
+      wizard.input_revision.set(wizard.input_revision.get() + 1);
       state.status.set(std::to_string(wizard.inputs.size()) +
                        " input(s) selected");
     }
@@ -810,6 +1309,7 @@ void wizard_next(AppState &state);
       if (std::filesystem::exists(docs)) {
         wizard.inputs.push_back(docs.string());
         wizard.input_count.set(1);
+        wizard.input_revision.set(1);
       }
     } catch (const std::filesystem::filesystem_error &) {
     }
@@ -851,6 +1351,7 @@ void wizard_next(AppState &state);
 
   auto mirror_text = au::Text(
       au::TextProps().set_font_size(11.0F).set_content(au::computed([&wizard] {
+        (void)wizard.input_revision.get();
         return au::LocalizedString{"$ " + wizard_mirror(wizard)};
       })));
   auto mirror = au::Row({au::Node{std::move(mirror_text)}});
@@ -1388,29 +1889,199 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   return au::Node{std::move(panel)};
 }
 
-/// @brief 构建任务中心占位条（T5.5 接 TaskDock 真数据）。
-/// @return 任务条节点。
-[[nodiscard]] auto build_task_dock(AppState &state) -> au::Node {
-  auto task_text = au::Text(
+/// @brief Build one 44dp task row bound to the row's reactive slots.
+/// @param state Root state (for button callbacks).
+/// @param row Fixed row slot.
+/// @return Row node.
+[[nodiscard]] auto build_task_row(AppState &state, TaskRowView &row)
+    -> au::Node {
+  auto title = au::Text(
       au::TextProps()
-          .set_content(au::computed([submissions = state.submissions] {
-            return au::LocalizedString{"Task dock · active: 0 · submitted: " +
-                                       std::to_string(submissions.get())};
+          .set_content(au::computed([title = row.title] {
+            return au::LocalizedString{title.get()};
           }))
           .set_font_size(12.0F));
-  auto row = au::Row({au::Node{std::move(task_text)}});
-  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
-      .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+  auto meta = au::Text(au::TextProps()
+                           .set_content(au::computed([meta = row.meta] {
+                             return au::LocalizedString{meta.get()};
+                           }))
+                           .set_font_size(11.0F));
 
-  ThemedPanel card(au::Node{std::move(row)},
+  auto progress =
+      au::ProgressIndicator{au::ReadOnlyState<double>{row.fraction}};
+  progress.set_thickness(4.0F);
+  progress.set_corner_radius(2.0F);
+  progress.set_modifier(au::Modifier{}.height(4.0F).expand());
+  auto progress_node = au::Node{std::move(progress)};
+
+  auto info = au::Column(
+      {au::Node{std::move(title)}, au::Node{std::move(meta)}, progress_node});
+  info.set_gap(2.0F);
+  info.set_main_axis_size(au::MainAxisSize::Min);
+  info.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  info.set_modifier(au::Modifier{}.expand());
+  auto info_node = au::Node{std::move(info)};
+
+  auto pause = au::Button(au::ButtonProps().set_label(
+      au::computed([paused = row.paused]() -> au::LocalizedString {
+        return paused.get() ? "Resume" : "Pause";
+      })));
+  pause.set_on_click([&state, &row] { task_toggle_pause(state, row.entry_id); });
+  pause.set_modifier(au::Modifier{}.width(64.0F).height(28.0F));
+  auto pause_node = au::Node{std::move(pause)};
+
+  auto cancel = au::Button(std::string{"X"});
+  cancel.set_on_click([&state, &row] { task_cancel(state, row.entry_id); });
+  cancel.set_modifier(au::Modifier{}.width(32.0F).height(28.0F));
+  auto cancel_node = au::Node{std::move(cancel)};
+  row.pause_button = static_cast<au::Button *>(&pause_node.widget());
+  row.cancel_button = static_cast<au::Button *>(&cancel_node.widget());
+
+  auto row_widget =
+      au::Row({info_node, pause_node, cancel_node});
+  row_widget.set_gap(6.0F);
+  row_widget.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row_widget.set_modifier(au::Modifier{}.height(44.0F).padding(au::EdgeInsets{
+      .left = 6.0F, .top = 0.0F, .right = 6.0F, .bottom = 0.0F}));
+  auto show = au::Show(row.visible, au::Node{std::move(row_widget)});
+  auto row_node = au::Node{std::move(show)};
+  row.container = &row_node.widget();
+  return row_node;
+}
+
+/// @brief 构建任务中心条：真正的队列/进度/暂停/取消（T5.5 FR-GUI-05）。
+/// @param state Root state。
+/// @return 任务条节点。
+[[nodiscard]] auto build_task_dock(AppState &state) -> au::Node {
+  auto heading = au::Text(
+      au::TextProps()
+          .set_content(au::computed([active = state.tasks.active,
+                                     queued = state.tasks.queued] {
+            return au::LocalizedString{
+                "Task dock  [" + std::to_string(active.get()) + "/10 active, " +
+                std::to_string(queued.get()) + " queued]"};
+          }))
+          .set_font_size(12.0F));
+
+  auto expand = au::Button(std::string{"Expand"});
+  expand.set_on_click([&state] {
+    auto *dialog = state.tasks.dialog;
+    auto *root = state.tasks.full_scene_root;
+    state.tasks.expanded.set(true);
+    apply_task_dock_layout(state);
+    // aurora-issue: AI-008 —— Dialog 开合不能在按钮回调栈里同步做。
+    au::detail::post_to_main([dialog, root] {
+      if (dialog != nullptr) {
+        dialog->show();
+      }
+      if (root != nullptr) {
+        root->invalidate_subtree_caches();
+        root->mark_needs_layout();
+      }
+    });
+  });
+  auto expand_node = au::Node{std::move(expand)};
+  expand_node.widget().set_modifier(au::Modifier{}.height(28.0F).width(76.0F));
+
+  auto clear = au::Button(std::string{"Clear done"});
+  clear.set_on_click([&state] { clear_finished_tasks(state); });
+  clear.set_modifier(au::Modifier{}.height(28.0F).width(88.0F));
+  auto clear_node = au::Node{std::move(clear)};
+
+  auto header = au::Row({au::Node{std::move(heading)}, au::Node{au::Spacer()},
+                         std::move(expand_node), std::move(clear_node)});
+  header.set_gap(8.0F);
+  header.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  header.set_modifier(au::Modifier{}.height(40.0F).padding(au::EdgeInsets{
+      .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 0.0F}));
+
+  std::vector<au::Node> children;
+  children.push_back(au::Node{std::move(header)});
+  for (auto &row : state.tasks.rows) {
+    children.push_back(build_task_row(state, row));
+  }
+  auto column = au::Column(std::move(children));
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+
+  ThemedPanel card(au::Node{std::move(column)},
                    ThemedPanel::Role::SurfaceContainerLow, 14.0F);
-  card.set_modifier(au::Modifier{}.expand().height(48.0F));
-  auto outer = au::Row({au::Node{std::move(card)}});
+  card.set_modifier(au::Modifier{}.expand().height(128.0F));
+  auto card_node = au::Node{std::move(card)};
+  state.tasks.dock_card = &card_node.widget();
+  auto outer = au::Row({std::move(card_node)});
   outer.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   outer.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
       .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 10.0F}));
   return au::Node{std::move(outer)};
+}
+
+/// @brief Build the expanded task-centre window (UI_DESIGN #s-tasks).
+/// @param state Root state.
+/// @return Window content node.
+[[nodiscard]] auto build_task_center(AppState &state) -> au::Node {
+  auto title = au::Text(
+      au::TextProps().set_content(std::string{"Task center"}).set_font_size(16.0F));
+  auto count = au::Text(
+      au::TextProps()
+          .set_content(au::computed([submitted = state.tasks.submitted] {
+            return au::LocalizedString{"Today · " +
+                                       std::to_string(submitted.get()) + " items"};
+          }))
+          .set_font_size(12.0F));
+  auto close = au::Button(std::string{"X"});
+  close.set_modifier(au::Modifier{}.width(32.0F).height(28.0F));
+  close.set_on_click([&state] {
+    auto *dialog = state.tasks.dialog;
+    auto *root = state.tasks.full_scene_root;
+    state.tasks.expanded.set(false);
+    au::detail::post_to_main([dialog, root] {
+      if (dialog != nullptr) {
+        dialog->close();
+      }
+      if (root != nullptr) {
+        root->invalidate_subtree_caches();
+        root->mark_needs_layout();
+      }
+    });
+  });
+  auto title_row = au::Row({au::Node{std::move(title)}, au::Node{au::Spacer()},
+                            au::Node{std::move(count)},
+                            au::Node{std::move(close)}});
+  title_row.set_gap(10.0F);
+  title_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  title_row.set_modifier(au::Modifier{}.height(38.0F));
+
+  auto cancel_all = au::Button(std::string{"Cancel all"});
+  cancel_all.set_modifier(au::Modifier{}.height(28.0F).width(96.0F));
+  cancel_all.set_on_click([&state] { cancel_all_tasks(state); });
+  auto clear = au::Button(std::string{"Clear done"});
+  clear.set_modifier(au::Modifier{}.height(28.0F).width(96.0F));
+  clear.set_on_click([&state] { clear_finished_tasks(state); });
+  auto tools = au::Row({au::Node{au::Text(
+                            au::TextProps()
+                                .set_content(std::string{"All tasks"})
+                                .set_font_size(12.0F))},
+                        au::Node{au::Spacer()}, au::Node{std::move(cancel_all)},
+                        au::Node{std::move(clear)}});
+  tools.set_gap(8.0F);
+  tools.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  tools.set_modifier(au::Modifier{}.height(40.0F));
+
+  std::vector<au::Node> children;
+  children.push_back(au::Node{std::move(title_row)});
+  children.push_back(au::Node{std::move(tools)});
+  for (auto &row : state.tasks.full_rows) {
+    children.push_back(build_task_row(state, row));
+  }
+  auto column = au::Column(std::move(children));
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 20.0F, .top = 18.0F, .right = 20.0F, .bottom = 18.0F}));
+  ThemedPanel panel(au::Node{std::move(column)}, ThemedPanel::Role::Surface, 20.0F);
+  panel.set_modifier(au::Modifier{}.width(860.0F).height(580.0F));
+  return au::Node{std::move(panel)};
 }
 
 /// @brief 构建状态栏：状态文本 + 版本号（03-gui.md §2 StatusBar）。
@@ -1435,7 +2106,59 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   return au::Node{std::move(bar)};
 }
 
-/// @brief Build the widget tree.
+/// @brief Close-with-tasks confirmation content (T5.1 three-way folded to two
+/// real choices: cancel tasks and close, or stay).
+[[nodiscard]] auto build_close_confirm(AppState &state) -> au::Node {
+  auto title = au::Text(au::TextProps()
+                            .set_content(std::string{"Tasks are still running"})
+                            .set_font_size(16.0F));
+  auto body = au::Text(au::TextProps()
+                           .set_content(std::string{
+                               "Closing now would lose their progress. Cancel "
+                               "the running and queued tasks, then close?"})
+                           .set_font_size(12.0F));
+  auto cancel = au::Button(std::string{"Cancel tasks & close"});
+  cancel.set_on_click([&state] {
+    state.close_when_idle = true;
+    cancel_all_tasks(state);
+    if (auto *dialog = state.close_dialog; dialog != nullptr) {
+      au::detail::post_to_main([dialog, root = state.close_scene_root] {
+        dialog->close();
+        if (root != nullptr) {
+          root->invalidate_subtree_caches();
+          root->mark_needs_layout();
+        }
+      });
+    }
+  });
+  auto stay = au::Button(std::string{"Stay"});
+  stay.set_on_click([&state] {
+    if (auto *dialog = state.close_dialog; dialog != nullptr) {
+      au::detail::post_to_main([dialog, root = state.close_scene_root] {
+        dialog->close();
+        if (root != nullptr) {
+          root->invalidate_subtree_caches();
+          root->mark_needs_layout();
+        }
+      });
+    }
+  });
+  auto buttons = au::Row({au::Node{au::Spacer()}, au::Node{std::move(stay)},
+                          au::Node{std::move(cancel)}});
+  buttons.set_gap(8.0F);
+  buttons.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+
+  auto column = au::Column({au::Node{std::move(title)}, au::Node{std::move(body)},
+                            au::Node{std::move(buttons)}});
+  column.set_gap(12.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.width(460.0F).padding(au::EdgeInsets{
+      .left = 24.0F, .top = 20.0F, .right = 24.0F, .bottom = 18.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief Build the current widget tree.
 /// @param state Root state captured by the callbacks.
 /// @return Root node.
 [[nodiscard]] auto build_root(AppState &state) -> au::Node {
@@ -1465,8 +2188,21 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   // Host(base)+overlay）。
   auto host = std::make_shared<au::OverlayHost>(au::Node{std::move(root)});
   (void)host->add_overlay(au::Node{dialog});
+  auto task_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.tasks.dialog = task_dialog.get();
+  state.tasks.full_scene_root = host.get();
+  task_dialog->set_content(build_task_center(state));
+  (void)host->add_overlay(au::Node{task_dialog});
+  auto close_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.close_dialog = close_dialog.get();
+  close_dialog->set_content(build_close_confirm(state));
+  (void)host->add_overlay(au::Node{close_dialog});
   host->set_modifier(au::Modifier{}.expand());
   state.wizard.scene_root = host.get();
+  state.close_scene_root = host.get();
+  apply_task_dock_layout(state);
   if (std::getenv("AURORAZIP_GUI_WIZARD_OPEN") != nullptr) {
     // 手工验收入口：AURORAZIP_GUI_WIZARD_OPEN=1 直接打开向导，
     // AURORAZIP_GUI_WIZARD_STEP=0..3 定到指定步（默认 0）。正常启动不受影响。
@@ -1599,6 +2335,8 @@ auto main(int argc, char **argv) -> int {
   state.scene_root = &root.widget();
 
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
+  state.app = &app;
+  start_task_poller(state, app);
 
   // 转交来的 URI/JobSpec 目前只落到状态行；真正的导入/解包路由在 T6.2。
   au::SingleInstance::instance().set_on_uri_received(
@@ -1606,17 +2344,28 @@ auto main(int argc, char **argv) -> int {
         state.status.set(std::string{"Forwarded request: "} + std::string{uri});
       });
 
-  // 关窗闸门：无运行中任务直接放行；有任务时撤销关闭并提示（三选一对话框随 T5.5
-  // 任务中心落地）。
-  app.set_on_close_requested([&state](au::WindowId,
-                                      au::CloseRequestSource) -> bool {
-    if (!state.task_running) {
-      return true;
-    }
-    state.status.set(
-        std::string{"A task is running. Cancel it before closing the window."});
-    return false;
-  });
+  // 关窗闸门：无运行中任务直接放行；有任务时撤销关闭并抬出两选一确认
+  // （取消任务并退出 / 留在窗口）。开合按 AI-008 投递到下一帧。
+  app.set_on_close_requested(
+      [&state](au::WindowId id, au::CloseRequestSource) -> bool {
+        if (!state.task_running) {
+          return true;
+        }
+        state.close_window_id = id;
+        state.status.set(std::string{"Tasks are running. Confirm before exit."});
+        auto *dialog = state.close_dialog;
+        auto *root = state.close_scene_root;
+        au::detail::post_to_main([dialog, root] {
+          if (dialog != nullptr) {
+            dialog->show();
+          }
+          if (root != nullptr) {
+            root->invalidate_subtree_caches();
+            root->mark_needs_layout();
+          }
+        });
+        return false;
+      });
 
   // OS 明暗切换：应用级状态是唯一去重源，主题 State 由它推进。
   app.set_on_os_color_scheme(
@@ -1625,6 +2374,7 @@ auto main(int argc, char **argv) -> int {
   scheme.set(app.os_color_scheme_state().get());
 
   app.run();
+  stop_task_poller(state);
   au::SingleInstance::instance().release();
   return 0;
 }

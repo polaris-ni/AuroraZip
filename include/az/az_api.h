@@ -165,6 +165,20 @@ AZ_API uint64_t az_task_id(az_task task);
 /// @return AZ_OK when accepted, AZ_COMMAND_LINE for an unknown handle.
 AZ_API az_status az_task_cancel(az_task task);
 
+/// @brief Park the task at the next block boundary (FR-EXT-05).
+///
+/// The request is asynchronous: the worker acknowledges by parking, so
+/// progress may still advance by one block. Pause is idempotent and also works
+/// on a ready handle (the task then starts parked).
+/// @param task Handle; NULL is accepted as a no-op.
+/// @return AZ_OK when accepted, AZ_COMMAND_LINE for an unknown handle.
+AZ_API az_status az_task_pause(az_task task);
+
+/// @brief Leave the paused state; no-op when the task is not paused.
+/// @param task Handle; NULL is accepted as a no-op.
+/// @return AZ_OK when accepted, AZ_COMMAND_LINE for an unknown handle.
+AZ_API az_status az_task_resume(az_task task);
+
 /// @brief Answer one parked Needs* prompt.
 /// @param task Handle.
 /// @param kind az_answer_kind value.

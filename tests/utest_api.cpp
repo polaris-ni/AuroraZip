@@ -236,6 +236,38 @@ void test_execute_add_directory() {
     }
 }
 
+/// @brief Pause/resume is a control-plane request accepted on a ready or running handle.
+void test_pause_resume() {
+    const fs::path dir = work_dir();
+    const fs::path input = dir / "pause.txt";
+    {
+        std::ofstream stream(input, std::ios::binary);
+        stream << "pause";
+    }
+    const fs::path archive = dir / "pause.zip";
+
+    az::JobSpec job;
+    job.action = az::AzAction::Add;
+    job.archive = archive.string();
+    job.inputs = {input.string()};
+
+    auto detail = error_record();
+    az_task task = az_job_from_json(job.to_json().c_str(), &detail);
+    expect(task != nullptr, "pause test builds a ready handle");
+    if (task != nullptr) {
+        expect(az_task_pause(task) == AZ_OK, "pause is accepted before start");
+        expect(az_task_resume(task) == AZ_OK, "resume is accepted before start");
+        expect(az_task_start(task, nullptr, nullptr, &detail) == AZ_OK, "pause test starts");
+        expect(az_task_pause(task) == AZ_OK, "pause is accepted while running");
+        expect(az_task_resume(task) == AZ_OK, "resume is accepted while running");
+        expect(az_task_wait(task, 5000, &detail) == AZ_OK, "paused then resumed task completes");
+        expect(fs::is_regular_file(archive), "paused then resumed task wrote the archive");
+        az_task_free(task);
+    }
+    expect(az_task_pause(nullptr) == AZ_OK, "pause on NULL is a no-op");
+    expect(az_task_resume(nullptr) == AZ_OK, "resume on NULL is a no-op");
+}
+
 void test_execute_rejects_bad_json() {
     auto detail = error_record();
     az_status submission = AZ_OK;
@@ -256,6 +288,7 @@ auto main() -> int {
     test_handle_lifecycle();
     test_execute_add_and_list();
     test_execute_add_directory();
+    test_pause_resume();
     test_execute_rejects_bad_json();
 
     if (g_failures.load() == 0) {

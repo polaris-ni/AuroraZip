@@ -28,6 +28,13 @@
 #include "az/format/archive.h"
 #include "az/format/format.h"
 
+namespace az {
+class EventStream;
+namespace extract {
+class Control;
+}
+}  // namespace az
+
 namespace az::update {
 
 /// @brief The five update modes.
@@ -64,6 +71,11 @@ struct Request {
     std::vector<Input> inputs;               ///< Add/Update/Sync/Copy entry set
     std::vector<std::string> names;          ///< Delete set: entry names and directory prefixes
     format::CreateOptions create;            ///< codec/level/solid/threads for the rewrite
+    /// Optional pause/cancel handle; checked at every read block (FR-EXT-05).
+    extract::Control *control = nullptr;
+    /// Optional progress stream; emits byte-based Progress/ItemDone events.
+    EventStream *events = nullptr;
+    std::uint64_t task_id = 0;               ///< event owner id
 };
 
 /// @brief What the rewrite actually did, for logs and tests.

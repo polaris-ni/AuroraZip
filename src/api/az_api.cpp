@@ -208,12 +208,16 @@ struct az_task_s {
 
         az::task::Report report;
         auto result = az::task::run(job, hooks, report);
-        const auto state = control.state();
-        if (state == az::extract::Control::State::Cancelling || state == az::extract::Control::State::Cancelled) {
-            finish(AZ_CANCELLED, az::Error{}, false, az::AzEventKind::Cancelled);
-            return;
-        }
+        // A cancel that arrives after the engine already finished must not relabel
+        // completed work (the archive is swapped): result failure is the only signal
+        // that the checkpoint actually stopped the pipeline.
         if (!result) {
+            const auto state = control.state();
+            if (state == az::extract::Control::State::Cancelling ||
+                state == az::extract::Control::State::Cancelled) {
+                finish(AZ_CANCELLED, az::Error{}, false, az::AzEventKind::Cancelled);
+                return;
+            }
             finish(to_status(report.exit), result.error(), true, az::AzEventKind::Finished);
             return;
         }
@@ -412,6 +416,22 @@ az_status az_task_cancel(az_task task) {
     if (task->gate != nullptr) {
         task->gate->cancel();
     }
+    return AZ_OK;
+}
+
+az_status az_task_pause(az_task task) {
+    if (task == nullptr) {
+        return AZ_OK;
+    }
+    task->control.pause();
+    return AZ_OK;
+}
+
+az_status az_task_resume(az_task task) {
+    if (task == nullptr) {
+        return AZ_OK;
+    }
+    task->control.resume();
     return AZ_OK;
 }
 

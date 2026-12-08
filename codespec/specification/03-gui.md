@@ -65,7 +65,18 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 
 ## 5 任务中心（FR-GUI-05）
 
-`TaskDock` 行：图标+名称+`ProgressIndicator`(确定/不确定-1)+速度/剩余 ETA(滑动平均)+暂停/取消按钮（取消即 `az_task_cancel`，UI 100 ms 内置 `Cancelling` 态避免等待感）。`ProgressDialog` 用于模态小任务；批量 1000 文件错误零丢失（FR-EXT-10）：错误事件先入引擎侧聚合器（按码分组计数+明细 ring buffer 上限可导出），UI 只订阅聚合快照，避免万级事件打爆主循环。完成后系统通知经 aurora 的 NotificationCenter 接口（aurora:specification/06-app-platform.md §8.7；FR-DEP 联动）。
+`TaskDock` 行：图标+名称+`ProgressIndicator`(确定/不确定-1)+速度/剩余 ETA(滑动平均)+暂停/取消按钮（取消即 `az_task_cancel`，UI 先置 `Cancelling`，引擎在下一个检查点确认后转 `Cancelled`）。当前实现（`src/gui/main.cpp` + `src/gui/task_model.{h,cpp}`）：
+
+- Dock 固定两行、高 `40+44*shown`，无任务时首行显示 `No tasks / Tasks you start appear here.`；活动任务优先、终态按最近倒序补齐。
+- 展开窗口 860×580、10 行（`#s-tasks` 卡片形态，`Cancel all` / `Clear done` / `X`）；超过 10 条只显示最近 10 条，滚动与「全部筛选」留待 P1。
+- 采样由 `au::Scheduler::set_interval(200 ms)` 在主线程驱动（不另起线程投递 `MainQueue`，避免无值班窗口丢投递导致行冻结），每拍 `az_task_status` 查终态、`az_task_wait(1)` 取结果并 `az_task_free`；最多 10 个任务并发启动，其余 `Queued`。
+- 进度分母取 payload 字节：`Add/Update` 在每块 `checkpoint()`，暂停/取消即时生效；输入读完后容器仍可能在压缩/收尾，此时行显示 `Finalizing | <bytes>` 而非假的 `100% | ETA 0:00`，终态再显示 `Done` / `Cancelled` / `Failed`。
+- 取消闸门：`apply()` 在写循环后、`writer.finish()` 前后、`replace_file()` 前各查一次；取消落在内存压缩阶段时无法打断 `writer.add`，但收尾检查点会丢弃临时文件，绝不替换目标档案。
+- 关窗闸门：有活动/排队任务时弹 `Stay` / `Cancel tasks & close`，后者发取消并在全部任务空闲后关窗。
+
+`ProgressDialog` 目前不单独拆分，模态与非模态任务共用同一任务中心；批量 1000 文件错误零丢失（FR-EXT-10）的聚合器仍属 T5.8。完成后系统通知经 aurora 的 NotificationCenter 接口（aurora:specification/06-app-platform.md §8.7；FR-DEP 联动）。
+
+验收（实机 UIA + 截图在 `build/`）：2 GiB 输入 Add 完成 `Done | 2.0 GiB`；运行中暂停 `Paused 0%`、恢复后继续；取消后 `Cancelled` 且目标档案未生成；关窗确认在 48% 时弹出 `Stay`/`Cancel tasks & close`；展开窗口有任务行截图 `gui-task-center-live2.png`、无任务行 `gui-task-center-empty2.png`、取消终态 `gui-task-center-cancel5b.png`。
 
 ## 6 设置中心（FR-GUI-07，独立窗口）
 

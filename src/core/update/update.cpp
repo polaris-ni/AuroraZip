@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,8 @@
 #include <unistd.h>
 #endif
 
+#include "az/events.h"
+#include "az/extract.h"
 #include "az/format/registry.h"
 #include "az/fs/sanitize.h"
 #include "az/io/path.h"
@@ -48,6 +51,119 @@ using format::IArchiveWriter;
 constexpr std::size_t AURORA_K_PROBE_BYTES = 512;
 /// Sentinel for "this existing entry is not replaced by an input".
 constexpr std::size_t AURORA_K_NO_INDEX = static_cast<std::size_t>(-1);
+/// Minimum gap between byte-level progress events; keeps the stream cheap on fast disks.
+constexpr std::chrono::milliseconds AURORA_K_PROGRESS_INTERVAL{100};
+
+/// @brief Progress + cancellation for the rewrite loop (FR-EXT-05 parity).
+///
+/// Update used to be a silent, uninterruptible copy. Add/Update now advance the same
+/// `done`/`total` byte counters as extract so TaskDock can render percent, speed and
+/// ETA, and `Control::checkpoint()` is consulted at every read block.
+struct ProgressSink {
+    extract::Control *control = nullptr;
+    EventStream *events = nullptr;
+    std::uint64_t task_id = 0;
+    double total = 0.0;
+    double done = 0.0;
+    std::chrono::steady_clock::time_point last_emit{};
+
+    /// @brief Honor pause/cancel without consuming bytes (phase boundary).
+    /// @return Success, or CancelledByUser after a cancel request.
+    auto checkpoint() -> Result<void> {
+        return control == nullptr ? Result<void>::success() : control->checkpoint();
+    }
+
+    /// @brief Account bytes and honour pause/cancel at a block boundary.
+    /// @param bytes Payload bytes just consumed (0 for a directory).
+    /// @param item Entry name for the event context.
+    /// @return Success, or CancelledByUser after a cancel request.
+    auto add(std::uint64_t bytes, const std::string &item) -> Result<void> {
+        done += static_cast<double>(bytes);
+        if (total > 0.0 && done > total) {
+            done = total;
+        }
+        if (auto allowed = checkpoint(); !allowed) {
+            return allowed;
+        }
+        publish(AzEventKind::Progress, item);
+        return Result<void>::success();
+    }
+
+    /// @brief Emit a final tick for one entry and reset the throttle window.
+    /// @param item Entry name that finished.
+    void finish_item(std::string_view item) {
+        if (total > 0.0 && done > total) {
+            done = total;
+        }
+        publish(AzEventKind::Progress, std::string{item});
+        publish(AzEventKind::ItemDone, std::string{item});
+        last_emit = {};
+    }
+
+    /// @brief Throttled Progress publication.
+    /// @param kind Event kind to publish.
+    /// @param item Entry name for context.
+    void publish(AzEventKind kind, const std::string &item) {
+        if (events == nullptr) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (kind == AzEventKind::Progress && last_emit.time_since_epoch().count() != 0 &&
+            now - last_emit < AURORA_K_PROGRESS_INTERVAL) {
+            return;
+        }
+        last_emit = now;
+        AzEvent event;
+        event.kind = kind;
+        event.task_id = task_id;
+        event.done = done;
+        event.total = total;
+        event.item = item;
+        events->emit(event);
+    }
+};
+
+/// @brief ByteReader shim that accounts reads and checks pause/cancel per block.
+class ProgressReader : public format::ByteReader {
+  public:
+    /// @param source Wrapped payload reader.
+    /// @param sink Shared progress/cancel state; may be null.
+    /// @param item Entry name for event context.
+    ProgressReader(format::ByteReader &source, ProgressSink *sink, std::string item)
+        : source_(source), sink_(sink), item_(std::move(item)) {}
+
+    auto read(std::uint8_t *out, std::size_t want, std::size_t &got) -> Result<void> override {
+        auto result = source_.read(out, want, got);
+        if (!result) {
+            return result;
+        }
+        if (sink_ != nullptr && got > 0) {
+            if (auto allowed = sink_->add(got, item_); !allowed) {
+                return allowed;
+            }
+        }
+        return result;
+    }
+
+  private:
+    format::ByteReader &source_;
+    ProgressSink *sink_ = nullptr;
+    std::string item_;
+};
+
+/// @brief On-disk payload size used for the progress denominator.
+/// @param input Collected input.
+/// @return Bytes when known without opening a container; 0 otherwise.
+auto payload_size(const Input &input) -> std::uint64_t {
+    switch (input.kind) {
+    case EntryKind::File:
+        return input.size;
+    case EntryKind::Symlink:
+        return static_cast<std::uint64_t>(input.link_target.size());
+    default:
+        return 0;
+    }
+}
 
 /// @brief Containers that hold a real entry list; single-stream formats hold one member.
 bool supports_update(Format value) {
@@ -192,8 +308,8 @@ auto write_empty(IArchiveWriter &writer, const EntryInfo &info) -> Result<std::u
 }
 
 /// @brief Copy one existing entry through a writer, validating its checksum on the way.
-auto write_from_entry(IArchiveWriter &writer, const EntryInfo &info, IArchiveReader &reader, std::size_t index)
-    -> Result<std::uint64_t> {
+auto write_from_entry(IArchiveWriter &writer, const EntryInfo &info, IArchiveReader &reader, std::size_t index,
+                      ProgressSink *progress) -> Result<std::uint64_t> {
     if (info.kind == EntryKind::Directory) {
         return write_empty(writer, info);
     }
@@ -202,7 +318,8 @@ auto write_from_entry(IArchiveWriter &writer, const EntryInfo &info, IArchiveRea
         return Result<std::uint64_t>::failure(sink.error());
     }
     SinkReader source(*sink.value());
-    auto added = writer.add(info, source);
+    ProgressReader counted(source, progress, info.path);
+    auto added = writer.add(info, counted);
     if (!added) {
         return Result<std::uint64_t>::failure(added.error());
     }
@@ -226,7 +343,7 @@ auto entry_info_from(const Input &input) -> EntryInfo {
 }
 
 /// @brief Write a filesystem input (file, directory or symlink).
-auto write_from_input(IArchiveWriter &writer, const Input &input) -> Result<std::uint64_t> {
+auto write_from_input(IArchiveWriter &writer, const Input &input, ProgressSink *progress) -> Result<std::uint64_t> {
     const EntryInfo info = entry_info_from(input);
     if (input.kind == EntryKind::Directory) {
         return write_empty(writer, info);
@@ -246,7 +363,8 @@ auto write_from_input(IArchiveWriter &writer, const Input &input) -> Result<std:
     if (!source) {
         return Result<std::uint64_t>::failure(source.error());
     }
-    auto added = writer.add(info, *source.value());
+    ProgressReader counted(*source.value(), progress, info.path);
+    auto added = writer.add(info, counted);
     if (!added) {
         return Result<std::uint64_t>::failure(added.error());
     }
@@ -301,7 +419,8 @@ class SourceCache {
 };
 
 /// @brief Write a copy input: destination name, source metadata, source payload.
-auto write_copy_input(IArchiveWriter &writer, const Input &input, SourceCache &cache) -> Result<std::uint64_t> {
+auto write_copy_input(IArchiveWriter &writer, const Input &input, SourceCache &cache, ProgressSink *progress)
+    -> Result<std::uint64_t> {
     auto source = cache.get(input.from_archive);
     if (!source) {
         return Result<std::uint64_t>::failure(source.error());
@@ -315,19 +434,20 @@ auto write_copy_input(IArchiveWriter &writer, const Input &input, SourceCache &c
     }
     EntryInfo info = source.value()->entries[found->second];
     info.path = input.name;
-    return write_from_entry(writer, info, *source.value()->reader, found->second);
+    return write_from_entry(writer, info, *source.value()->reader, found->second, progress);
 }
 
-auto write_input(IArchiveWriter &writer, const Input &input, SourceCache &cache) -> Result<std::uint64_t> {
+auto write_input(IArchiveWriter &writer, const Input &input, SourceCache &cache, ProgressSink *progress)
+    -> Result<std::uint64_t> {
     if (!input.from_archive.empty()) {
-        return write_copy_input(writer, input, cache);
+        return write_copy_input(writer, input, cache, progress);
     }
     if (input.kind != EntryKind::Directory && input.path.empty()) {
         return Result<std::uint64_t>::failure(make_error(
             AzErrorCode::JobspecInvalid, "update: input \"" + input.name + "\" has no source path",
             "give the file to read, or name a source archive for copy mode"));
     }
-    return write_from_input(writer, input);
+    return write_from_input(writer, input, progress);
 }
 
 /// @brief Update decides by newer mtime; a kind change always wins.
@@ -491,6 +611,30 @@ auto apply(const Request &request) -> Result<Report> {
         }
     }
 
+    std::uint64_t total_bytes = 0;
+    for (std::size_t i = 0; i < existing.size(); ++i) {
+        if (keep[i] == 0) {
+            continue;
+        }
+        total_bytes += replacement[i] == AURORA_K_NO_INDEX ? existing[i].size : payload_size(inputs[replacement[i]]);
+    }
+    if (request.mode != Mode::Delete) {
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            if (matched[i] == 0 && winner[inputs[i].name] == i) {
+                total_bytes += payload_size(inputs[i]);
+            }
+        }
+    }
+    ProgressSink progress;
+    progress.control = request.control;
+    progress.events = request.events;
+    progress.task_id = request.task_id;
+    progress.total = static_cast<double>(total_bytes);
+
+    if (auto ready = progress.checkpoint(); !ready) {
+        return Result<Report>::failure(ready.error());
+    }
+
     const std::string temp = temp_path_for(request.archive);
     TempFile temp_guard(temp);
     SourceCache sources;
@@ -507,8 +651,8 @@ auto apply(const Request &request) -> Result<Report> {
                 continue;
             }
             auto written = replacement[i] == AURORA_K_NO_INDEX
-                               ? write_from_entry(writer, existing[i], *original, i)
-                               : write_input(writer, inputs[replacement[i]], sources);
+                               ? write_from_entry(writer, existing[i], *original, i, &progress)
+                               : write_input(writer, inputs[replacement[i]], sources, &progress);
             if (!written) {
                 return Result<Report>::failure(written.error());
             }
@@ -516,6 +660,7 @@ auto apply(const Request &request) -> Result<Report> {
             if (replacement[i] == AURORA_K_NO_INDEX) {
                 ++report.kept;
             }
+            progress.finish_item(existing[i].path);
         }
         if (request.mode != Mode::Delete) {
             // New names go after the surviving entries, in input order.
@@ -523,13 +668,20 @@ auto apply(const Request &request) -> Result<Report> {
                 if (matched[i] != 0 || winner[inputs[i].name] != i) {
                     continue;
                 }
-                auto written = write_input(writer, inputs[i], sources);
+                auto written = write_input(writer, inputs[i], sources, &progress);
                 if (!written) {
                     return Result<Report>::failure(written.error());
                 }
                 report.bytes_written += written.value();
                 ++report.added;
+                progress.finish_item(inputs[i].name);
             }
+        }
+        // A cancel can land after the last block was read but before the container
+        // trailer and the file swap. Check the phase boundaries so a "cancel" never
+        // results in a replaced archive.
+        if (auto ready = progress.checkpoint(); !ready) {
+            return Result<Report>::failure(ready.error());
         }
         auto finished = writer.finish();
         if (!finished) {
@@ -540,6 +692,10 @@ auto apply(const Request &request) -> Result<Report> {
 
     sources = SourceCache{};  // release copy readers (Windows keeps replaced files locked)
     original.reset();         // release the old archive before replacing it
+    // Last gate: a cancel during `finish()` must discard the temporary, not swap it in.
+    if (auto ready = progress.checkpoint(); !ready) {
+        return Result<Report>::failure(ready.error());
+    }
     auto swapped = replace_file(temp, request.archive);
     if (!swapped) {
         return Result<Report>::failure(swapped.error());

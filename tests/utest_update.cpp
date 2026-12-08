@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "az/codec/codec.h"
+#include "az/events.h"
+#include "az/extract.h"
 #include "az/format/archive.h"
 #include "az/format/registry.h"
 #include "az/update.h"
@@ -451,6 +453,65 @@ void test_refusals() {
     auto mismatch = az::update::apply(real);
     expect(!mismatch && mismatch.error().code == az::AzErrorCode::JobspecInvalid,
            "update rejects a format that contradicts the existing archive");
+}
+
+/// @brief Add emits byte progress and honours a pre-set cancel (03-gui §5 TaskDock).
+void test_progress_and_cancel() {
+    const std::filesystem::path dir = work_dir() / "progress";
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path payload = dir / "big.bin";
+    write_file(payload, repeat_text("0123456789abcdef", 512 * 1024));  // 8 MiB
+    const std::uint64_t bytes = std::filesystem::file_size(payload);
+
+    az::EventStream stream;
+    std::vector<az::AzEvent> seen;
+    auto subscription = stream.subscribe([&seen](const az::AzEvent &event) { seen.push_back(event); });
+
+    az::update::Request request;
+    request.mode = az::update::Mode::Add;
+    request.archive = (dir / "progress.zip").string();
+    request.create = make_options(az::format::Format::Zip);
+    request.events = &stream;
+    request.task_id = 7;
+    request.inputs = {file_input("big.bin", payload, 1700000000, bytes)};
+    auto created = az::update::apply(request);
+    expect(static_cast<bool>(created), "progress fixture creates the archive");
+
+    std::size_t progress = 0;
+    std::size_t item_done = 0;
+    double last_done = 0.0;
+    double total = 0.0;
+    for (const auto &event : seen) {
+        if (event.kind == az::AzEventKind::Progress) {
+            ++progress;
+            last_done = event.done;
+            total = event.total;
+            expect(event.task_id == 7, "update events carry the task id");
+        }
+        if (event.kind == az::AzEventKind::ItemDone) {
+            ++item_done;
+            expect(event.item == "big.bin", "item-done names the finished entry");
+        }
+    }
+    expect(progress > 0, "add emits at least one byte progress tick");
+    expect(last_done > 0.0 && last_done <= bytes, "progress advances within the payload size");
+    expect(total == static_cast<double>(bytes), "progress total is the payload byte count");
+    expect(item_done == 1, "add emits one item-done for the payload");
+
+    // A cancelled control must stop the rewrite and leave the existing archive intact.
+    const std::vector<std::uint8_t> before = read_file(request.archive);
+    az::extract::Control control;
+    control.cancel();
+    az::update::Request cancelled;
+    cancelled.mode = az::update::Mode::Add;
+    cancelled.archive = request.archive;
+    cancelled.create = make_options(az::format::Format::Zip);
+    cancelled.control = &control;
+    cancelled.inputs = {file_input("other.bin", payload, 1700000000, bytes)};
+    auto stopped = az::update::apply(cancelled);
+    expect(!stopped && stopped.error().code == az::AzErrorCode::CancelledByUser,
+           "update maps a cancel checkpoint to CancelledByUser");
+    expect(read_file(request.archive) == before, "cancelled update leaves the archive bytes untouched");
 }
 
 }  // namespace

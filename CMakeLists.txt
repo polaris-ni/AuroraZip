@@ -188,7 +188,7 @@ if (AZ_BUILD_CLI)
 endif ()
 
 # GUI 视图模型（条目过滤/排序、压缩向导）不依赖 aurora，单独成库以便无 GUI 环境也能测。
-add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp)
+add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp src/gui/task_model.cpp)
 target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                             "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(az_gui_model PUBLIC az_core)
@@ -534,6 +534,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_gui_wizard PRIVATE az_gui_model)
     add_test(NAME utest_gui_wizard COMMAND utest_gui_wizard)
     set_tests_properties(utest_gui_wizard PROPERTIES TIMEOUT 60)
+
+    # T5.5: 任务中心的速度/ETA/状态门控（不启 GUI）。
+    add_executable(utest_gui_tasks tests/utest_gui_tasks.cpp)
+    target_link_libraries(utest_gui_tasks PRIVATE az_gui_model)
+    add_test(NAME utest_gui_tasks COMMAND utest_gui_tasks)
+    set_tests_properties(utest_gui_tasks PROPERTIES TIMEOUT 60)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)

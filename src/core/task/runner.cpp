@@ -307,7 +307,7 @@ auto collect_inputs(const JobSpec &job, std::vector<update::Input> &out) -> Resu
 }
 
 /// @brief Add/update/sync/delete dispatch.
-auto run_update(const JobSpec &job, AzExit &exit_out) -> Result<void> {
+auto run_update(const JobSpec &job, const task::Hooks &hooks, AzExit &exit_out) -> Result<void> {
     format::Format format = format::Format::Unknown;
     if (auto resolved = job_format(job, format); !resolved) {
         exit_out = exit_for(resolved.error());
@@ -316,6 +316,9 @@ auto run_update(const JobSpec &job, AzExit &exit_out) -> Result<void> {
     update::Request request;
     request.archive = job.archive;
     request.format = format;
+    request.control = hooks.control;
+    request.events = hooks.events;
+    request.task_id = hooks.task_id;
     if (auto created = create_options(job, request.create); !created) {
         exit_out = exit_for(created.error());
         return created;
@@ -652,7 +655,7 @@ auto task::run(const JobSpec &job, const Hooks &hooks, Report &report) -> Result
     case AzAction::Update:
     case AzAction::Sync:
     case AzAction::Delete:
-        result = run_update(job, report.exit);
+        result = run_update(job, hooks, report.exit);
         break;
     case AzAction::Extract:
     case AzAction::ExtractFlat:
