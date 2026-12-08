@@ -319,6 +319,11 @@ auto create_writer(const std::string &path, const CreateOptions &options) -> Res
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
             make_error(AzErrorCode::FormatUnsupported, "tar volumes are not implemented", "leave volume_size empty (T1.13)"));
     }
+    if (options.password != nullptr) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(make_error(
+            AzErrorCode::FormatUnsupported, "tar has no content encryption",
+            "tar carries no password slot; use zip (WinZip AE-1) for encrypted archives"));
+    }
     return Result<std::unique_ptr<IArchiveWriter>>::success(std::make_unique<TarWriter>(path, options));
 }
 

@@ -40,7 +40,7 @@
 | FR-EXT-09 密码弹窗 | P0 | 01 §2 双错误码、03 §4、05 §4、01 §5 | 文案区分 | `az::interact::Gate` 提供 `NeedsPassword` 通道：事件只带条目名与错误码（`CryptoWrongPassword` / `CryptoHeadEncrypted` 供文案区分），密码只走 `Answer`，全集断言不进事件流（`utest_interact` 扫描事件文本）。超时/无人应答按「该条目失败」处理，其余条目继续。加密 reader 作为提问生产者属 T2.1（扫描器与解密尚未接线），本行验证范围为通道本身 + 解压端到端 |
 | FR-EXT-10 通知与错误汇总 | P0 | 03 §5 聚合器、../ARCHITECTURE.md §6 | 1000 文件零丢失 |
 | FR-SEC-01 7z AES | P0 | 05 §1 | 双向互解 |
-| FR-SEC-02 zip AE/ZipCrypto | P0 | 05 §1 | 三方互解 |
+| FR-SEC-02 zip AE/ZipCrypto | P0 | 05 §1 | 三方互解 | `include/az/crypto/cipher.h` + `src/core/crypto/cipher.cpp`（AES-CTR/HMAC-SHA1/PBKDF2/CSPRNG，AES 块借 SDK `Aes.c`）；`src/core/format/zip.cpp` 读侧 AE-1/AE-2（method 99 + `0x9901`，`PayloadStream` 三态）与 ZipCrypto（PKZIP 流密码 + check byte，打开即 `crypto-weak-zipcrypto` 警告）；`src/core/format/zip_writer.cpp` 写侧 AE-1（AES-256、PBKDF2 1000 轮、HMAC 10 字节覆盖密文、`version_needed=51`、明文 CRC），目录/零字节成员保持明文，不支持加密的容器回 `FormatUnsupported`。缺/错密码 `CryptoWrongPassword`，MAC 不符 `FormatCorrupt`。`utest_zcrypto` 六组用例 + `check_zip_crypto`（纯 Python AES/hashlib 独立解码，并与 libarchive `--passphrase` 交叉比对）全绿；7z AES 与 RAR5 加密读属后续批次 |
 | FR-SEC-03 路径穿越 | P0 | 05 §3（I-5 单点） | 样本集 100% 拦截（CI 门禁） |
 | FR-SEC-04 强度指示 | P1 | 05 §2 | UI 走查 |
 | FR-SEC-05 密码零落盘 | P0 | 05 §4（I-4 类型强制） | 转储/日志审计用例 | `az::SecureBuffer`（`az/crypto/password.h` + `src/core/crypto/password.cpp`）：唯一秘密载体，禁拷贝/禁移动、无文本转换、`clear`/析构先 `secure_wipe` 再释放，`VirtualLock`/`mlock` 尽力页锁定；日志器收秘密的重载 `= delete`；`JobSpec::to_json()` 不含密码、`jobspec_from_json()` 见 `password` 键即拒（journal 快照同源）；`interact::Answer::secret` 是唯一密码通道，Gate 只存指针。`utest_secure` 以 `static_assert` 钉死流/事件字段/日志/字符串构造/拷贝移动五类出口不可表达，运行期验归零与共享；`utest_interact` 验无缓冲应答被拒。转储过滤（`MiniDumpWriter`）属 T7.4，命令行 `-p` 提示属 T4.4 |

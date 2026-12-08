@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <string>
 
+#include "az/crypto/cipher.h"
 #include "az/error.h"
 
 namespace az::pa {
@@ -68,15 +69,10 @@ auto fill_random(unsigned char *out, std::size_t length) -> Result<void> {
     if (out == nullptr) {
         return Result<void>::failure(make_error(AzErrorCode::Unknown, "null destination buffer"));
     }
-#if defined(_WIN32)
-    // BCryptGenRandom is the approved CSPRNG entry point (SPEC.md table 3-4).
-    // Linked via the bcrypt import library; wired up with the crypto module.
-    return Result<void>::failure(
-        make_error(AzErrorCode::EngineNotImplemented, "CSPRNG bridge lands with TASK.md T2.4"));
-#else
-    return Result<void>::failure(
-        make_error(AzErrorCode::EngineNotImplemented, "POSIX entropy bridge lands with TASK.md T9.4"));
-#endif
+    // The entropy source lives on az_core (05 §1); this entry point is the public name the
+    // platform layer and the C ABI expose, so callers outside the engine still get the same
+    // CSPRNG instead of a second implementation (TASK.md T2.4).
+    return crypto::fill_random(out, length);
 }
 
 auto physical_memory_bytes() -> std::size_t {

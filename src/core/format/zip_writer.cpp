@@ -15,8 +15,15 @@
 ///    (threads × 2) bounds peak memory; bounded streaming lands with T1.13.
 ///
 /// Scope refusals, reported at creation time rather than by writing a half-archive:
-/// AES (T2.1), volumes (T1.13), comments (P2), unknown codec slugs, out-of-range level,
-/// non-default dictionary overrides (the deflate window is fixed by RFC 1951).
+/// volumes (T1.13), comments (P2), unknown codec slugs, out-of-range level, non-default
+/// dictionary overrides (the deflate window is fixed by RFC 1951).
+///
+/// Encryption (T2.1) is WinZip AE-1 with AES-256: after the entry is compressed, the
+/// payload is wrapped as salt(16) | password check(2) | AES-CTR ciphertext | HMAC-SHA1
+/// truncated to 10 bytes, and the local header announces method 99 plus the 0x9901 extra.
+/// The CRC of AE-1 stays in the header (AE-2 would zero it); the MAC is what actually
+/// authenticates the ciphertext. Directories and zero-length files stay plaintext, so a
+/// listing never needs a password to see entry names.
 
 #include <algorithm>
 #include <array>
@@ -29,6 +36,8 @@
 #include <vector>
 
 #include "az/codec/codec.h"
+#include "az/crypto/cipher.h"
+#include "az/crypto/password.h"
 #include "az/format/registry.h"
 #include "az/logger.h"
 #include "az/pipeline.h"
@@ -47,10 +56,24 @@ constexpr uint8_t AURORA_K_SIG_EOCD64_LOCATOR[] = {0x50, 0x4B, 0x06, 0x07};
 constexpr uint16_t AURORA_K_METHOD_STORE = 0;
 constexpr uint16_t AURORA_K_METHOD_DEFLATE = 8;
 constexpr uint16_t AURORA_K_METHOD_B_ZIP2 = 12;
+/// "Encrypted with a real cipher": the real method travels in the AES extra.
+constexpr uint16_t AURORA_K_METHOD_AES = 99;
 
 constexpr uint16_t AURORA_K_FLAG_UTF8 = 0x0800;
+constexpr uint16_t AURORA_K_FLAG_ENCRYPTED = 0x0001;
 constexpr uint16_t AURORA_K_EXTRA_ZIP64 = 0x0001;
 constexpr uint16_t AURORA_K_EXTRA_EXTENDED_TIMESTAMP = 0x5455;
+constexpr uint16_t AURORA_K_EXTRA_AES = 0x9901;
+
+/// AE layout constants: AES-256 always (05 §1), 16-byte salt, 2-byte check value,
+/// 10-byte truncated HMAC-SHA1, 1000 PBKDF2 rounds.
+constexpr std::size_t AURORA_K_AES_SALT = 16;
+constexpr std::size_t AURORA_K_AES_KEY = 32;
+constexpr std::size_t AURORA_K_AES_MAC = 10;
+constexpr unsigned AURORA_K_AES_ROUNDS = 1000;
+constexpr std::size_t AURORA_K_AES_EXTRA_SIZE = 7;  ///< payload bytes; the id+length header adds 4
+/// Version needed to extract for AE entries (PKWARE 5.1 / WinZip).
+constexpr uint16_t AURORA_K_AES_VERSION_NEEDED = 51;
 
 constexpr uint64_t AURORA_K_ZIP32_SIZE_LIMIT = 0xFFFFFFFFULL;
 constexpr uint64_t AURORA_K_ZIP32_COUNT_LIMIT = 0xFFFFULL;
@@ -124,6 +147,7 @@ struct CdRecord {
     std::vector<uint8_t> name;
     uint16_t version_needed = 20;
     uint16_t method = AURORA_K_METHOD_STORE;
+    uint16_t flags = 0;
     uint16_t dos_time = 0;
     uint16_t dos_date = 0;
     uint32_t crc = 0;
@@ -132,19 +156,24 @@ struct CdRecord {
     uint64_t local_offset = 0;
     uint32_t external = 0;
     uint32_t mtime = 0;
+    /// AES extra payload (version | "AE" | strength | method); empty for plain entries.
+    bool aes = false;
+    uint16_t aes_method = AURORA_K_METHOD_STORE;
 };
 
 /// @brief Pipeline job result: encoded bytes plus the plaintext CRC.
 struct ZipEncoded {
     std::vector<uint8_t> bytes;
     uint32_t crc = 0;
-    bool stored = true;
+    /// Method the payload must be decoded with (Store/Deflate/BZip2), independent of the
+    /// 99 wrapper.
+    uint16_t method = AURORA_K_METHOD_STORE;
+    bool encrypted = false;
 };
 
 /// @brief An entry whose encode job is queued but not yet written to disk.
 struct PendingEntry {
     std::string name;
-    uint16_t requested_method = AURORA_K_METHOD_STORE;
     uint16_t dos_time = 0;
     uint16_t dos_date = 0;
     uint32_t mtime = 0;
@@ -216,13 +245,8 @@ class ZipWriter final : public IArchiveWriter {
         }
 
         const Method method = next_method(options_.codec, options_.level);
-        const auto requested =
-            static_cast<uint16_t>(method == Method::BZip2   ? AURORA_K_METHOD_B_ZIP2
-                                  : method == Method::Deflate ? AURORA_K_METHOD_DEFLATE
-                                                              : AURORA_K_METHOD_STORE);
         PendingEntry pending;
         pending.name = name;
-        pending.requested_method = requested;
         pending.unpacked = payload.size();
         pending.external = external;
         unix_to_dos(options_.store_mtime ? info.mtime : 0, pending.dos_time, pending.dos_date);
@@ -233,28 +257,78 @@ class ZipWriter final : public IArchiveWriter {
         // Directories keep the T1.4 behaviour: stored, never encoded (their payload
         // is empty and bzip2/deflate take no empty-input BZ_RUN/compress round).
         const bool encode_payload = info.kind != EntryKind::Directory && method != Method::Store;
-        auto job = [algorithm, encode_payload, method, level = options_.level,
-                    payload = std::move(payload)]() mutable -> Result<ZipEncoded> {
+        // Empty payloads stay plaintext: AE would add 28 bytes of framing to a file that
+        // carries nothing, and WinZip's own writer skips them for the same reason.
+        const bool encrypt = options_.password != nullptr && info.kind != EntryKind::Directory && !payload.empty();
+        auto job = [algorithm, encode_payload, method, level = options_.level, payload = std::move(payload),
+                    encrypt, password = options_.password]() mutable -> Result<ZipEncoded> {
             ZipEncoded out;
             out.crc = az::codec::crc32(payload.data(), payload.size());
+            std::vector<uint8_t> clear;
             if (!encode_payload) {
-                out.bytes = std::move(payload);
-                out.stored = true;
+                clear = std::move(payload);
+                out.method = AURORA_K_METHOD_STORE;
+            } else {
+                auto compressed = encode(algorithm, payload, level);
+                if (!compressed) {
+                    return Result<ZipEncoded>::failure(compressed.error());
+                }
+                if (compressed.value().size() >= payload.size()) {
+                    // Never store an expansion: fall back to stored bytes (7-Zip behaviour).
+                    clear = std::move(payload);
+                    out.method = AURORA_K_METHOD_STORE;
+                } else {
+                    clear = std::move(compressed.value());
+                    out.method = static_cast<uint16_t>(method == Method::BZip2 ? AURORA_K_METHOD_B_ZIP2
+                                                                               : AURORA_K_METHOD_DEFLATE);
+                }
+            }
+            if (!encrypt) {
+                out.bytes = std::move(clear);
                 return Result<ZipEncoded>::success(std::move(out));
             }
-            auto compressed = encode(algorithm, payload, level);
-            if (!compressed) {
-                return Result<ZipEncoded>::failure(compressed.error());
+
+#if !defined(AZ_HAVE_7Z_CONTAINER)
+            return Result<ZipEncoded>::failure(
+                make_error(AzErrorCode::FormatUnsupported, "zip: this build cannot encrypt",
+                           "rebuild with AZ_WITH_7ZSDK=ON to write WinZip AE-1"));
+#else
+            out.encrypted = true;
+            std::array<std::byte, AURORA_K_AES_SALT> salt{};
+            if (auto filled = crypto::fill_random(reinterpret_cast<unsigned char *>(salt.data()), salt.size());
+                !filled) {
+                return Result<ZipEncoded>::failure(filled.error());
             }
-            if (compressed.value().size() >= payload.size()) {
-                // Never store an expansion: fall back to stored bytes (7-Zip behaviour).
-                out.bytes = std::move(payload);
-                out.stored = true;
-            } else {
-                out.bytes = std::move(compressed.value());
-                out.stored = false;
+            const auto derived = crypto::pbkdf2_hmac_sha1(password->bytes(), std::span<const std::byte>(salt),
+                                                          AURORA_K_AES_ROUNDS, (2U * AURORA_K_AES_KEY) + 2U);
+            if (!derived) {
+                return Result<ZipEncoded>::failure(derived.error());
             }
+            const auto material = derived.value().bytes();
+            crypto::AesCtr aes;
+            const std::array<std::byte, 16> counter{};
+            if (auto mounted = aes.init(material.first(AURORA_K_AES_KEY), counter); !mounted) {
+                return Result<ZipEncoded>::failure(mounted.error());
+            }
+            crypto::HmacSha1 mac;
+            if (auto mounted = mac.init(material.subspan(AURORA_K_AES_KEY, AURORA_K_AES_KEY)); !mounted) {
+                return Result<ZipEncoded>::failure(mounted.error());
+            }
+
+            // salt | 2-byte check value | ciphertext | 10-byte MAC
+            out.bytes.resize(AURORA_K_AES_SALT + 2U + clear.size() + AURORA_K_AES_MAC);
+            std::memcpy(out.bytes.data(), salt.data(), salt.size());
+            std::memcpy(out.bytes.data() + AURORA_K_AES_SALT,
+                        material.data() + (2U * AURORA_K_AES_KEY), 2U);
+            std::uint8_t *cipher = out.bytes.data() + AURORA_K_AES_SALT + 2U;
+            std::memcpy(cipher, clear.data(), clear.size());
+            aes.process(cipher, clear.size());
+            mac.update(cipher, clear.size());  // AE authenticates ciphertext, not plaintext
+            crypto::secure_wipe(clear.data(), clear.size());
+            const auto digest = mac.digest();
+            std::memcpy(out.bytes.data() + AURORA_K_AES_SALT + 2U + clear.size(), digest.data(), AURORA_K_AES_MAC);
             return Result<ZipEncoded>::success(std::move(out));
+#endif
         };
         pending.job_id = pool_.submit(std::move(job));
         pending_.push_back(std::move(pending));
@@ -375,9 +449,13 @@ class ZipWriter final : public IArchiveWriter {
     auto write_entry(const PendingEntry &pending, const ZipEncoded &encoded) -> Result<void> {
         CdRecord record;
         record.name.assign(pending.name.begin(), pending.name.end());
-        record.method = encoded.stored ? AURORA_K_METHOD_STORE : pending.requested_method;
-        record.version_needed =
-            static_cast<uint16_t>(!encoded.stored && pending.requested_method == AURORA_K_METHOD_B_ZIP2 ? 46 : 20);
+        record.flags = static_cast<uint16_t>(AURORA_K_FLAG_UTF8 |
+                                             (encoded.encrypted ? AURORA_K_FLAG_ENCRYPTED : 0));
+        record.method = encoded.encrypted ? AURORA_K_METHOD_AES : encoded.method;
+        record.aes = encoded.encrypted;
+        record.aes_method = encoded.method;
+        record.version_needed = static_cast<uint16_t>(
+            encoded.encrypted ? AURORA_K_AES_VERSION_NEEDED : (encoded.method == AURORA_K_METHOD_B_ZIP2 ? 46 : 20));
         record.packed = encoded.bytes.size();
         record.unpacked = pending.unpacked;
         record.crc = encoded.crc;
@@ -388,10 +466,10 @@ class ZipWriter final : public IArchiveWriter {
         record.local_offset = offset_;
 
         std::vector<uint8_t> header;
-        header.reserve(30 + record.name.size() + 32);
+        header.reserve(30 + record.name.size() + 48);
         append_sig(header, AURORA_K_SIG_LOCAL);
         write_u16(header, record.version_needed);
-        write_u16(header, AURORA_K_FLAG_UTF8);
+        write_u16(header, record.flags);
         write_u16(header, record.method);
         write_u16(header, record.dos_time);
         write_u16(header, record.dos_date);
@@ -401,7 +479,8 @@ class ZipWriter final : public IArchiveWriter {
         write_u32(header, entry_zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(record.packed));
         write_u32(header, entry_zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(record.unpacked));
         write_u16(header, static_cast<uint16_t>(record.name.size()));
-        const size_t extra_len = (entry_zip64 ? 20U : 0U) + (options_.store_mtime ? 9U : 0U);
+        const size_t extra_len = (entry_zip64 ? 20U : 0U) + (record.aes ? AURORA_K_AES_EXTRA_SIZE + 4U : 0U) +
+                                 (options_.store_mtime ? 9U : 0U);
         write_u16(header, static_cast<uint16_t>(extra_len));
         header.insert(header.end(), record.name.begin(), record.name.end());
         if (entry_zip64) {
@@ -409,6 +488,9 @@ class ZipWriter final : public IArchiveWriter {
             write_u16(header, 16);
             write_u64(header, record.unpacked);
             write_u64(header, record.packed);
+        }
+        if (record.aes) {
+            append_aes_extra(header, 1, record.aes_method);
         }
         if (options_.store_mtime) {
             // Extended Timestamp: id, size, flags byte, 32-bit mtime (UTC seconds).
@@ -425,6 +507,17 @@ class ZipWriter final : public IArchiveWriter {
         }
         records_.push_back(std::move(record));
         return Result<void>::success();
+    }
+
+    /// @brief Emit the WinZip AES extra payload (0x9901): version, "AE", strength, method.
+    static void append_aes_extra(std::vector<uint8_t> &out, uint16_t version, uint16_t method) {
+        write_u16(out, AURORA_K_EXTRA_AES);
+        write_u16(out, static_cast<uint16_t>(AURORA_K_AES_EXTRA_SIZE));
+        write_u16(out, version);
+        out.push_back('A');
+        out.push_back('E');
+        out.push_back(3);  // 3 = AES-256, the only strength this writer emits
+        write_u16(out, method);
     }
 
     /// @brief Write every queued entry whose job finished, in submission order.
@@ -456,7 +549,7 @@ class ZipWriter final : public IArchiveWriter {
         append_sig(out, AURORA_K_SIG_CD);
         write_u16(out, static_cast<uint16_t>(0x0300U | record.version_needed));  // unix host, this writer's version
         write_u16(out, record.version_needed);
-        write_u16(out, AURORA_K_FLAG_UTF8);
+        write_u16(out, record.flags);
         write_u16(out, record.method);
         write_u16(out, record.dos_time);
         write_u16(out, record.dos_date);
@@ -465,7 +558,8 @@ class ZipWriter final : public IArchiveWriter {
         write_u32(out, size_zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(record.unpacked));
         const size_t zip64_extra_len = (size_zip64 ? (offset_zip64 ? 24U : 16U) : (offset_zip64 ? 8U : 0U));
         write_u16(out, static_cast<uint16_t>(record.name.size()));
-        write_u16(out, static_cast<uint16_t>(zip64_extra_len + (options_.store_mtime ? 9U : 0U)));
+        write_u16(out, static_cast<uint16_t>(zip64_extra_len + (record.aes ? AURORA_K_AES_EXTRA_SIZE + 4U : 0U) +
+                                             (options_.store_mtime ? 9U : 0U)));
         write_u16(out, 0);  // no per-entry comment
         write_u16(out, 0);  // disk start
         write_u16(out, 0);  // internal attributes
@@ -483,6 +577,9 @@ class ZipWriter final : public IArchiveWriter {
             if (offset_zip64) {
                 write_u64(out, record.local_offset);
             }
+        }
+        if (record.aes) {
+            append_aes_extra(out, 1, record.aes_method);
         }
         if (options_.store_mtime) {
             write_u16(out, AURORA_K_EXTRA_EXTENDED_TIMESTAMP);
@@ -532,6 +629,12 @@ auto create_writer(const std::string &path, const CreateOptions &options) -> Res
     if (!options.volume_size.empty()) {
         return Result<std::unique_ptr<IArchiveWriter>>::failure(
             make_error(AzErrorCode::FormatUnsupported, "zip volumes are not implemented", "leave volume_size empty (T1.13)"));
+    }
+    if (options.password != nullptr && options.password->empty()) {
+        // An empty string is not "no password": AE would derive a key from nothing and the
+        // user would think the archive is protected. Refuse instead (05 §4).
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(make_error(
+            AzErrorCode::CliOptionInvalid, "zip: empty password", "omit the password for a plaintext archive"));
     }
     if (options.comment.size() > 0xFFFFU) {
         // The EOCD comment length is 16-bit; silently truncating would corrupt the record.

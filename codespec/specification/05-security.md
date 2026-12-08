@@ -9,17 +9,25 @@
 
 | 场景 | 实现 | 要点 |
 | --- | --- | --- |
-| 7z AES-256-CBC + SHA-256 迭代 KDF | 集成 7z SDK 同源路径 | 与 7-Zip 双向互解；可选头部（文件名）加密 → reader 无密码时仅报 `crypto-head-encrypted`（区别于内容密码错误，FR-EXT-09 双文案数据源） |
-| zip WinZip AE-1(AES128/192/256+HMAC) / AE-2 | 自实现于 crypto 层（依赖 OpenSSL 不提供——改自带 AES 原语 + HMAC-SHA1） | AE-2 校验 MAC；密钥派生 PBKDF2 1000 轮迭代（AppNote 口径） |
-| ZipCrypto | **仅解压**，读到即 WARN `crypto-weak-zipcrypto` | 不提供写入路径（同 RAR 建模思路） |
+| 7z AES-256-CBC + SHA-256 迭代 KDF | 集成 7z SDK 同源路径（**T2.1 第二批，未落地**） | 与 7-Zip 双向互解；可选头部（文件名）加密 → reader 无密码时仅报 `crypto-head-encrypted`（区别于内容密码错误，FR-EXT-09 双文案数据源） |
+| zip WinZip AE-1(AES128/192/256+HMAC) / AE-2 | 自实现于 crypto 层（`az/crypto/cipher.h`；AES 块借 7z SDK `Aes.c`/`AesOpt.c`，模式/KDF/帧格式产品自持） | **AE-1 读写、AE-2 只读已落地**；写侧固定 AES-256，读侧 128/192/256 全支持；密钥派生 PBKDF2-HMAC-SHA1 1000 轮（AppNote 口径），MAC 覆盖密文、截断 10 字节 |
+| ZipCrypto | **仅解压**，读到即 WARN `crypto-weak-zipcrypto` | 不提供写入路径（同 RAR 建模思路）；已落地读侧（PKZIP 流密码 + check byte，bit3 时用 DOS 时间高字节） |
 | RAR5 加密 | unRAR 只读 | 授权边界 |
-| 随机数 | `pa::random()` → `BCryptGenRandom`；自实现 CSPRNG 禁 | SRS §3.4 |
+| 随机数 | `crypto::fill_random`（az_core：Win `BCryptGenRandom` / POSIX 熵设备），`pa::fill_random` 只转发 | 禁自实现 CSPRNG；无熵源即硬失败，不降级到用户态 PRNG（SRS §3.4、TASK.md T2.4） |
 
-密码学原语全部走审计过的第三方实现（7z SDK crypto / OpenSSL-light 仅 AES/HMAC/SHA 单文件子集，BSD），不自研算法；国密等合规声明见法务清单（NFR-LEG）。
+密码学原语全部走审计过的第三方实现（7z SDK crypto / OpenSSL-light 仅 AES/HMAC/SHA 单文件子集，BSD），不自研算法；国密等合规声明见法务清单（NFR-LEG）。AES 分组密码取 SDK 的 `Aes.c`（文件头 Public domain），HMAC-SHA1 的 SHA-1 核取 `Sha1.c`/`Sha1Opt.c`；CTR 计数器约定、HMAC 预置态、PBKDF2 迭代与 AE 帧布局都是产品代码，便于两个容器共用同一套模式。
+
+**已落地形态（TASK.md T2.1 第一批，zip 侧）**
+
+- 帧格式（写）：`salt(16) | password-verifier(2) | AES-256-CTR 密文 | HMAC-SHA1 前 10 字节`；PBKDF2 一次导出 66 字节（2×32 + 2），前 32 字节为 AES 密钥、后 32 字节为 MAC 密钥、末 2 字节为校验值。
+- 头字段：method 99 + `0x9901` 扩展（vendor `AE`，version 1 = AE-1，strength 3 = AES-256，真实方法 0/8），`version_needed=51`，通用标志 bit0；AE-1 的本地头与中央目录保留明文 CRC，AE-2 写零并由 reader 置 `has_crc=false`。
+- 读取侧：AE-1/AE-2 与 ZipCrypto 统一走 `PayloadStream`（Plain/Aes/ZipCrypto 三态），`finish()` 在交付完明文后校验 HMAC，失败报 `FormatCorrupt`；缺密码与错密码都报 `CryptoWrongPassword`，AE 版本/强度非法或构建缺 AES 后端报 `FormatUnsupported`。
+- 写入侧：`CreateOptions::password`（`PasswordRef`）非空即加密，空串报 `CliOptionInvalid`；目录与零字节成员保持明文（WinZip 惯例）；明文缓冲加密后 `secure_wipe`。不支持加密的容器（7z/tar/单流）显式返回 `FormatUnsupported`，不写明文冒充加密。
+- 验证：`utest_zcrypto`（往返、原始字节断言、错密码、MAC 篡改、AE-2 变异档、自建 ZipCrypto 档、空密码拒绝）+ `check_zip_crypto`（纯 Python AES/hashlib 独立实现 + libarchive `--passphrase` 第三方交叉，ctest 门禁）；7z AES 与 RAR5 加密读属后续批次。
 
 ## 2 KDF 与内存参数
 
-口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。强度指示（FR-SEC-04，P1）：熵估算器（字符集广度×长度−字典词惩罚）五级显示，纯 UI 层，不入引擎。
+口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。zip 侧已落地：PBKDF2-HMAC-SHA1 固定 1000 轮、输出 2×key + 2 字节（AES-256 即 66），长口令先按 RFC 2104 哈希再入 KDF；7z 的 SHA-256 迭代 KDF 随 T2.1 第二批。强度指示（FR-SEC-04，P1）：熵估算器（字符集广度×长度−字典词惩罚）五级显示，纯 UI 层，不入引擎。
 
 ## 3 路径穿越防护（FR-SEC-03 / I-5）
 

@@ -141,6 +141,13 @@ auto check_common(const CreateOptions &options) -> Result<void> {
             make_error(AzErrorCode::FormatUnsupported, "single-stream comments are not implemented",
                        "leave comment empty (P2)"));
     }
+    if (options.password != nullptr) {
+        // gz/xz/bz2/zst/lz4 frames carry no password slot; refusing keeps "create" honest
+        // instead of emitting an archive the user believes is encrypted (05 §1).
+        return Result<void>::failure(make_error(
+            AzErrorCode::FormatUnsupported, "single-stream containers cannot be encrypted",
+            "zip writes WinZip AE-1; 7z AES lands with the next T2.1 batch"));
+    }
     return Result<void>::success();
 }
 

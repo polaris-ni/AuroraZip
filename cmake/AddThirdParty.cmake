@@ -193,7 +193,13 @@ if (AZ_WITH_7ZSDK)
             "${AZ_7ZSDK_SRC_DIR}/Sha1.c"
             "${AZ_7ZSDK_SRC_DIR}/Sha1Opt.c"
             "${AZ_7ZSDK_SRC_DIR}/Sha256.c"
-            "${AZ_7ZSDK_SRC_DIR}/Sha256Opt.c")
+            "${AZ_7ZSDK_SRC_DIR}/Sha256Opt.c"
+            # --- cipher core (TASK.md T2.1) ---
+            # Same public-domain C files ("Igor Pavlov : Public domain"). Only the block
+            # cipher is borrowed; the modes, KDF and the AE/ZipCrypto framing are product
+            # code in src/core/crypto (05 §1).
+            "${AZ_7ZSDK_SRC_DIR}/Aes.c"
+            "${AZ_7ZSDK_SRC_DIR}/AesOpt.c")
     target_include_directories(az_7zsdk PUBLIC "${AZ_7ZSDK_SRC_DIR}")
     target_compile_definitions(az_7zsdk PUBLIC Z7_ST=1)
     # The SDK's C decoder gates PPMD behind Z7_PPMD_SUPPORT (off by default).
@@ -244,6 +250,6 @@ if (AZ_WITH_XZ)
     message(STATUS "AuroraZip: liblzma linked (5.8.3, static)")
 endif ()
 
-# 7z 容器读写（solid / BCJ2 / PPMD）已随 T1.3 接入；AES 与 Rar* 只读解码器
-# 在后续批次接入；届时继续同步 LICENSES/third-party-notices.md 与 SBOM
-# （NFR-LEG / 04 §6.5）。
+# 7z 容器读写（solid / BCJ2 / PPMD）已随 T1.3 接入；AES/SHA-1 分组原语已随 T2.1
+# 第一批接入（zip AE），Rar* 只读解码器仍在后续批次；届时继续同步
+# LICENSES/third-party-notices.md 与 SBOM（NFR-LEG / 04 §6.5）。

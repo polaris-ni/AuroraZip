@@ -72,6 +72,7 @@ add_library(az_core STATIC
         src/core/logger.cpp
         src/core/engine.cpp
         src/core/crypto/password.cpp
+        src/core/crypto/cipher.cpp
         src/core/codec/codec.cpp
         src/core/codec/backend_thirdparty.cpp
         src/core/codec/backend_lzma.cpp
@@ -138,13 +139,15 @@ if (TARGET "${AZ_XZ_TARGET}")
     target_link_libraries(az_core PRIVATE "${AZ_XZ_TARGET}")
     target_include_directories(az_core PRIVATE "${AZ_XZ_API_DIR}")
 endif ()
+if (WIN32)
+    # BCryptGenRandom backs crypto::fill_random (05 §1, T2.4); the import library must sit
+    # on az_core itself because the crypto primitives live here, not in az_pa.
+    target_link_libraries(az_core PRIVATE bcrypt)
+endif ()
 
 add_library(az_pa STATIC src/pa/platform.cpp)
 target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_pa PUBLIC az_core)
-if (WIN32)
-    target_link_libraries(az_pa PUBLIC bcrypt)
-endif ()
 
 add_library(az_api STATIC src/api/az_api.cpp)
 target_include_directories(az_api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -206,6 +209,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_zip PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_zip PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/zip")
     add_test(NAME utest_zip COMMAND utest_zip)
+
+    add_executable(utest_zcrypto tests/utest_zcrypto.cpp)
+    target_link_libraries(utest_zcrypto PRIVATE az_core)
+    target_compile_definitions(utest_zcrypto PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/zcrypto")
+    add_test(NAME utest_zcrypto COMMAND utest_zcrypto)
 
     add_executable(utest_pipeline tests/utest_pipeline.cpp)
     target_link_libraries(utest_pipeline PRIVATE az_core)
@@ -375,6 +383,12 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_zip_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/zip")
         set_tests_properties(check_zip_interop PROPERTIES DEPENDS utest_zip)
+        # Encryption has its own independent decoder: pure-Python AES + hashlib, plus
+        # libarchive with --passphrase when a bsdtar is installed (T2.1, FR-SEC-02).
+        add_test(NAME check_zip_crypto
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_zip_crypto.py"
+                         "${CMAKE_BINARY_DIR}/interop/zcrypto")
+        set_tests_properties(check_zip_crypto PROPERTIES DEPENDS utest_zcrypto)
         add_test(NAME check_tar_interop
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_tar_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/tar")

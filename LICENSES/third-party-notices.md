@@ -10,7 +10,7 @@
 | zstd | 1.5.6 | GitHub 源码，`build/cmake` 静态目标 | BSD-3（lib）+ GPLv2（extra）双许可，产品取 BSD | zst 编解码 | 仅链接 `lib` 目录产物，未使用 extra 下 GPLv2 代码（需法务复核） |
 | lz4 | 1.10.0 | GitHub 源码，`build/cmake` 静态目标 | BSD-2 | lz4 frame 编解码 | 仅链接 `lib` 目录 |
 | liblzma (xz-utils) | 5.8.3 | GitHub 源码，上游 CMake 静态目标（禁工具/测试/文档） | liblzma 0BSD（公共域授予）；CLI 工具为 GPL 且未编译 | xz 容器编解码（T1.5） | 仅链接 `liblzma` 目标；版本下限 5.4.7（规避 5.6.0/5.6.1 后门事件），随 xz-utils 安全通告升级需复核 |
-| 7z SDK | 26.06 | GitHub 源码（ip7z/7zip），自编译 27 个 `C/*.c`（7 编解码 + 17 容器解析/解码 + 3 编码原语） | 编译文件逐头部标注 **Public domain**（Igor Pavlov）；其余文件为 GNU LGPL | LZMA1 单流（`.lzma` / FORMAT_ALONE）、7z 容器读写与 Copy/LZMA/LZMA2/PPMD/BCJ2 codec | Z7_ST=1 单线程编译，未纳入 Rar* 解码等 LGPL 文件；unRAR 只读约束在 format 注册表落实。7z 容器头由本项目自持，SDK 仅提供 codec 原语。`Z7_PPMD_SUPPORT=1` 仅打开已有 public-domain PPMD 解码路径。AES 后续批次接入时逐文件复核许可（AGENTS.md 规则 13） |
+| 7z SDK | 26.06 | GitHub 源码（ip7z/7zip），自编译 34 个 `C/*.c`（7 编解码 + 容器解析/解码 + 工业原语） | 编译文件逐头部标注 **Public domain**（Igor Pavlov）；其余文件为 GNU LGPL | LZMA1 单流（`.lzma` / FORMAT_ALONE）、7z 容器读写与 Copy/LZMA/LZMA2/PPMD/BCJ2 codec、zip AE 的 AES/SHA-1 分组原语（`Aes.c`/`AesOpt.c`，2024-03-01 版头部标注 Public domain） | Z7_ST=1 单线程编译，未纳入 Rar* 解码等 LGPL 文件；unRAR 只读约束在 format 注册表落实。7z 容器头由本项目自持，SDK 仅提供 codec 原语。`Z7_PPMD_SUPPORT=1` 仅打开已有 public-domain PPMD 解码路径。AES 文件已随 T2.1 第一批接入并逐文件复核头部许可（AGENTS.md 规则 13）；模式/KDF/AE 帧格式为产品代码，不依赖 SDK 的容器层 |
 | brotli | 计划接入（T1.4） | — | MIT | 单流 br 编解码 | 未接入前不注册 backend |
 
 ## 规则要点

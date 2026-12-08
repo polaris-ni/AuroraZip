@@ -156,6 +156,12 @@ struct CreateOptions {
     int threads = 0;           ///< encode-stage workers, 0 = hardware cores (FR-CMP-04)
     std::size_t dict_size = 0; ///< explicit dictionary bytes; 0 = container default;
                                ///< accepted range 64 KiB..1 GiB (FR-CMP-02)
+    /// Content-encryption password, null = plaintext archive (T2.1).
+    ///
+    /// Only containers with a real cipher accept it: zip writes WinZip AE-1 (AES-256,
+    /// HMAC-SHA1). Formats whose encrypted writer has not landed yet reject a non-null
+    /// reference instead of producing an archive the user believes is encrypted (05 §1).
+    PasswordRef password = nullptr;
 };
 
 /// @brief Write side of a container.
