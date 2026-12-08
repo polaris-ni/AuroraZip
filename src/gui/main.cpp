@@ -170,13 +170,13 @@ void submit(const az::JobSpec &job, AppState &state) {
 
     auto header = au::Text(au::TextProps().set_content(std::string{"Navigation"}).set_font_size(13.0F));
     auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(tree)}});
-    column.set_modifier(au::Modifier{}.width(220.0F).padding(12.0F));
+    column.set_modifier(au::Modifier{}.width(224.0F).padding(12.0F));
     return au::Node{std::move(column)};
 }
 
 /// @brief 条目行（名称/大小/压缩后/修改时间/属性）。
 [[nodiscard]] auto entry_row(const std::vector<std::string> &cells) -> au::Node {
-    const std::array<float, 5> widths{320.0F, 90.0F, 90.0F, 150.0F, 70.0F};
+    const std::array<float, 5> widths{300.0F, 92.0F, 92.0F, 104.0F, 40.0F};
     std::vector<au::Node> children;
     children.reserve(cells.size());
     for (std::size_t i = 0; i < cells.size() && i < widths.size(); ++i) {
@@ -185,7 +185,7 @@ void submit(const az::JobSpec &job, AppState &state) {
         children.emplace_back(std::move(cell));
     }
     au::Row row(std::move(children));
-    row.set_modifier(au::Modifier{}.height(28.0F));
+    row.set_modifier(au::Modifier{}.height(32.0F));
     return au::Node{std::move(row)};
 }
 
@@ -209,7 +209,7 @@ void submit(const az::JobSpec &job, AppState &state) {
     };
     auto list = au::LazyList(static_cast<int>(rows.size()), [rows](int index) -> au::Node {
         return entry_row(rows[static_cast<std::size_t>(index)]);
-    }, 28.0F);
+    }, 32.0F);
     list.set_modifier(au::Modifier{}.expand());
 
     auto column = au::Column({au::Node{std::move(title)}, header, au::Node{std::move(list)}});
@@ -247,7 +247,7 @@ void submit(const az::JobSpec &job, AppState &state) {
                               au::Node{std::move(size)},
                               au::Node{std::move(method)},
                               au::Node{std::move(modified)}});
-    column.set_modifier(au::Modifier{}.expand().padding(12.0F));
+    column.set_modifier(au::Modifier{}.width(288.0F).padding(14.0F));
     return au::Node{std::move(column)};
 }
 
@@ -276,21 +276,21 @@ void submit(const az::JobSpec &job, AppState &state) {
 
 /// @brief Build the widget tree.
 /// @param state Root state captured by the callbacks.
+/// @param body_height 内容区高度（逻辑像素），由窗口逻辑尺寸扣除工具栏/任务条/状态栏得到。
 /// @return Root node.
-[[nodiscard]] auto build_root(AppState &state) -> au::Node {
+[[nodiscard]] auto build_root(AppState &state, float body_height) -> au::Node {
     auto side_nav = build_side_nav(state);
     auto entry_view = build_entry_view(state);
     auto details_pane = build_details_pane(state);
 
-    au::Splitter body_split(au::SplitterOrientation::Horizontal, std::move(entry_view), std::move(details_pane),
-                            0.70F);
-    body_split.set_min_sizes(320.0F, 240.0F);
-    body_split.set_modifier(au::Modifier{}.expand());
+    // 详情面板宽度在 build_details_pane 内固定为 320dp；条目区吃掉剩余宽度。
 
-    auto body = au::Row({std::move(side_nav), au::Node{std::move(body_split)}});
+    // aurora-issue: AI-003 / AI-004 —— Row 固定宽子项被 expand 兄弟压到 0；根 Column
+    // 的 MainAxisSize::Max 也未撑满视口。以下固定高度/纯 Row 只是 T5.2 观察态，不并入 master。
+    auto body = au::Row({std::move(side_nav), std::move(entry_view), std::move(details_pane)});
     body.set_main_axis_size(au::MainAxisSize::Max);
     body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
-    body.set_modifier(au::Modifier{}.expand());
+    body.set_modifier(au::Modifier{}.height(std::max(240.0F, body_height)));
 
     auto root = au::Column({build_tool_bar(state), std::move(body), build_task_dock(state),
                             build_status_bar(state)});
@@ -389,29 +389,44 @@ auto main(int argc, char **argv) -> int {
     au::State<au::ColorScheme> scheme{au::os_color_scheme()};
     auto theme = au::computed(
         [scheme] { return au::Theme::from_style(azgui::pinned_theme_style(), scheme.get()); });
-    au::Node root{au::ThemeProvider{theme, azgui::build_root(state)}};
 
     au::WindowOptions options;
     options.title = az::kProduct;
-    // WindowOptions 的尺寸是物理像素；设计稿按 1180x760 逻辑像素给，因此按主屏 DPI 放大，
-    // 并在工作区内收口，避免高 DPI 机器上窗口超出屏幕（本机 150% 即为典型）。
-    const au::Display display = au::app::primary_display();
-    const float scale = display.scale_factor > 0.0F ? display.scale_factor : 1.0F;
-    float width = 1180.0F * scale;
-    float height = 760.0F * scale;
-    if (display.work_area.size.width > 0.0F) {
-        width = std::min(width, display.work_area.size.width - 32.0F);
-    }
-    if (display.work_area.size.height > 0.0F) {
-        height = std::min(height, display.work_area.size.height - 64.0F);
-    }
-    options.size = au::Size{.width = std::max(640.0F, width), .height = std::max(480.0F, height)};
+    // aurora-issue: AI-002 —— WindowOptions 只按物理像素收尺寸，且创建前取不到真实 DPI。
+    // 这里在窗口创建后用平台 DPI 重算并 set_size，待框架提供逻辑尺寸入口后移除。
+    options.size = au::Size{.width = 1180.0F, .height = 760.0F};
     auto window = azgui::create_main_window(options);
     if (!window) {
         return 1;
     }
     auto main_window = std::move(window.value());
     main_window->set_theme_style(azgui::pinned_theme_style());
+
+    float dpi_scale = main_window->surface().scale_factor();
+#ifdef _WIN32
+    if (const auto handle = static_cast<HWND>(main_window->surface().native_handle()); handle != nullptr) {
+        const UINT dpi = GetDpiForWindow(handle);
+        if (dpi > 0) {
+            dpi_scale = static_cast<float>(dpi) / 96.0F;
+        }
+    }
+#endif
+    if (!(dpi_scale > 0.0F)) {
+        dpi_scale = 1.0F;
+    }
+    const au::Display display = au::app::primary_display();
+    float logical_width = 1180.0F * dpi_scale;
+    float logical_height = 760.0F * dpi_scale;
+    if (display.work_area.size.width > 0.0F) {
+        logical_width = std::min(logical_width, display.work_area.size.width - 32.0F);
+    }
+    if (display.work_area.size.height > 0.0F) {
+        logical_height = std::min(logical_height, display.work_area.size.height - 64.0F);
+    }
+    main_window->surface().set_size(
+        au::Size{.width = std::max(640.0F, logical_width), .height = std::max(480.0F, logical_height)});
+    const float viewport_height = std::max(480.0F, logical_height) / dpi_scale;
+    au::Node root{au::ThemeProvider{theme, azgui::build_root(state, viewport_height - 120.0F)}};
 
     au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
 
