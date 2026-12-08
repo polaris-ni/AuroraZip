@@ -50,7 +50,7 @@
 | FR-GUI-01 主窗口 | P0 | 03 §2 | 千级 ≤300 ms | T5.2 `src/gui/main.cpp`：按 `UI_DESIGN.html` v2 落零分隔三栏（侧栏 224dp / 条目区弹性 / 详情 288dp，不设 Splitter）；主题角色映射设计稿明暗令牌，`ThemedPanel` 承载 sc-low 铺底与 14dp 任务条浮层；150% DPI 实测客户区 1180×760 逻辑，详情与底部栏完整；ToolBar/StatusBar 已按 aurora `a158da08` 外观表态去线，并显式写 12dp / 16·2·16·10 内边距 |
 | FR-GUI-02 虚拟列表 | P0 | 03 §3 AZ-GUI-02 | 10 万滚动/搜索 ≤1 s | T5.3 `src/gui/entry_index.*` + `src/gui/main.cpp`：条目源共享 `shared_ptr<const>`，过滤/排序只产 `uint32_t` permutation（`EntryInfo` 不复制），同键稳定；`LazyList(item_extent=32)` 只物化可见行；搜索经 `au::async` 后台算、`MainQueue` 回投换 builder，世代号丢弃迟到结果；列头点击切换排序并显示方向。`utest_gui_entries` 10 万条：过滤 8.7 ms、大小排序 4.7 ms、名称排序 143.6 ms；`AURORAZIP_GUI_STRESS=100000` 实机 100000 items，`file0999` 过滤后 100 items 即时上屏。AI-007 已登记并以场景根缓存清零绕行 |
 | FR-GUI-03 拖出拖入 | P0 | 03 §4、04 §4 | 单/多选 |
-| FR-GUI-04 压缩向导 | P0 | 03 §4 | 折叠一步完成 |
+| FR-GUI-04 压缩向导 | P0 | 03 §4 | 四步 Stepper + 表单校验 + 高级折叠 + 页尾 CLI 反显已落地（`wizard_model` + `utest_gui_wizard`，界面 `main.cpp`）；密码仅提交瞬间进 `SecureBuffer`。设计稿的加密文件名/会话保存复选与强度条待 JobSpec 字段与 P1 估算，列后续 |
 | FR-GUI-05 任务中心 | P0 | 03 §5、../ARCHITECTURE.md §3.2/§4 | 10 并发；任务中心数据源为 `az_event_info`。`include/az/az_api.h` 的异步句柄（ready→running→终态，`az_task_wait/status/cancel/answer/free`）与 `include/az/task.h` 的 `task::run` 分发已落地（T3.1，`utest_api`）；`az_job_execute` 仅便捷包装，CLI/GUI 均从同一 JobSpec 进入。10 并发与任务中心 UI 属 T5.5 |
 | FR-GUI-06 预览 | P1 | 03 §8 | 随用随删 |
 | FR-GUI-07 设置中心 | P0 | 03 §6 | 即改即生效 |

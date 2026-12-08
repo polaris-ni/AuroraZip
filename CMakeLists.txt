@@ -187,10 +187,11 @@ if (AZ_BUILD_CLI)
     az_setup_aurora_consumer(azcli)
 endif ()
 
-# GUI 视图模型（条目过滤/排序）不依赖 aurora，单独成库以便无 GUI 环境也能测。
-add_library(az_gui_model STATIC src/gui/entry_index.cpp)
+# GUI 视图模型（条目过滤/排序、压缩向导）不依赖 aurora，单独成库以便无 GUI 环境也能测。
+add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp)
 target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                             "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(az_gui_model PUBLIC az_core)
 
 if (AZ_BUILD_GUI)
     add_executable(azgui src/gui/main.cpp)
@@ -527,6 +528,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_gui_entries PRIVATE az_gui_model)
     add_test(NAME utest_gui_entries COMMAND utest_gui_entries)
     set_tests_properties(utest_gui_entries PROPERTIES TIMEOUT 60)
+
+    # T5.4: 向导校验、JobSpec 编译与 CLI 反显（不启 GUI）。
+    add_executable(utest_gui_wizard tests/utest_gui_wizard.cpp)
+    target_link_libraries(utest_gui_wizard PRIVATE az_gui_model)
+    add_test(NAME utest_gui_wizard COMMAND utest_gui_wizard)
+    set_tests_properties(utest_gui_wizard PROPERTIES TIMEOUT 60)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)

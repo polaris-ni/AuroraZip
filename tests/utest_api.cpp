@@ -197,6 +197,45 @@ void test_execute_add_and_list() {
     }
 }
 
+/// @brief A directory input keeps its own name and must finish (T5.4 regression).
+///
+/// The name base is the input's parent; if the directory itself is used as
+/// `other`, `common_base()` walks the base up to an empty path and a single
+/// directory add never completes.
+void test_execute_add_directory() {
+    const fs::path base = work_dir();
+    const fs::path dir = base / "tree";
+    std::error_code ec;
+    fs::create_directories(dir / "nested", ec);
+    {
+        std::ofstream stream(dir / "one.txt", std::ios::binary);
+        stream << "one";
+    }
+    {
+        std::ofstream stream(dir / "nested" / "two.txt", std::ios::binary);
+        stream << "two";
+    }
+    const fs::path archive = base / "dir.zip";
+
+    az::JobSpec add;
+    add.action = az::AzAction::Add;
+    add.archive = archive.string();
+    add.inputs = {dir.string()};
+    add.recursive = true;
+
+    EventLog log;
+    az_status submission = AZ_FATAL;
+    az_task task = az_job_execute(add.to_json().c_str(), on_event, &log, &submission);
+    expect(task != nullptr && submission == AZ_OK, "execute accepts a directory add job");
+    if (task != nullptr) {
+        auto detail = error_record();
+        expect(az_task_wait(task, 5000, &detail) == AZ_OK, "directory add job completes");
+        expect(fs::is_regular_file(archive), "directory add job wrote the archive");
+        expect(log.finished.load() == 1, "directory add reaches its terminal event");
+        az_task_free(task);
+    }
+}
+
 void test_execute_rejects_bad_json() {
     auto detail = error_record();
     az_status submission = AZ_OK;
@@ -216,6 +255,7 @@ auto main() -> int {
     test_password_attachment();
     test_handle_lifecycle();
     test_execute_add_and_list();
+    test_execute_add_directory();
     test_execute_rejects_bad_json();
 
     if (g_failures.load() == 0) {

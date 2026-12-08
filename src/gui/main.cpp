@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <utility>
@@ -26,13 +27,16 @@ extern "C" __declspec(dllimport) wchar_t **__stdcall
 CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #endif
 
+#include "aurora/app/file_dialog.h"
 #include "aurora/aurora.h"
 #include "aurora/state/async.h"
 
 #include "az/az_api.h"
+#include "az/crypto/password.h"
 #include "az/jobspec.h"
 #include "az/version.h"
 #include "gui/entry_index.h"
+#include "gui/wizard_model.h"
 
 namespace azgui {
 
@@ -103,6 +107,39 @@ constexpr const char *kInstanceKey = "aurorazip.gui";
   return theme;
 }
 
+/// @brief 压缩向导的 UI 状态（03-gui.md §4 FR-GUI-04）。
+///
+/// 只放可在主线程安全读取的表单值；密码在提交瞬间装入 SecureBuffer 并清空这里。
+struct WizardState {
+  au::State<int> step{0};
+  au::State<std::string> archive{std::string{"archive.zip"}};
+  au::State<int> format{0}; ///< WizardFormat 的整数序号
+  au::State<int> level{5};
+  au::State<bool> solid{false};
+  au::State<std::string> threads{std::string{"0"}};
+  au::State<std::string> dict{std::string{}};
+  au::State<bool> encrypt{false};
+  au::State<std::string> password{std::string{}};
+  au::State<std::string> confirm{std::string{}};
+  au::State<bool> encrypt_names{false};
+  au::State<bool> remember{false};
+  au::State<int> volume{0}; ///< 0 = none, 1 = 700m, 2 = 4g, 3 = custom
+  au::State<std::string> volume_custom{std::string{}};
+  au::State<int> post_action{0}; ///< none / shutdown / sleep / exit
+  au::State<std::string> comment{std::string{}};
+  au::State<std::string> include{std::string{}};
+  au::State<std::string> exclude{std::string{}};
+  au::State<std::string> error{std::string{}};
+  au::State<int> input_count{0};
+
+  std::vector<std::string> inputs;  ///< 主线程持有的输入路径集合
+  au::Dialog *dialog = nullptr;     ///< 非拥有；覆盖层根
+  au::Widget *scene_root = nullptr; ///< 非拥有；打开/关闭后请求整树重排
+  au::Form *archive_form = nullptr;
+  au::Form *password_form = nullptr;
+  bool initialized = false;
+};
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{std::string{"No archive selected."}};
@@ -127,6 +164,8 @@ struct AppState {
   std::uint64_t query_generation = 0;
   /// @brief 场景根控件（非拥有）；异步结果换表后请求整树重排。
   au::Widget *scene_root = nullptr;
+  /// @brief 压缩向导（模态覆盖层）。
+  WizardState wizard;
 
   /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5 接任务中心）。
   bool task_running = false;
@@ -152,14 +191,33 @@ void submit(const az::JobSpec &job, AppState &state) {
   detail.struct_size = sizeof(az_error_info);
   az_status submission = AZ_OK;
   state.task_running = true;
-  az_task task =
-      az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
+  az_task task = nullptr;
+  if (job.password && !job.password->empty()) {
+    // 密码只能经 ready 句柄附加（FR-CLI-04，不变量 I-4），JSON 里永远没有它。
+    task = az_job_from_json(job.to_json().c_str(), &detail);
+    if (task != nullptr) {
+      const auto bytes = job.password->bytes();
+      submission = az_job_set_password(
+          task, reinterpret_cast<const char *>(bytes.data()), bytes.size(),
+          &detail);
+      if (submission == AZ_OK) {
+        submission = az_task_start(task, nullptr, nullptr, &detail);
+      }
+    }
+  } else {
+    task = az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
+  }
   az_status status = submission;
-  if (task != nullptr) {
+  if (task != nullptr && submission == AZ_OK) {
     // The GUI task centre (TASK.md T5.5) will move this wait off the UI thread;
     // until then the skeleton blocks once per explicit submit.
     status = az_task_wait(task, 0, &detail);
+  }
+  if (task != nullptr) {
     az_task_free(task);
+  }
+  if (job.password) {
+    job.password->clear();
   }
   state.task_running = false;
 
@@ -178,78 +236,6 @@ void submit(const az::JobSpec &job, AppState &state) {
   view.set_content(au::computed(
       [status = state.status] { return au::LocalizedString{status.get()}; }));
   return au::Node{std::move(view)};
-}
-
-/// @brief 构建工具栏：动作入口 + 搜索框（03-gui.md §2 ToolBar）。
-/// @param state Root state（按钮回调写状态）。
-/// @return 工具栏节点。
-[[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
-  auto open_button = au::Button(std::string{"Open"});
-  open_button.set_on_click([&state] {
-    // Real picking uses au::app::open_file once the wizard is wired (TASK.md
-    // T5.4).
-    state.archive.set(std::string{"sample.7z"});
-    state.status.set(std::string{"archive selected -- ready to compress"});
-  });
-
-  auto add_button = au::Button(std::string{"Add"});
-  add_button.set_on_click([&state] {
-    az::JobSpec job;
-    job.action = az::AzAction::Add;
-    job.archive = state.archive.get();
-    job.inputs = {std::string{"docs"}};
-    submit(job, state);
-  });
-
-  auto extract_button = au::Button(std::string{"Extract"});
-  extract_button.set_on_click([&state] {
-    az::JobSpec job;
-    job.action = az::AzAction::Extract;
-    job.archive = state.archive.get();
-    submit(job, state);
-  });
-
-  auto test_button = au::Button(std::string{"Test"});
-  test_button.set_on_click([&state] {
-    state.status.set(std::string{"test archive -- task wiring lands in T5.5"});
-  });
-
-  auto view_button = au::Button(std::string{"View"});
-  view_button.set_on_click([&state] {
-    state.status.set(au::computed([archive = state.archive] {
-                       return "view: " + archive.get();
-                     }).get());
-  });
-
-  auto delete_button = au::Button(std::string{"Delete"});
-  delete_button.set_on_click([&state] {
-    state.status.set(
-        std::string{"delete selected -- enabled after the entry list lands"});
-  });
-
-  auto search = au::TextInput(
-      au::TextInputProps()
-          .set_placeholder(std::string{"Search archive..."})
-          .set_corner_radius(99.0F)
-          .set_padding(au::EdgeInsets{
-              .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
-  search.set_modifier(au::Modifier{}.width(236.0F).height(32.0F));
-  // 增量搜索：每次编辑只把词写入状态，真正的过滤在后台线程算，回主线程换表。
-  search.set_on_changed([&state](const std::string &text) {
-    state.query.set(text);
-    refresh_entries_async(state);
-  });
-
-  auto bar = au::ToolBar(
-      {au::Node{std::move(open_button)}, au::Node{std::move(add_button)},
-       au::Node{std::move(extract_button)}, au::Node{std::move(test_button)},
-       au::Node{std::move(view_button)}, au::Node{std::move(delete_button)},
-       au::Node{std::move(search)}});
-  bar.set_bar_height(48.0F);
-  bar.set_gap(8.0F);
-  bar.set_padding(au::EdgeInsets{
-      .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 0.0F});
-  return au::Node{std::move(bar)};
 }
 
 /// @brief 单子面板：按当前主题角色铺底，承载零分隔三栏中的留白层级。
@@ -306,6 +292,753 @@ private:
   Role role_;
   float radius_;
 };
+
+/// @brief 向导当前格式（整数序号 → 可创建容器）。
+[[nodiscard]] auto wizard_format(int index) -> WizardFormat {
+  switch (index) {
+  case 1:
+    return WizardFormat::SevenZip;
+  case 2:
+    return WizardFormat::Tar;
+  case 3:
+    return WizardFormat::Zstd;
+  default:
+    return WizardFormat::Zip;
+  }
+}
+
+/// @brief 把输出路径换成目标格式扩展名。
+[[nodiscard]] auto with_format_extension(const std::string &path, int index)
+    -> std::string {
+  try {
+    std::filesystem::path candidate{path};
+    candidate.replace_extension(format_extension(wizard_format(index)));
+    return candidate.string();
+  } catch (const std::filesystem::filesystem_error &) {
+    return path;
+  }
+}
+
+/// @brief 分卷选择 → JobSpec 的 volume 文本。
+[[nodiscard]] auto wizard_volume_text(const WizardState &wizard)
+    -> std::string {
+  switch (wizard.volume.get()) {
+  case 1:
+    return "700m";
+  case 2:
+    return "4g";
+  case 3:
+    return wizard.volume_custom.get();
+  default:
+    return {};
+  }
+}
+
+/// @brief 完成后动作选择 → JobSpec 的 post_action 文本。
+[[nodiscard]] auto wizard_post_action_text(const WizardState &wizard)
+    -> std::string {
+  switch (wizard.post_action.get()) {
+  case 1:
+    return "sleep";
+  case 2:
+    return "shutdown";
+  case 3:
+    return "exit";
+  default:
+    return "none";
+  }
+}
+
+/// @brief 把向导状态收成模型值（密码只在本轮表单里短暂存在）。
+[[nodiscard]] auto current_wizard_values(const WizardState &wizard)
+    -> WizardValues {
+  WizardValues values;
+  values.archive = wizard.archive.get();
+  values.format = wizard_format(wizard.format.get());
+  values.level = wizard.level.get();
+  values.threads = std::atoi(wizard.threads.get().c_str());
+  values.dict = wizard.dict.get();
+  values.solid = wizard.solid.get();
+  values.encrypt = !wizard.password.get().empty();
+  values.password = wizard.password.get();
+  values.confirm = wizard.confirm.get();
+  values.encrypt_names = false;
+  values.volume = wizard_volume_text(wizard);
+  values.post_action = wizard_post_action_text(wizard);
+  values.comment = wizard.comment.get();
+  values.inputs = wizard.inputs;
+  values.include_patterns = parse_pattern_lines(wizard.include.get());
+  values.exclude_patterns = parse_pattern_lines(wizard.exclude.get());
+  return values;
+}
+
+/// @brief 页脚实时命令行镜像（从同一份 JobSpec 反向渲染）。
+[[nodiscard]] auto wizard_mirror(const WizardState &wizard) -> std::string {
+  return wizard_cli_mirror(current_wizard_values(wizard));
+}
+
+/// @brief 清空表单里的密码文本（提交/取消后立即调用）。
+void clear_wizard_secret(WizardState &wizard) {
+  wizard.password.set(std::string{});
+  wizard.confirm.set(std::string{});
+}
+
+/// @brief 文字标签（固定宽度，供两列表单对齐）。
+[[nodiscard]] auto wizard_label(const char *text) -> au::Node {
+  auto label = au::Text(
+      au::TextProps().set_content(std::string{text}).set_font_size(12.0F));
+  label.set_modifier(au::Modifier{}.width(104.0F));
+  return au::Node{std::move(label)};
+}
+
+/// @brief 两列表单行：左标签 + 右控件。
+[[nodiscard]] auto wizard_row(const char *label, au::Node control) -> au::Node {
+  auto row = au::Row({wizard_label(label), std::move(control)});
+  row.set_gap(14.0F);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  return au::Node{std::move(row)};
+}
+
+/// @brief 表单说明文字（12pt，变体色）。
+[[nodiscard]] auto wizard_hint(au::State<std::string> text) -> au::Node {
+  au::Text hint;
+  hint.set_content(
+      au::computed([text] { return au::LocalizedString{text.get()}; }));
+  hint.set_font_size(11.0F);
+  return au::Node{std::move(hint)};
+}
+
+/// @brief 四步轨：圆点 + 进度轨，当前步主色、已完成步容器色（设计稿 .steps）。
+class WizardStepRail : public au::Widget {
+public:
+  /// @brief 绑定当前步骤状态。
+  explicit WizardStepRail(au::State<int> step) : step_(std::move(step)) {}
+
+  /// @brief 类型名。
+  [[nodiscard]] auto type_name() const -> const char * override {
+    return "WizardStepRail";
+  }
+
+  /// @brief 订阅步骤状态，切步即重绘。
+  auto collect_signals(au::StateSink &out) -> void override { out.push(step_); }
+
+protected:
+  auto on_layout(const au::Constraints &c, const au::BuildContext &)
+      -> au::Size override {
+    return c.constrain(au::Size{.width = 720.0F, .height = 56.0F});
+  }
+
+  auto on_paint(au::Painter &p, const au::Rect &bounds,
+                const au::BuildContext &ctx) -> void override {
+    const auto &roles = au::inherit_theme(ctx).roles;
+    constexpr std::array<const char *, 4> kLabels{
+        "Target & format", "Compression", "Encryption", "Volume & finish"};
+    const float segment = bounds.size.width / 4.0F;
+    const float radius = 12.0F;
+    const float center_y = bounds.origin.y + 20.0F;
+    const au::Font number_font{.size_pt = 11.0F};
+    const au::Font label_font{.size_pt = 12.0F};
+
+    for (int i = 0; i < 4; ++i) {
+      const float center_x = bounds.origin.x + segment * i + 18.0F;
+      const bool done = i < step_.get();
+      const bool current = i == step_.get();
+      const au::Color fill = current ? roles.primary
+                             : done  ? roles.primary_container
+                                     : roles.surface_container_high;
+      const au::Color text = current ? roles.on_primary
+                             : done  ? roles.on_primary_container
+                                     : roles.on_surface_variant;
+      p.fill_rounded_rect(au::Rect{.origin = au::Point{.x = center_x - radius,
+                                                       .y = center_y - radius},
+                                   .size = au::Size{.width = radius * 2.0F,
+                                                    .height = radius * 2.0F}},
+                          radius, fill);
+      const std::string mark = done ? "v" : std::to_string(i + 1);
+      p.draw_text(au::Rect{.origin = au::Point{.x = center_x - 4.0F,
+                                               .y = center_y - 7.0F},
+                           .size = au::Size{.width = 12.0F, .height = 18.0F}},
+                  mark, number_font, text);
+      p.draw_text(
+          au::Rect{.origin = au::Point{.x = center_x - radius,
+                                       .y = center_y + radius + 4.0F},
+                   .size = au::Size{.width = segment - 10.0F, .height = 16.0F}},
+          kLabels[static_cast<std::size_t>(i)], label_font,
+          current ? roles.on_surface : roles.on_surface_variant);
+      if (i < 3) {
+        const float line_x = center_x + radius + 4.0F;
+        const float line_w = segment - radius * 2.0F - 12.0F;
+        p.fill_rect(
+            au::Rect{.origin = au::Point{.x = line_x, .y = center_y - 1.0F},
+                     .size = au::Size{.width = line_w, .height = 2.0F}},
+            done ? roles.primary_container : roles.surface_container_high);
+      }
+    }
+  }
+
+private:
+  au::State<int> step_;
+};
+
+/// @brief 构建向导第 1 步：输出路径与容器格式。
+[[nodiscard]] auto build_wizard_page_target(WizardState &wizard,
+                                            AppState &state) -> au::Node {
+  auto output =
+      au::TextInput(au::TextInputProps()
+                        .set_value(wizard.archive)
+                        .set_font_size(13.0F)
+                        .set_placeholder(std::string{"D:/out/photos.zip"})
+                        .set_corner_radius(8.0F));
+  output.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto choose_output = au::Button(std::string{"Browse"});
+  choose_output.set_on_click([&wizard] {
+    au::file_dialog::Options options;
+    options.title = "Choose output archive";
+    options.suggested_name =
+        std::filesystem::path{wizard.archive.get()}.filename().string();
+    options.default_extension =
+        format_extension(wizard_format(wizard.format.get())) + 1;
+    auto picked = au::file_dialog::save_file(options);
+    if (picked && !picked.value().empty()) {
+      wizard.archive.set(picked.value());
+    }
+  });
+
+  auto output_row = au::Row(
+      {au::Node{std::move(output)}, au::Node{std::move(choose_output)}});
+  output_row.set_gap(8.0F);
+  output_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  output_row.set_modifier(au::Modifier{}.expand());
+
+  auto archive_field = au::FormField(
+      wizard_row("Output file", au::Node{std::move(output_row)}),
+      [&wizard] { return wizard.archive.get(); },
+      [&wizard](const std::string &value) -> std::string {
+        if (value.empty()) {
+          return "output file is required";
+        }
+        const std::string expected =
+            format_extension(wizard_format(wizard.format.get()));
+        if (value.size() < expected.size() ||
+            value.compare(value.size() - expected.size(), expected.size(),
+                          expected) != 0) {
+          return std::string{"output must end with "} + expected;
+        }
+        return {};
+      });
+
+  auto format =
+      au::SegmentedControl({"zip", "7z", "tar", "zstd"}, wizard.format.get());
+  format.set_font_size(12.0F);
+  format.set_corner_radius(8.0F);
+  format.set_on_change([&wizard](int index) {
+    wizard.format.set(index);
+    wizard.archive.set(with_format_extension(wizard.archive.get(), index));
+  });
+  format.set_modifier(au::Modifier{}.expand().height(30.0F));
+  auto format_field = au::FormField(
+      wizard_row("Format", au::Node{std::move(format)}),
+      [] { return std::string{}; },
+      [](const std::string &) { return std::string{}; });
+
+  auto form = std::make_shared<au::Form>(std::vector<au::Node>{
+      au::Node{std::move(archive_field)}, au::Node{std::move(format_field)}});
+  form->set_gap(12.0F);
+  wizard.archive_form = form.get();
+
+  auto count = au::Text(au::TextProps().set_font_size(12.0F).set_content(
+      au::computed([count = wizard.input_count] {
+        return au::LocalizedString{std::to_string(count.get()) + " input(s)"};
+      })));
+  auto choose_inputs = au::Button(std::string{"Choose files"});
+  choose_inputs.set_on_click([&wizard, &state] {
+    au::file_dialog::Options options;
+    options.title = "Choose files to compress";
+    auto picked = au::file_dialog::open_file(options);
+    if (picked && !picked.value().empty()) {
+      wizard.inputs = picked.value();
+      wizard.input_count.set(static_cast<int>(wizard.inputs.size()));
+      state.status.set(std::to_string(wizard.inputs.size()) +
+                       " input(s) selected");
+    }
+  });
+  auto input_row =
+      au::Row({wizard_label("Input set"), au::Node{std::move(count)},
+               au::Node{std::move(choose_inputs)}});
+  input_row.set_gap(12.0F);
+  input_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  auto inputs_hint = wizard_hint(wizard.error);
+
+  auto column =
+      au::Column({au::Node{std::move(form)}, au::Node{std::move(input_row)},
+                  au::Node{std::move(inputs_hint)}});
+  column.set_gap(14.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_modifier(au::Modifier{}.width(720.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 12.0F, .right = 22.0F, .bottom = 12.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief 构建向导第 2 步：级别、固实与高级折叠。
+[[nodiscard]] auto build_wizard_page_level(WizardState &wizard, AppState &state)
+    -> au::Node {
+  constexpr std::array<const char *, 5> kLevels{"1 fast", "3", "5 balanced",
+                                                "7", "9 max"};
+  int selected = 0;
+  for (int i = 0; i < 5; ++i) {
+    const int value[] = {1, 3, 5, 7, 9};
+    if (value[i] == wizard.level.get()) {
+      selected = i;
+    }
+  }
+  auto level = au::SegmentedControl(
+      {kLevels[0], kLevels[1], kLevels[2], kLevels[3], kLevels[4]}, selected);
+  level.set_font_size(12.0F);
+  level.set_corner_radius(8.0F);
+  level.set_on_change([&wizard](int index) {
+    const int value[] = {1, 3, 5, 7, 9};
+    wizard.level.set(value[index]);
+  });
+  level.set_modifier(au::Modifier{}.expand().height(30.0F));
+
+  auto solid = au::Switch(wizard.solid);
+  solid.set_on_changed([&wizard](bool value) { wizard.solid.set(value); });
+  solid.set_modifier(au::Modifier{}.width(44.0F).height(24.0F));
+
+  auto threads = au::TextInput(au::TextInputProps()
+                                   .set_value(wizard.threads)
+                                   .set_font_size(13.0F)
+                                   .set_corner_radius(8.0F));
+  threads.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto dict = au::TextInput(au::TextInputProps()
+                                .set_value(wizard.dict)
+                                .set_font_size(13.0F)
+                                .set_placeholder(std::string{"e.g. 16m"})
+                                .set_corner_radius(8.0F));
+  dict.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto include = au::TextInput(au::TextInputProps()
+                                   .set_value(wizard.include)
+                                   .set_font_size(13.0F)
+                                   .set_placeholder(std::string{"*.jpg, *.png"})
+                                   .set_corner_radius(8.0F));
+  include.set_modifier(au::Modifier{}.expand().height(32.0F));
+  auto exclude = au::TextInput(au::TextInputProps()
+                                   .set_value(wizard.exclude)
+                                   .set_font_size(13.0F)
+                                   .set_placeholder(std::string{"*.tmp"})
+                                   .set_corner_radius(8.0F));
+  exclude.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto advanced =
+      au::Column({wizard_row("Threads", au::Node{std::move(threads)}),
+                  wizard_row("Dictionary", au::Node{std::move(dict)}),
+                  wizard_row("Include", au::Node{std::move(include)}),
+                  wizard_row("Exclude", au::Node{std::move(exclude)})});
+  advanced.set_gap(10.0F);
+  advanced.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+
+  auto advanced_panel = au::ExpansionPanel(
+      "Advanced", au::Node{std::move(advanced)},
+      std::getenv("AURORAZIP_GUI_WIZARD_ADVANCED") != nullptr);
+
+  auto column = au::Column(
+      {wizard_row("Level", au::Node{std::move(level)}),
+       wizard_row("Solid block", au::Node{std::move(solid)}),
+       au::Node{std::move(advanced_panel)}, wizard_hint(wizard.error)});
+  column.set_gap(12.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_modifier(au::Modifier{}.width(720.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 12.0F, .right = 22.0F, .bottom = 12.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief 构建向导第 3 步：加密格式与密码。
+[[nodiscard]] auto build_wizard_page_encrypt(WizardState &wizard,
+                                             AppState &state) -> au::Node {
+  auto format = au::SegmentedControl({"AES-256 (AE)", "ZipCrypto"}, 0);
+  format.set_enabled(false);
+  format.set_font_size(12.0F);
+  format.set_corner_radius(8.0F);
+  format.set_modifier(au::Modifier{}.expand().height(30.0F));
+
+  auto password = au::TextInput(au::TextInputProps()
+                                    .set_value(wizard.password)
+                                    .set_obscure_text(true)
+                                    .set_font_size(13.0F)
+                                    .set_corner_radius(8.0F));
+  password.set_modifier(au::Modifier{}.expand().height(32.0F));
+  auto confirm = au::TextInput(au::TextInputProps()
+                                   .set_value(wizard.confirm)
+                                   .set_obscure_text(true)
+                                   .set_font_size(13.0F)
+                                   .set_corner_radius(8.0F));
+  confirm.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto password_field = au::FormField(
+      au::Node{std::move(password)},
+      [&wizard] { return wizard.password.get(); },
+      [&wizard](const std::string &value) -> std::string {
+        if (wizard.password.get().empty() && wizard.confirm.get().empty()) {
+          return {};
+        }
+        return value.empty() ? "password is required" : std::string{};
+      });
+  auto confirm_field = au::FormField(
+      au::Node{std::move(confirm)}, [&wizard] { return wizard.confirm.get(); },
+      [&wizard](const std::string &value) -> std::string {
+        if (wizard.password.get().empty() && wizard.confirm.get().empty()) {
+          return {};
+        }
+        if (value.empty()) {
+          return "confirm the password";
+        }
+        return value == wizard.password.get() ? std::string{}
+                                              : "passwords do not match";
+      });
+  auto form = std::make_shared<au::Form>(std::vector<au::Node>{
+      wizard_row("Password", au::Node{std::move(password_field)}),
+      wizard_row("Confirm", au::Node{std::move(confirm_field)})});
+  form->set_gap(12.0F);
+  wizard.password_form = form.get();
+
+  auto note = wizard_hint(wizard.error);
+  auto zip_note = au::Text(au::TextProps().set_font_size(11.0F).set_content(
+      std::string{"ZipCrypto has no writer path by design; "
+                  "AES-256 is the only create option. "
+                  "Leave the password blank to skip encryption."}));
+
+  auto column =
+      au::Column({wizard_row("Format", au::Node{std::move(format)}),
+                  au::Node{std::move(form)}, au::Node{std::move(zip_note)},
+                  au::Node{std::move(note)}});
+  column.set_gap(10.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_modifier(au::Modifier{}.width(720.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 12.0F, .right = 22.0F, .bottom = 12.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief 构建向导第 4 步：分卷、完成后动作与注释。
+[[nodiscard]] auto build_wizard_page_finish(WizardState &wizard,
+                                            AppState &state) -> au::Node {
+  auto volume = au::SegmentedControl({"None", "700MB", "4.4GB", "Custom"},
+                                     wizard.volume.get());
+  volume.set_font_size(12.0F);
+  volume.set_corner_radius(8.0F);
+  volume.set_on_change([&wizard](int index) { wizard.volume.set(index); });
+  volume.set_modifier(au::Modifier{}.expand().height(30.0F));
+
+  auto custom = au::TextInput(au::TextInputProps()
+                                  .set_value(wizard.volume_custom)
+                                  .set_font_size(13.0F)
+                                  .set_placeholder(std::string{"e.g. 250m"})
+                                  .set_corner_radius(8.0F));
+  custom.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto action = au::SegmentedControl({"None", "Sleep", "Shutdown", "Exit"},
+                                     wizard.post_action.get());
+  action.set_font_size(12.0F);
+  action.set_corner_radius(8.0F);
+  action.set_on_change([&wizard](int index) { wizard.post_action.set(index); });
+  action.set_modifier(au::Modifier{}.expand().height(30.0F));
+
+  auto comment =
+      au::TextInput(au::TextInputProps()
+                        .set_value(wizard.comment)
+                        .set_font_size(13.0F)
+                        .set_placeholder(std::string{"Optional note"})
+                        .set_corner_radius(8.0F));
+  comment.set_modifier(au::Modifier{}.expand().height(32.0F));
+
+  auto summary = au::Text(au::TextProps().set_font_size(11.0F).set_content(
+      au::computed([count = wizard.input_count] {
+        return au::LocalizedString{std::to_string(count.get()) +
+                                   " input(s); size estimate is P1"};
+      })));
+
+  auto column =
+      au::Column({wizard_row("Volume", au::Node{std::move(volume)}),
+                  wizard_row("Custom size", au::Node{std::move(custom)}),
+                  wizard_row("When done", au::Node{std::move(action)}),
+                  wizard_row("Comment", au::Node{std::move(comment)}),
+                  au::Node{std::move(summary)}, wizard_hint(wizard.error)});
+  column.set_gap(12.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_modifier(au::Modifier{}.width(720.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 12.0F, .right = 22.0F, .bottom = 12.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief 向导内错误按钮的关闭动作。
+void close_wizard(WizardState &wizard) {
+  clear_wizard_secret(wizard);
+  wizard.error.set(std::string{});
+  wizard.step.set(0);
+  auto *dialog = wizard.dialog;
+  auto *root = wizard.scene_root;
+  // aurora-issue: AI-008 —— Dialog
+  // 开合会改焦点作用域，不能在按钮回调栈里同步做。
+  au::detail::post_to_main([dialog, root] {
+    if (dialog != nullptr) {
+      dialog->close();
+    }
+    if (root != nullptr) {
+      root->invalidate_subtree_caches();
+      root->mark_needs_layout();
+    }
+  });
+}
+
+/// @brief 前进/完成；末步验证后编译 JobSpec 并提交。
+void wizard_next(AppState &state);
+
+/// @brief 构建整个压缩向导覆盖层。
+[[nodiscard]] auto build_wizard(AppState &state) -> au::Node {
+  auto &wizard = state.wizard;
+  if (!wizard.initialized) {
+    try {
+      const std::filesystem::path root = std::filesystem::current_path();
+      const std::filesystem::path docs = root / "docs";
+      wizard.archive.set((root / "wizard-demo.zip").string());
+      if (std::filesystem::exists(docs)) {
+        wizard.inputs.push_back(docs.string());
+        wizard.input_count.set(1);
+      }
+    } catch (const std::filesystem::filesystem_error &) {
+    }
+    wizard.initialized = true;
+  }
+
+  auto title = au::Text(au::TextProps()
+                            .set_content(std::string{"Add to archive"})
+                            .set_font_size(16.0F));
+  auto close_button = au::Button(std::string{"X"});
+  close_button.set_on_click([&wizard] { close_wizard(wizard); });
+  close_button.set_modifier(au::Modifier{}.width(28.0F));
+  auto title_row = au::Row({au::Node{std::move(title)}, au::Node{au::Spacer()},
+                            au::Node{std::move(close_button)}});
+  title_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  title_row.set_modifier(au::Modifier{}.height(48.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+
+  auto rail = std::make_shared<WizardStepRail>(wizard.step);
+  rail->set_modifier(au::Modifier{}.expand());
+
+  auto page0 = build_wizard_page_target(wizard, state);
+  auto page1 = build_wizard_page_level(wizard, state);
+  auto page2 = build_wizard_page_encrypt(wizard, state);
+  auto page3 = build_wizard_page_finish(wizard, state);
+  page0.widget().set_show_source(
+      au::computed([step = wizard.step] { return step.get() == 0; }));
+  page1.widget().set_show_source(
+      au::computed([step = wizard.step] { return step.get() == 1; }));
+  page2.widget().set_show_source(
+      au::computed([step = wizard.step] { return step.get() == 2; }));
+  page3.widget().set_show_source(
+      au::computed([step = wizard.step] { return step.get() == 3; }));
+
+  auto pages =
+      au::Stack({au::Node{std::move(page0)}, au::Node{std::move(page1)},
+                 au::Node{std::move(page2)}, au::Node{std::move(page3)}});
+  pages.set_modifier(au::Modifier{}.width(720.0F).height(330.0F));
+
+  auto mirror_text = au::Text(
+      au::TextProps().set_font_size(11.0F).set_content(au::computed([&wizard] {
+        return au::LocalizedString{"$ " + wizard_mirror(wizard)};
+      })));
+  auto mirror = au::Row({au::Node{std::move(mirror_text)}});
+  mirror.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 8.0F}));
+
+  auto back = au::Button(std::string{"Back"});
+  back.set_on_click([&wizard] {
+    if (wizard.step.get() > 0) {
+      wizard.error.set(std::string{});
+      wizard.step.set(wizard.step.get() - 1);
+    }
+  });
+  auto cancel = au::Button(std::string{"Cancel"});
+  cancel.set_on_click([&wizard] { close_wizard(wizard); });
+  auto next = au::Button(au::ButtonProps().set_label(
+      au::computed([step = wizard.step]() -> au::LocalizedString {
+        return step.get() == 3 ? "Start" : "Next";
+      })));
+  next.set_on_click([&state] { wizard_next(state); });
+
+  auto footer =
+      au::Row({au::Node{std::move(back)}, au::Node{au::Spacer()},
+               au::Node{std::move(cancel)}, au::Node{std::move(next)}});
+  footer.set_gap(8.0F);
+  footer.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  footer.set_modifier(au::Modifier{}.height(52.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 14.0F}));
+
+  auto error =
+      au::Text(au::TextProps().set_font_size(11.0F).set_content(au::computed(
+          [&wizard] { return au::LocalizedString{wizard.error.get()}; })));
+  auto error_row = au::Row({au::Node{std::move(error)}});
+  error_row.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 4.0F}));
+
+  auto card = ThemedPanel(
+      au::Node{au::Column(
+          {au::Node{std::move(title_row)}, au::Node{std::move(rail)},
+           au::Node{std::move(pages)}, au::Node{std::move(error_row)},
+           au::Node{std::move(mirror)}, au::Node{std::move(footer)}})},
+      ThemedPanel::Role::Surface, 14.0F);
+  card.set_modifier(au::Modifier{}.width(720.0F));
+  return au::Node{std::move(card)};
+}
+
+/// @brief 校验当前步；全部通过后到达末步或提交。
+void wizard_next(AppState &state) {
+  auto &wizard = state.wizard;
+  wizard.error.set(std::string{});
+  auto values = current_wizard_values(wizard);
+
+  if (wizard.step.get() == 0) {
+    const bool form_ok =
+        wizard.archive_form == nullptr || wizard.archive_form->validate_all();
+    if (!form_ok) {
+      wizard.error.set(std::string{"check the output file"});
+      return;
+    }
+    if (values.inputs.empty()) {
+      wizard.error.set(std::string{"select at least one input"});
+      return;
+    }
+    wizard.step.set(1);
+    return;
+  }
+  if (wizard.step.get() == 1) {
+    auto errors = validate_wizard(values);
+    if (!errors.dict.empty() || !errors.threads.empty() ||
+        !errors.level.empty()) {
+      wizard.error.set(errors.first());
+      return;
+    }
+    wizard.step.set(2);
+    return;
+  }
+  if (wizard.step.get() == 2) {
+    const bool form_ok =
+        wizard.password_form == nullptr || wizard.password_form->validate_all();
+    auto errors = validate_wizard(values);
+    if (!form_ok || !errors.password.empty()) {
+      wizard.error.set(errors.password.empty() ? "check the password fields"
+                                               : errors.password);
+      return;
+    }
+    wizard.step.set(3);
+    return;
+  }
+
+  auto errors = validate_wizard(values);
+  if (!errors.ok()) {
+    wizard.error.set(errors.first());
+    return;
+  }
+  auto job = build_wizard_job(values);
+  if (values.encrypt && !values.password.empty()) {
+    job.password = std::make_shared<az::SecureBuffer>(values.password);
+  }
+  submit(job, state);
+  clear_wizard_secret(wizard);
+  close_wizard(wizard);
+}
+
+/// @brief 打开压缩向导（工具栏 Add / 拖入入口共用）。
+void open_compress_wizard(AppState &state) {
+  if (state.wizard.dialog == nullptr) {
+    return;
+  }
+  state.wizard.step.set(0);
+  state.wizard.error.set(std::string{});
+  auto *dialog = state.wizard.dialog;
+  auto *root = state.wizard.scene_root;
+  // aurora-issue: AI-008 —— show()
+  // 会推焦点作用域，必须等当前点击派发结束再执行。
+  au::detail::post_to_main([dialog, root] {
+    dialog->show();
+    if (root != nullptr) {
+      root->invalidate_subtree_caches();
+      root->mark_needs_layout();
+    }
+  });
+}
+
+/// @brief 构建工具栏：动作入口 + 搜索框（03-gui.md §2 ToolBar）。
+/// @param state Root state（按钮回调写状态）。
+/// @return 工具栏节点。
+[[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
+  auto open_button = au::Button(std::string{"Open"});
+  open_button.set_on_click([&state] {
+    // Real picking uses au::app::open_file once the wizard is wired (TASK.md
+    // T5.4).
+    state.archive.set(std::string{"sample.7z"});
+    state.status.set(std::string{"archive selected -- ready to compress"});
+  });
+
+  auto add_button = au::Button(std::string{"Add"});
+  add_button.set_on_click([&state] { open_compress_wizard(state); });
+
+  auto extract_button = au::Button(std::string{"Extract"});
+  extract_button.set_on_click([&state] {
+    az::JobSpec job;
+    job.action = az::AzAction::Extract;
+    job.archive = state.archive.get();
+    submit(job, state);
+  });
+
+  auto test_button = au::Button(std::string{"Test"});
+  test_button.set_on_click([&state] {
+    state.status.set(std::string{"test archive -- task wiring lands in T5.5"});
+  });
+
+  auto view_button = au::Button(std::string{"View"});
+  view_button.set_on_click([&state] {
+    state.status.set(au::computed([archive = state.archive] {
+                       return "view: " + archive.get();
+                     }).get());
+  });
+
+  auto delete_button = au::Button(std::string{"Delete"});
+  delete_button.set_on_click([&state] {
+    state.status.set(
+        std::string{"delete selected -- enabled after the entry list lands"});
+  });
+
+  auto search = au::TextInput(
+      au::TextInputProps()
+          .set_placeholder(std::string{"Search archive..."})
+          .set_corner_radius(99.0F)
+          .set_padding(au::EdgeInsets{
+              .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+  search.set_modifier(au::Modifier{}.width(236.0F).height(32.0F));
+  // 增量搜索：每次编辑只把词写入状态，真正的过滤在后台线程算，回主线程换表。
+  search.set_on_changed([&state](const std::string &text) {
+    state.query.set(text);
+    refresh_entries_async(state);
+  });
+
+  auto bar = au::ToolBar(
+      {au::Node{std::move(open_button)}, au::Node{std::move(add_button)},
+       au::Node{std::move(extract_button)}, au::Node{std::move(test_button)},
+       au::Node{std::move(view_button)}, au::Node{std::move(delete_button)},
+       au::Node{std::move(search)}});
+  bar.set_bar_height(48.0F);
+  bar.set_gap(8.0F);
+  bar.set_padding(au::EdgeInsets{
+      .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 0.0F});
+  return au::Node{std::move(bar)};
+}
 
 /// @brief 构建左侧导航：收藏 / 最近 / 文件系统树（03-gui.md §2 SideNav）。
 /// @param state Root state（选中节点回写）。
@@ -722,7 +1455,35 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   root.set_main_axis_size(au::MainAxisSize::Max);
   root.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   root.set_modifier(au::Modifier{}.expand());
-  return au::Node{std::move(root)};
+
+  auto dialog = std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.wizard.dialog = dialog.get();
+  dialog->set_content(build_wizard(state));
+
+  // Dialog 必须挂在 OverlayHost 的浮层槽位，不能与基础内容并列塞进 Stack：
+  // 后者的命中/焦点链不认遮罩语义（utest_dialog 的端到端形态即
+  // Host(base)+overlay）。
+  auto host = std::make_shared<au::OverlayHost>(au::Node{std::move(root)});
+  (void)host->add_overlay(au::Node{dialog});
+  host->set_modifier(au::Modifier{}.expand());
+  state.wizard.scene_root = host.get();
+  if (std::getenv("AURORAZIP_GUI_WIZARD_OPEN") != nullptr) {
+    // 手工验收入口：AURORAZIP_GUI_WIZARD_OPEN=1 直接打开向导，
+    // AURORAZIP_GUI_WIZARD_STEP=0..3 定到指定步（默认 0）。正常启动不受影响。
+    if (const char *raw = std::getenv("AURORAZIP_GUI_WIZARD_STEP");
+        raw != nullptr) {
+      const int step = std::atoi(raw);
+      state.wizard.step.set(std::clamp(step, 0, 3));
+    }
+    auto *dialog_ptr = state.wizard.dialog;
+    auto *root_ptr = host.get();
+    dialog_ptr->show();
+    root_ptr->invalidate_subtree_caches();
+    root_ptr->mark_needs_layout();
+    (void)dialog_ptr;
+    (void)root_ptr;
+  }
+  return au::Node{host};
 }
 
 /// @brief 取进程启动时的 UTF-8 命令行（Windows 走宽字符 API，避免 ANSI

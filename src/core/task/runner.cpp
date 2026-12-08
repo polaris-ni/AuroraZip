@@ -243,7 +243,11 @@ auto common_base(const std::vector<std::string> &roots) -> std::string {
     for (const std::string &root : roots) {
         stdfs::path other{root};
         if (stdfs::is_directory(other, ec)) {
-            other = other;
+            // A directory root is itself an entry; its name base is the parent.
+            // Keeping `other` at the directory would intersect base (a parent)
+            // with a child, lifting the base to an empty path and making a
+            // single-directory add never finish (T5.4 regression).
+            other = other.parent_path();
         } else {
             other = other.parent_path();
         }
