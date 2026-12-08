@@ -276,21 +276,16 @@ void submit(const az::JobSpec &job, AppState &state) {
 
 /// @brief Build the widget tree.
 /// @param state Root state captured by the callbacks.
-/// @param body_height 内容区高度（逻辑像素），由窗口逻辑尺寸扣除工具栏/任务条/状态栏得到。
 /// @return Root node.
-[[nodiscard]] auto build_root(AppState &state, float body_height) -> au::Node {
+[[nodiscard]] auto build_root(AppState &state) -> au::Node {
     auto side_nav = build_side_nav(state);
     auto entry_view = build_entry_view(state);
     auto details_pane = build_details_pane(state);
 
-    // 详情面板宽度在 build_details_pane 内固定为 320dp；条目区吃掉剩余宽度。
-
-    // aurora-issue: AI-003 / AI-004 —— Row 固定宽子项被 expand 兄弟压到 0；根 Column
-    // 的 MainAxisSize::Max 也未撑满视口。以下固定高度/纯 Row 只是 T5.2 观察态，不并入 master。
+    // 详情面板固定 288dp，侧栏固定 224dp，条目区吃掉剩余宽度（UI_DESIGN 基准窗口）。
     auto body = au::Row({std::move(side_nav), std::move(entry_view), std::move(details_pane)});
-    body.set_main_axis_size(au::MainAxisSize::Max);
     body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
-    body.set_modifier(au::Modifier{}.height(std::max(240.0F, body_height)));
+    body.set_modifier(au::Modifier{}.expand());
 
     auto root = au::Column({build_tool_bar(state), std::move(body), build_task_dock(state),
                             build_status_bar(state)});
@@ -392,8 +387,7 @@ auto main(int argc, char **argv) -> int {
 
     au::WindowOptions options;
     options.title = az::kProduct;
-    // aurora-issue: AI-002 —— WindowOptions 只按物理像素收尺寸，且创建前取不到真实 DPI。
-    // 这里在窗口创建后用平台 DPI 重算并 set_size，待框架提供逻辑尺寸入口后移除。
+    // 逻辑 dp：后端按落位显示器的 DPI 换算物理像素，并在建窗期按工作区裁剪。
     options.size = au::Size{.width = 1180.0F, .height = 760.0F};
     auto window = azgui::create_main_window(options);
     if (!window) {
@@ -402,31 +396,7 @@ auto main(int argc, char **argv) -> int {
     auto main_window = std::move(window.value());
     main_window->set_theme_style(azgui::pinned_theme_style());
 
-    float dpi_scale = main_window->surface().scale_factor();
-#ifdef _WIN32
-    if (const auto handle = static_cast<HWND>(main_window->surface().native_handle()); handle != nullptr) {
-        const UINT dpi = GetDpiForWindow(handle);
-        if (dpi > 0) {
-            dpi_scale = static_cast<float>(dpi) / 96.0F;
-        }
-    }
-#endif
-    if (!(dpi_scale > 0.0F)) {
-        dpi_scale = 1.0F;
-    }
-    const au::Display display = au::app::primary_display();
-    float logical_width = 1180.0F * dpi_scale;
-    float logical_height = 760.0F * dpi_scale;
-    if (display.work_area.size.width > 0.0F) {
-        logical_width = std::min(logical_width, display.work_area.size.width - 32.0F);
-    }
-    if (display.work_area.size.height > 0.0F) {
-        logical_height = std::min(logical_height, display.work_area.size.height - 64.0F);
-    }
-    main_window->surface().set_size(
-        au::Size{.width = std::max(640.0F, logical_width), .height = std::max(480.0F, logical_height)});
-    const float viewport_height = std::max(480.0F, logical_height) / dpi_scale;
-    au::Node root{au::ThemeProvider{theme, azgui::build_root(state, viewport_height - 120.0F)}};
+    au::Node root{au::ThemeProvider{theme, azgui::build_root(state)}};
 
     au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
 
