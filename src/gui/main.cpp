@@ -6,6 +6,8 @@
 /// logic lives here; user intent is compiled into a JobSpec and submitted through
 /// the azapi C ABI exactly like the CLI does (invariant I-2).
 
+#include <array>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,6 +48,8 @@ struct AppState {
     au::State<std::string> status{std::string{"No archive selected."}};
     au::State<std::string> archive{std::string{"sample.7z"}};
     au::State<int> submissions{0};
+    /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
+    au::State<std::string> selected_nav{std::string{"Favorites"}};
     /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5 接任务中心）。
     bool task_running = false;
 };
@@ -89,21 +93,19 @@ void submit(const az::JobSpec &job, AppState &state) {
     return au::Node{std::move(view)};
 }
 
-/// @brief Build the widget tree.
-/// @param state Root state captured by the callbacks.
-/// @return Root node.
-[[nodiscard]] auto build_root(AppState &state) -> au::Node {
-    auto banner = au::Text(std::string{az::build_banner()});
-
-    auto open_button = au::Button(std::string{"Select archive..."});
+/// @brief 构建工具栏：动作入口 + 搜索框（03-gui.md §2 ToolBar）。
+/// @param state Root state（按钮回调写状态）。
+/// @return 工具栏节点。
+[[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
+    auto open_button = au::Button(std::string{"Open"});
     open_button.set_on_click([&state] {
         // Real picking uses au::app::open_file once the wizard is wired (TASK.md T5.4).
         state.archive.set(std::string{"sample.7z"});
         state.status.set(std::string{"archive selected -- ready to compress"});
     });
 
-    auto compress_button = au::Button(std::string{"Compress"});
-    compress_button.set_on_click([&state] {
+    auto add_button = au::Button(std::string{"Add"});
+    add_button.set_on_click([&state] {
         az::JobSpec job;
         job.action = az::AzAction::Add;
         job.archive = state.archive.get();
@@ -119,19 +121,183 @@ void submit(const az::JobSpec &job, AppState &state) {
         submit(job, state);
     });
 
-    // Placeholder for the virtual entry list: the real one is LazyList-backed so a
-    // 100k-entry archive stays smooth (codespec/specification/03 §3 AZ-GUI-02).
-    auto list_hint = au::Text(std::string{"Archive contents (virtual list placeholder)"});
-    auto counter = au::Text(std::string{"Submissions: 0"});
+    auto test_button = au::Button(std::string{"Test"});
+    test_button.set_on_click([&state] {
+        state.status.set(std::string{"test archive -- task wiring lands in T5.5"});
+    });
 
-    return au::Node{au::Column({
-        au::Node{std::move(banner)},
-        au::Node{au::Row({au::Node{std::move(open_button)}, au::Node{std::move(compress_button)},
-                          au::Node{std::move(extract_button)}})},
-        au::Node{std::move(list_hint)},
-        status_label(state),
-        au::Node{std::move(counter)},
-    })};
+    auto view_button = au::Button(std::string{"View"});
+    view_button.set_on_click([&state] {
+        state.status.set(au::computed([archive = state.archive] {
+            return "view: " + archive.get();
+        }).get());
+    });
+
+    auto delete_button = au::Button(std::string{"Delete"});
+    delete_button.set_on_click([&state] {
+        state.status.set(std::string{"delete selected -- enabled after the entry list lands"});
+    });
+
+    auto search = au::TextInput(au::TextInputProps().set_placeholder(std::string{"Search archive..."}));
+    search.set_modifier(au::Modifier{}.width(260.0F));
+
+    auto bar = au::ToolBar({au::Node{std::move(open_button)}, au::Node{std::move(add_button)},
+                            au::Node{std::move(extract_button)}, au::Node{std::move(test_button)},
+                            au::Node{std::move(view_button)}, au::Node{std::move(delete_button)},
+                            au::Node{std::move(search)}});
+    return au::Node{std::move(bar)};
+}
+
+/// @brief 构建左侧导航：收藏 / 最近 / 文件系统树（03-gui.md §2 SideNav）。
+/// @param state Root state（选中节点回写）。
+/// @return 侧栏节点。
+[[nodiscard]] auto build_side_nav(AppState &state) -> au::Node {
+    auto tree = std::make_shared<au::TreeView>(std::vector<au::TreeItem>{
+        au::TreeItem{.label = "Favorites",
+                     .children = {au::TreeItem{.label = "Documents"}, au::TreeItem{.label = "Projects"}},
+                     .expanded = true},
+        au::TreeItem{.label = "Recent",
+                     .children = {au::TreeItem{.label = "budget-2026.xlsx"},
+                                  au::TreeItem{.label = "aurora-build.zip"}},
+                     .expanded = true},
+        au::TreeItem{.label = "This PC",
+                     .children = {au::TreeItem{.label = "Local Disk (C:)"},
+                                  au::TreeItem{.label = "Data (D:)"}},
+                     .expanded = true},
+    });
+    tree->set_on_select([&state, raw = tree.get()](int row) { state.selected_nav.set(raw->visible_label(row)); });
+    tree->set_modifier(au::Modifier{}.expand());
+
+    auto header = au::Text(au::TextProps().set_content(std::string{"Navigation"}).set_font_size(13.0F));
+    auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(tree)}});
+    column.set_modifier(au::Modifier{}.width(220.0F).padding(12.0F));
+    return au::Node{std::move(column)};
+}
+
+/// @brief 条目行（名称/大小/压缩后/修改时间/属性）。
+[[nodiscard]] auto entry_row(const std::vector<std::string> &cells) -> au::Node {
+    const std::array<float, 5> widths{320.0F, 90.0F, 90.0F, 150.0F, 70.0F};
+    std::vector<au::Node> children;
+    children.reserve(cells.size());
+    for (std::size_t i = 0; i < cells.size() && i < widths.size(); ++i) {
+        au::Text cell(au::TextProps().set_content(cells[i]).set_font_size(13.0F));
+        cell.set_modifier(au::Modifier{}.width(widths[i]));
+        children.emplace_back(std::move(cell));
+    }
+    au::Row row(std::move(children));
+    row.set_modifier(au::Modifier{}.height(28.0F));
+    return au::Node{std::move(row)};
+}
+
+/// @brief 构建条目区：表头 + 虚拟列表占位（T5.3 接真实枚举数据）。
+/// @param state Root state（表头显示当前档案）。
+/// @return 条目区节点。
+[[nodiscard]] auto build_entry_view(AppState &state) -> au::Node {
+    auto title = au::Text(au::TextProps()
+                              .set_content(au::computed([archive = state.archive] {
+                                  return au::LocalizedString{"Archive: " + archive.get()};
+                              }))
+                              .set_font_size(15.0F));
+
+    auto header = entry_row({"Name", "Size", "Packed", "Modified", "Attr"});
+    const std::vector<std::vector<std::string>> rows{
+        {"docs/", "--", "--", "2026-12-08 09:10", "D"},
+        {"docs/readme.md", "4.1 KB", "1.8 KB", "2026-12-08 09:10", "A"},
+        {"docs/report.pdf", "1.2 MB", "480 KB", "2026-12-08 10:22", "A"},
+        {"assets/", "--", "--", "2026-12-07 18:04", "D"},
+        {"assets/logo.png", "32.4 KB", "31.9 KB", "2026-12-07 18:04", "A"},
+    };
+    auto list = au::LazyList(static_cast<int>(rows.size()), [rows](int index) -> au::Node {
+        return entry_row(rows[static_cast<std::size_t>(index)]);
+    }, 28.0F);
+    list.set_modifier(au::Modifier{}.expand());
+
+    auto column = au::Column({au::Node{std::move(title)}, header, au::Node{std::move(list)}});
+    column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+    column.set_modifier(au::Modifier{}.expand().padding(12.0F));
+    return au::Node{std::move(column)};
+}
+
+/// @brief 构建详情面板：选中节点 / 条目属性占位（03-gui.md §2 DetailsPane）。
+/// @param state Root state（标题跟随侧栏选中）。
+/// @return 详情面板节点。
+[[nodiscard]] auto build_details_pane(AppState &state) -> au::Node {
+    auto heading = au::Text(au::TextProps()
+                                .set_content(au::computed([nav = state.selected_nav] {
+                                    return au::LocalizedString{"Details · " + nav.get()};
+                                }))
+                                .set_font_size(15.0F));
+    auto hint = au::Text(au::TextProps()
+                             .set_content(std::string{"Select an archive entry to inspect its properties."})
+                             .set_font_size(13.0F));
+    auto field_name = au::Text(au::TextProps().set_content(std::string{"Name"}).set_font_size(12.0F));
+    auto field_value = au::Text(au::TextProps().set_content(std::string{"readme.md"}).set_font_size(13.0F));
+    auto path = au::Text(au::TextProps().set_content(std::string{"Path: docs/readme.md"}).set_font_size(12.0F));
+    auto size = au::Text(au::TextProps().set_content(std::string{"Size: 4.1 KB (1.8 KB packed)"}).set_font_size(12.0F));
+    auto method = au::Text(au::TextProps().set_content(std::string{"Method: Deflate64"}).set_font_size(12.0F));
+    auto modified =
+        au::Text(au::TextProps().set_content(std::string{"Modified: 2026-12-08 09:10"}).set_font_size(12.0F));
+
+    auto column = au::Column({au::Node{std::move(heading)},
+                              au::Node{std::move(hint)},
+                              au::Node{au::Divider{}},
+                              au::Node{std::move(field_name)},
+                              au::Node{std::move(field_value)},
+                              au::Node{std::move(path)},
+                              au::Node{std::move(size)},
+                              au::Node{std::move(method)},
+                              au::Node{std::move(modified)}});
+    column.set_modifier(au::Modifier{}.expand().padding(12.0F));
+    return au::Node{std::move(column)};
+}
+
+/// @brief 构建任务中心占位条（T5.5 接 TaskDock 真数据）。
+/// @return 任务条节点。
+[[nodiscard]] auto build_task_dock(AppState &state) -> au::Node {
+    auto task_text = au::Text(au::TextProps()
+                                  .set_content(au::computed([submissions = state.submissions] {
+                                      return au::LocalizedString{"Task dock · active: 0 · submitted: " +
+                                                                 std::to_string(submissions.get())};
+                                  }))
+                                  .set_font_size(12.0F));
+    auto row = au::Row({au::Node{std::move(task_text)}});
+    row.set_modifier(au::Modifier{}.height(30.0F).padding(12.0F));
+    return au::Node{std::move(row)};
+}
+
+/// @brief 构建状态栏：状态文本 + 版本号（03-gui.md §2 StatusBar）。
+/// @param state Root state。
+/// @return 状态栏节点。
+[[nodiscard]] auto build_status_bar(AppState &state) -> au::Node {
+    auto version = au::Text(au::TextProps().set_content(std::string{az::build_banner()}).set_font_size(11.0F));
+    auto bar = au::StatusBar({status_label(state), au::Node{std::move(version)}});
+    return au::Node{std::move(bar)};
+}
+
+/// @brief Build the widget tree.
+/// @param state Root state captured by the callbacks.
+/// @return Root node.
+[[nodiscard]] auto build_root(AppState &state) -> au::Node {
+    auto side_nav = build_side_nav(state);
+    auto entry_view = build_entry_view(state);
+    auto details_pane = build_details_pane(state);
+
+    au::Splitter body_split(au::SplitterOrientation::Horizontal, std::move(entry_view), std::move(details_pane),
+                            0.70F);
+    body_split.set_min_sizes(320.0F, 240.0F);
+    body_split.set_modifier(au::Modifier{}.expand());
+
+    auto body = au::Row({std::move(side_nav), au::Node{std::move(body_split)}});
+    body.set_main_axis_size(au::MainAxisSize::Max);
+    body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+    body.set_modifier(au::Modifier{}.expand());
+
+    auto root = au::Column({build_tool_bar(state), std::move(body), build_task_dock(state),
+                            build_status_bar(state)});
+    root.set_main_axis_size(au::MainAxisSize::Max);
+    root.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+    root.set_modifier(au::Modifier{}.expand());
+    return au::Node{std::move(root)};
 }
 
 /// @brief 取进程启动时的 UTF-8 命令行（Windows 走宽字符 API，避免 ANSI 代码页截断）。
@@ -227,7 +393,19 @@ auto main(int argc, char **argv) -> int {
 
     au::WindowOptions options;
     options.title = az::kProduct;
-    options.size = au::Size{.width = 1180.0F, .height = 760.0F};
+    // WindowOptions 的尺寸是物理像素；设计稿按 1180x760 逻辑像素给，因此按主屏 DPI 放大，
+    // 并在工作区内收口，避免高 DPI 机器上窗口超出屏幕（本机 150% 即为典型）。
+    const au::Display display = au::app::primary_display();
+    const float scale = display.scale_factor > 0.0F ? display.scale_factor : 1.0F;
+    float width = 1180.0F * scale;
+    float height = 760.0F * scale;
+    if (display.work_area.size.width > 0.0F) {
+        width = std::min(width, display.work_area.size.width - 32.0F);
+    }
+    if (display.work_area.size.height > 0.0F) {
+        height = std::min(height, display.work_area.size.height - 64.0F);
+    }
+    options.size = au::Size{.width = std::max(640.0F, width), .height = std::max(480.0F, height)};
     auto window = azgui::create_main_window(options);
     if (!window) {
         return 1;
