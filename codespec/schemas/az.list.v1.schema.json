@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aurorazip.local/schemas/az.list.v1.schema.json",
+  "title": "az.list.v1",
+  "description": "Structured output of `aurorazip -l --json` (FR-CLI-06).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "archive", "count", "entries"],
+  "properties": {
+    "schema": {"const": "az.list.v1"},
+    "archive": {"type": "string"},
+    "count": {"type": "integer", "minimum": 0},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "size", "kind"],
+        "properties": {
+          "path": {"type": "string"},
+          "size": {"type": "integer"},
+          "kind": {"type": "string", "enum": ["file", "directory", "symlink", "other"]}
+        }
+      }
+    }
+  }
+}

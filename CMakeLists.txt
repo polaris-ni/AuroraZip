@@ -170,7 +170,8 @@ target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
 # The CLI declaration table lives in its own target so the table itself can be
 # validated/tested without launching the process (TASK.md T4.1).
-add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp src/cli/credentials.cpp)
+add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp src/cli/credentials.cpp src/cli/listfiles.cpp
+                          src/cli/progress.cpp src/cli/stdin_stage.cpp)
 target_include_directories(az_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
 target_link_libraries(az_cli PUBLIC az_core az_aurora_interface)
 az_setup_aurora_consumer(az_cli)
@@ -457,6 +458,19 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_cli PRIVATE az_cli)
     az_setup_aurora_consumer(utest_cli)
     add_test(NAME utest_cli COMMAND utest_cli)
+
+    # FR-CLI-06: the three structured outputs are validated against the versioned
+    # schemas by a spawned CLI, so banner/progress leakage onto stdout also fails.
+    if (AZ_PYTHON)
+        add_test(NAME check_cli_json
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_json.py"
+                         "$<TARGET_FILE:azcli>")
+        set_tests_properties(check_cli_json PROPERTIES DEPENDS "utest_cli;azcli")
+        add_test(NAME check_cli_streams
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_streams.py"
+                         "$<TARGET_FILE:azcli>")
+        set_tests_properties(check_cli_streams PROPERTIES DEPENDS "utest_cli;azcli")
+    endif ()
 
     add_executable(utest_exit tests/utest_exit.cpp)
     target_link_libraries(utest_exit PRIVATE az_core)

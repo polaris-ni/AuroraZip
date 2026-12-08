@@ -48,6 +48,8 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 | `--progress none|bar` | 默认 tty 检测：非 tty 自动 none（CI 无污染，FR-CLI-07） |
 | Unicode | Win 控制台 `SetConsoleOutputCP(CP_UTF8)` + UTF-8 argv 重取（`GetCommandLineW`→自转），中文文件名回显正确（FR-CLI-09） |
 
+**落地形态（T4.5）**：`src/cli/listfiles.cpp` 在 `to_jobspec` 之后、JSON 序列化之前把以 `@` 开头的输入展开一层（列表文件内的 `@` 视为字面路径，避免递归）；`src/cli/stdin_stage.cpp` 把 `--stdin` 分块写入唯一临时文件，`runner` 的 `collect_inputs()` 将该条目重命名为档案主干（`out.zip` → `out`），仅 `-a` 接受且不得再给位置输入。`--stdout` 由 `runner` 的 `run_extract_stdout` 直接流式写标准输出，要求档案恰好一个普通文件条目（单流 gz/zst 或单文件 tar/zip），多条目返回 7；CLI 在任务前把 stdout 切到二进制并抑制 banner 与摘要。`--json` 仅 `-l/-t/-i`，由 `runner` 手写 `az.list.v1` / `az.test.v1` / `az.info.v1`，schema 存于 `codespec/schemas/`，`tools/check_cli_json.py` 逐动作 spawn 校验“stdout 仅一行合法 JSON”。`--progress` 的 `auto` 以 stderr 是否 tty 决定 none/bar；`bar` 是 24 列文本条（100 ms 节流）写 stderr；`--log` 与进度共用 `az_event_cb`，`az_task_start` 已把引擎 `EventStream` 桥接回 C 回调，事件逐条落 logger。
+
 ## 5 退出码与错误映射（FR-CLI-03 / 表 6-3）
 
 | 退出码 | 触发源 |

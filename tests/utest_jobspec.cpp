@@ -158,6 +158,18 @@ void test_enum_values() {
                               "unknown preset is rejected by validate()");
     expect_bad_after_validate(R"({"schema":"az.jobspec.v1","action":"list","progress":"spinner"})",
                               "unknown progress mode is rejected by validate()");
+    expect_bad_after_validate(
+        R"({"schema":"az.jobspec.v1","action":"add","archive":"a.zip","inputs":["x.txt"],"json":true})",
+        "--json on add is rejected by validate()");
+    expect_bad_after_validate(
+        R"({"schema":"az.jobspec.v1","action":"list","archive":"a.zip","json":true,"stdout":true})",
+        "--json with --stdout is rejected by validate()");
+    expect_bad_after_validate(
+        R"({"schema":"az.jobspec.v1","action":"list","archive":"a.zip","stdin":true})",
+        "--stdin outside add is rejected by validate()");
+    expect_bad_after_validate(
+        R"({"schema":"az.jobspec.v1","action":"add","archive":"a.zip","inputs":["x.txt"],"stdout":true})",
+        "--stdout outside extract is rejected by validate()");
 }
 
 void test_validation_still_applies() {

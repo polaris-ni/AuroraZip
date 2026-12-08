@@ -21,15 +21,24 @@
 #include <string_view>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "aurora/cli/args.h"
 #include "aurora/cli/command.h"
 
 #include "az/az_api.h"
 #include "az/crypto/password.h"
+#include "az/exit_map.h"
 #include "az/jobspec.h"
 #include "spec.h"
 #include "rules.h"
 #include "credentials.h"
+#include "listfiles.h"
+#include "progress.h"
+#include "stdin_stage.h"
 #include "az/logger.h"
 #include "az/version.h"
 
@@ -263,6 +272,36 @@ auto real_main(int argc, char **argv) -> int {
 
     az::JobSpec job;
     to_jobspec(invocation.value(), job);
+    if (auto expanded = az::cli::expand_listfiles(job.inputs); !expanded) {
+        std::fprintf(stderr, "%s: %s\n", az::kCliCommand, expanded.error().message.c_str());
+        return static_cast<int>(az::exit_for(expanded.error()));
+    }
+
+    // `--stdin` stages the byte stream once; the engine still sees a normal file input,
+    // and collect_inputs() renames the single entry after the archive stem.
+    az::cli::StagedStdin stdin_stage;
+    if (job.use_stdin) {
+        if (job.action != az::AzAction::Add || !job.inputs.empty()) {
+            std::fprintf(stderr, "%s: --stdin takes no extra inputs and is only available for -a\n",
+                         az::kCliCommand);
+            return static_cast<int>(az::AzExit::CommandLine);
+        }
+        std::string stage_error;
+        if (!stdin_stage.stage(stage_error)) {
+            std::fprintf(stderr, "%s: %s\n", az::kCliCommand, stage_error.c_str());
+            return static_cast<int>(az::AzExit::Fatal);
+        }
+        job.inputs = {stdin_stage.path()};
+        job.recursive = false;
+    }
+#ifdef _WIN32
+    if (job.use_stdin) {
+        _setmode(_fileno(stdin), _O_BINARY);
+    }
+    if (job.use_stdout) {
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
 
     // Engine log channel (codespec/ARCHITECTURE.md §6): -v raises verbosity,
     // --log=<file> tees an append-mode file sink for this run.
@@ -273,14 +312,14 @@ auto real_main(int argc, char **argv) -> int {
         }
     }
     az::log::Logger::instance().set_min_level(job.verbosity >= 2 ? az::log::Level::Debug
-                                           : job.verbosity == 1 ? az::log::Level::Info
-                                                                : az::log::Level::Warn);
+                                           : (job.verbosity == 1 || !job.log_path.empty()) ? az::log::Level::Info
+                                                                                         : az::log::Level::Warn);
     az::log::Logger::instance().write(az::log::Level::Info, az::log::Channel::Task,
                                       std::string{"cli start action="} +
                                           az::JobSpec::action_name(job.action) +
                                           " archive=" + job.archive);
 
-    if (!job.quiet) {
+    if (!job.quiet && !job.json_output && !job.use_stdout) {
         std::printf("%s\n", az::build_banner().c_str());
     }
 
@@ -314,14 +353,21 @@ auto real_main(int argc, char **argv) -> int {
             return static_cast<int>(attached);
         }
     }
-    const az_status started = az_task_start(task, nullptr, nullptr, &detail);
+    const bool progress_bar =
+        !job.quiet && !job.json_output &&
+        (job.progress == "bar" || (job.progress == "auto" && az::cli::stderr_is_terminal()));
+    az::cli::ProgressReporter reporter(progress_bar, !job.log_path.empty());
+
+    const az_status started = az_task_start(task, &az::cli::ProgressReporter::on_event, &reporter, &detail);
     if (started != AZ_OK) {
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand,
                      detail.message != nullptr ? detail.message : "task could not start");
         az_task_free(task);
+        reporter.finish();
         return static_cast<int>(started);
     }
     const az_status status = az_task_wait(task, 0, &detail);
+    reporter.finish();
     if (status != AZ_OK) {
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand, detail.message != nullptr ? detail.message : "task failed");
         if (detail.suggestion != nullptr && detail.suggestion[0] != '\0') {

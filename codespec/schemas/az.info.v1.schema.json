@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aurorazip.local/schemas/az.info.v1.schema.json",
+  "title": "az.info.v1",
+  "description": "Structured output of `aurorazip -i --json` (FR-CLI-06).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "archive", "format", "file_size", "entries", "comment", "solid", "encrypted_names", "volumes", "truncated"],
+  "properties": {
+    "schema": {"const": "az.info.v1"},
+    "archive": {"type": "string"},
+    "format": {"type": "string"},
+    "file_size": {"type": "integer"},
+    "entries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "files", "directories", "links", "others"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "files": {"type": "integer", "minimum": 0},
+        "directories": {"type": "integer", "minimum": 0},
+        "links": {"type": "integer", "minimum": 0},
+        "others": {"type": "integer", "minimum": 0}
+      }
+    },
+    "comment": {"type": "string"},
+    "solid": {"type": "boolean"},
+    "encrypted_names": {"type": "boolean"},
+    "volumes": {"type": "boolean"},
+    "truncated": {"type": "boolean"}
+  }
+}

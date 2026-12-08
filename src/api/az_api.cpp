@@ -136,6 +136,7 @@ struct az_task_s {
     az::extract::Control control;
     std::unique_ptr<az::EventStream> events;
     std::unique_ptr<az::interact::Gate> gate;
+    az::EventStream::Subscription subscription;
     std::thread worker;
 
     az_event_cb callback = nullptr;
@@ -295,6 +296,7 @@ az_status az_task_start(az_task task, az_event_cb cb, void *user, az_error_info 
     }
     std::unique_ptr<az::EventStream> events;
     std::unique_ptr<az::interact::Gate> gate;
+    az::EventStream::Subscription subscription;
     try {
         events = std::make_unique<az::EventStream>();
         // A host with no callback cannot answer a prompt; give it a finite fallback so
@@ -302,6 +304,14 @@ az_status az_task_start(az_task task, az_event_cb cb, void *user, az_error_info 
         const std::chrono::milliseconds timeout =
             (cb == nullptr) ? std::chrono::milliseconds{3000} : std::chrono::milliseconds{0};
         gate = std::make_unique<az::interact::Gate>(events.get(), task->id, timeout);
+        // Bridge the engine's EventStream to the C callback. Terminal kinds are
+        // reserved for Task::finish(), which owns the final status and error.
+        subscription = events->subscribe([task](const az::AzEvent &event) {
+            if (event.kind == az::AzEventKind::Finished || event.kind == az::AzEventKind::Cancelled) {
+                return;
+            }
+            task->emit(event);
+        });
     } catch (const std::bad_alloc &) {
         fill(err_out, az::make_error(az::AzErrorCode::OutOfMemory, "cannot allocate task services"));
         return AZ_OUT_OF_MEMORY;
@@ -314,6 +324,7 @@ az_status az_task_start(az_task task, az_event_cb cb, void *user, az_error_info 
         }
         task->events = std::move(events);
         task->gate = std::move(gate);
+        task->subscription = std::move(subscription);
         task->callback = cb;
         task->user = user;
         task->started = true;

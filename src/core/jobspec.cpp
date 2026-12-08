@@ -694,6 +694,22 @@ auto JobSpec::validate() const -> Result<void> {
         return Result<void>::failure(
             make_error(AzErrorCode::CliOptionConflict, "--stdin and --stdout cannot both be set"));
     }
+    if (use_stdin && action != AzAction::Add) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::CliOptionConflict, "--stdin is only available for -a/--add"));
+    }
+    if (use_stdout && action != AzAction::Extract && action != AzAction::ExtractFlat) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::CliOptionConflict, "--stdout is only available for -x/-e"));
+    }
+    if (json_output && action != AzAction::List && action != AzAction::Test && action != AzAction::Info) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::CliOptionConflict, "--json is only available for -l, -t and -i"));
+    }
+    if (json_output && (use_stdin || use_stdout)) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::CliOptionConflict, "--json cannot be combined with --stdin/--stdout"));
+    }
     return Result<void>::success();
 }
 

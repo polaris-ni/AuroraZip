@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aurorazip.local/schemas/az.test.v1.schema.json",
+  "title": "az.test.v1",
+  "description": "Structured output of `aurorazip -t --json` (FR-CLI-06).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "archive", "entries", "checked", "unchecksummed", "bytes", "ok", "failures"],
+  "properties": {
+    "schema": {"const": "az.test.v1"},
+    "archive": {"type": "string"},
+    "entries": {"type": "integer", "minimum": 0},
+    "checked": {"type": "integer", "minimum": 0},
+    "unchecksummed": {"type": "integer", "minimum": 0},
+    "bytes": {"type": "integer", "minimum": 0},
+    "ok": {"type": "boolean"},
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "entry", "message"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "entry": {"type": "string"},
+          "message": {"type": "string"}
+        }
+      }
+    }
+  }
+}

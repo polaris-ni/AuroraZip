@@ -122,6 +122,7 @@ void test_handle_lifecycle() {
 struct EventLog {
     std::atomic<int> started{0};
     std::atomic<int> finished{0};
+    std::atomic<int> progress{0};
     std::atomic<int> events{0};
 };
 
@@ -130,6 +131,9 @@ void on_event(const az_event_info *event, void *user) {
     expect(event != nullptr && event->struct_size == sizeof(az_event_info), "event carries its size");
     if (event->kind == AZ_EVENT_STARTED) {
         log->started.fetch_add(1);
+    }
+    if (event->kind == AZ_EVENT_PROGRESS) {
+        log->progress.fetch_add(1);
     }
     if (event->kind == AZ_EVENT_FINISHED) {
         log->finished.fetch_add(1);
@@ -174,6 +178,21 @@ void test_execute_add_and_list() {
         auto detail = error_record();
         expect(az_task_wait(task, 5000, &detail) == AZ_OK, "list job completes");
         expect(list_log.events.load() >= 2, "list job emits lifecycle events");
+        az_task_free(task);
+    }
+
+    az::JobSpec check;
+    check.action = az::AzAction::Test;
+    check.archive = archive.string();
+    EventLog check_log;
+    submission = AZ_FATAL;
+    task = az_job_execute(check.to_json().c_str(), on_event, &check_log, &submission);
+    expect(task != nullptr && submission == AZ_OK, "execute accepts a test job");
+    if (task != nullptr) {
+        auto detail = error_record();
+        expect(az_task_wait(task, 5000, &detail) == AZ_OK, "test job completes");
+        expect(check_log.progress.load() >= 1, "engine progress reaches the C callback");
+        expect(check_log.finished.load() == 1, "the terminal event arrives exactly once");
         az_task_free(task);
     }
 }

@@ -47,6 +47,113 @@ auto cancel_requested(const task::Hooks &hooks) -> bool {
     return state == extract::Control::State::Cancelling || state == extract::Control::State::Cancelled;
 }
 
+/// @brief Append one JSON string literal; control bytes are escaped, UTF-8 passes through.
+auto json_string(std::string &out, std::string_view text) -> void {
+    out.push_back('"');
+    for (const unsigned char ch : text) {
+        switch (ch) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (ch < 0x20) {
+                    char buffer[7] = {};
+                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", ch);
+                    out += buffer;
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+}
+
+auto entry_kind_name(format::EntryKind kind) -> const char * {
+    switch (kind) {
+        case format::EntryKind::File:
+            return "file";
+        case format::EntryKind::Directory:
+            return "directory";
+        case format::EntryKind::Symlink:
+            return "symlink";
+        default:
+            return "other";
+    }
+}
+
+auto list_json(const JobSpec &job, const std::vector<format::EntryInfo> &entries) -> std::string {
+    std::string out = "{\"schema\":\"az.list.v1\",\"archive\":";
+    json_string(out, job.archive);
+    out += ",\"count\":" + std::to_string(entries.size()) + ",\"entries\":[";
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (i != 0) {
+            out.push_back(',');
+        }
+        out += "{\"path\":";
+        json_string(out, entries[i].path);
+        out += ",\"size\":" + std::to_string(entries[i].size) + ",\"kind\":\"" + entry_kind_name(entries[i].kind) + "\"}";
+    }
+    out += "]}";
+    return out;
+}
+
+auto test_json(const JobSpec &job, const tools::TestReport &report) -> std::string {
+    std::string out = "{\"schema\":\"az.test.v1\",\"archive\":";
+    json_string(out, job.archive);
+    out += ",\"entries\":" + std::to_string(report.entries) + ",\"checked\":" + std::to_string(report.checked) +
+           ",\"unchecksummed\":" + std::to_string(report.unchecksummed) + ",\"bytes\":" + std::to_string(report.bytes) +
+           ",\"ok\":" + (report.ok() ? "true" : "false") + ",\"failures\":[";
+    for (std::size_t i = 0; i < report.failures.size(); ++i) {
+        if (i != 0) {
+            out.push_back(',');
+        }
+        const auto &failure = report.failures[i];
+        out += "{\"index\":" + std::to_string(failure.index) + ",\"entry\":";
+        json_string(out, failure.entry);
+        out += ",\"message\":";
+        json_string(out, failure.message);
+        out.push_back('}');
+    }
+    out += "]}";
+    return out;
+}
+
+auto info_json(const JobSpec &job, const tools::Info &info) -> std::string {
+    std::string out = "{\"schema\":\"az.info.v1\",\"archive\":";
+    json_string(out, job.archive);
+    out += ",\"format\":\"" + std::string{format::slug(info.format)} + "\",\"file_size\":" +
+           std::to_string(info.file_size) + ",\"entries\":{\"total\":" + std::to_string(info.entries.total()) +
+           ",\"files\":" + std::to_string(info.entries.files) +
+           ",\"directories\":" + std::to_string(info.entries.directories) +
+           ",\"links\":" + std::to_string(info.entries.links) +
+           ",\"others\":" + std::to_string(info.entries.others) + "},\"comment\":";
+    json_string(out, info.meta.comment);
+    out += ",\"solid\":" + std::string{info.meta.solid ? "true" : "false"} +
+           ",\"encrypted_names\":" + std::string{info.meta.encrypted_names ? "true" : "false"} +
+           ",\"volumes\":" + std::string{info.meta.volumes ? "true" : "false"} +
+           ",\"truncated\":" + std::string{info.meta.truncated ? "true" : "false"} + "}";
+    return out;
+}
+
 /// @brief Resolve `--format`; empty means infer from the archive.
 auto job_format(const JobSpec &job, format::Format &out) -> Result<void> {
     out = format::Format::Unknown;
@@ -182,6 +289,16 @@ auto collect_inputs(const JobSpec &job, std::vector<update::Input> &out) -> Resu
         input.link_target = entry.link_target;
         out.push_back(std::move(input));
     }
+    if (job.use_stdin) {
+        if (out.size() != 1) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "--stdin needs exactly one staged stream"));
+        }
+        stdfs::path name{job.archive};
+        name = name.filename();
+        name.replace_extension();
+        out.front().name = io::to_utf8(name);
+    }
     return Result<void>::success();
 }
 
@@ -231,6 +348,64 @@ auto run_update(const JobSpec &job, AzExit &exit_out) -> Result<void> {
     std::printf("updated %s: added=%zu replaced=%zu kept=%zu removed=%zu bytes=%llu\n", job.archive.c_str(),
                 applied.value().added, applied.value().replaced, applied.value().kept, applied.value().removed,
                 static_cast<unsigned long long>(applied.value().bytes_written));
+    exit_out = AzExit::Ok;
+    return Result<void>::success();
+}
+
+/// @brief `--stdout`: write the payload of a single-file archive to stdout (02 §4).
+///
+/// Names cannot travel through a byte pipe, so this deliberately accepts only an
+/// archive with exactly one regular-file entry (a `.gz`/`.zst` stream or a one-file
+/// tar/zip). Anything else is a usage conflict rather than a silent concatenation.
+auto run_extract_stdout(const JobSpec &job, AzExit &exit_out) -> Result<void> {
+    format::Format format = format::Format::Unknown;
+    if (auto resolved = job_format(job, format); !resolved) {
+        exit_out = exit_for(resolved.error());
+        return resolved;
+    }
+    auto opened = io::open_archive(job.archive, format, 0, false, job.password.get());
+    if (!opened) {
+        exit_out = exit_for(opened.error());
+        return Result<void>::failure(opened.error());
+    }
+    auto entries = opened.value().reader->list();
+    if (!entries) {
+        exit_out = exit_for(entries.error());
+        return Result<void>::failure(entries.error());
+    }
+    if (entries.value().size() != 1 || entries.value().front().kind != format::EntryKind::File) {
+        exit_out = AzExit::CommandLine;
+        return Result<void>::failure(make_error(
+            AzErrorCode::CliOptionConflict, "--stdout needs an archive with exactly one file entry",
+            "select another archive or extract to a directory"));
+    }
+    auto sink = opened.value().reader->open_entry(0, job.password.get());
+    if (!sink) {
+        exit_out = exit_for(sink.error());
+        return Result<void>::failure(sink.error());
+    }
+    std::uint8_t buffer[64 * 1024];
+    for (;;) {
+        std::size_t got = 0;
+        auto read = sink.value()->read(buffer, sizeof(buffer), got);
+        if (!read) {
+            exit_out = exit_for(read.error());
+            return read;
+        }
+        if (got == 0) {
+            break;
+        }
+        if (std::fwrite(buffer, 1, got, stdout) != got) {
+            exit_out = AzExit::Fatal;
+            return Result<void>::failure(
+                make_error(AzErrorCode::IoDiskFull, "cannot write the entry payload to stdout"));
+        }
+    }
+    if (auto checked = sink.value()->finish(); !checked) {
+        exit_out = exit_for(checked.error());
+        return checked;
+    }
+    std::fflush(stdout);
     exit_out = AzExit::Ok;
     return Result<void>::success();
 }
@@ -330,10 +505,14 @@ auto run_list(const JobSpec &job, AzExit &exit_out) -> Result<void> {
         exit_out = exit_for(entries.error());
         return Result<void>::failure(entries.error());
     }
-    for (const auto &entry : entries.value()) {
-        std::printf("%s\t%lld\n", entry.path.c_str(), static_cast<long long>(entry.size));
+    if (job.json_output) {
+        std::printf("%s\n", list_json(job, entries.value()).c_str());
+    } else {
+        for (const auto &entry : entries.value()) {
+            std::printf("%s\t%lld\n", entry.path.c_str(), static_cast<long long>(entry.size));
+        }
+        std::printf("%zu entries in %s\n", entries.value().size(), job.archive.c_str());
     }
-    std::printf("%zu entries in %s\n", entries.value().size(), job.archive.c_str());
     exit_out = AzExit::Ok;
     return Result<void>::success();
 }
@@ -358,12 +537,16 @@ auto run_test(const JobSpec &job, const task::Hooks &hooks, AzExit &exit_out) ->
         return Result<void>::failure(report.error());
     }
     const auto &value = report.value();
-    std::printf("tested %llu entries (%llu checked, %llu unchecksummed, %llu bytes)\n",
-                static_cast<unsigned long long>(value.entries), static_cast<unsigned long long>(value.checked),
-                static_cast<unsigned long long>(value.unchecksummed), static_cast<unsigned long long>(value.bytes));
-    for (const auto &failure : value.failures) {
-        std::printf("FAILED\t%llu\t%s\t%s\n", static_cast<unsigned long long>(failure.index), failure.entry.c_str(),
-                    failure.message.c_str());
+    if (job.json_output) {
+        std::printf("%s\n", test_json(job, value).c_str());
+    } else {
+        std::printf("tested %llu entries (%llu checked, %llu unchecksummed, %llu bytes)\n",
+                    static_cast<unsigned long long>(value.entries), static_cast<unsigned long long>(value.checked),
+                    static_cast<unsigned long long>(value.unchecksummed), static_cast<unsigned long long>(value.bytes));
+        for (const auto &failure : value.failures) {
+            std::printf("FAILED\t%llu\t%s\t%s\n", static_cast<unsigned long long>(failure.index),
+                        failure.entry.c_str(), failure.message.c_str());
+        }
     }
     exit_out = value.cancelled ? AzExit::Cancelled : (value.ok() ? AzExit::Ok : AzExit::Warning);
     return Result<void>::success();
@@ -382,12 +565,16 @@ auto run_info(const JobSpec &job, AzExit &exit_out) -> Result<void> {
         return Result<void>::failure(info.error());
     }
     const auto &value = info.value();
-    std::printf("format=%s size=%lld entries=%llu files=%llu dirs=%llu links=%llu comment=%s\n",
-                format::slug(value.format), static_cast<long long>(value.file_size),
-                static_cast<unsigned long long>(value.entries.total()),
-                static_cast<unsigned long long>(value.entries.files),
-                static_cast<unsigned long long>(value.entries.directories),
-                static_cast<unsigned long long>(value.entries.links), value.meta.comment.c_str());
+    if (job.json_output) {
+        std::printf("%s\n", info_json(job, value).c_str());
+    } else {
+        std::printf("format=%s size=%lld entries=%llu files=%llu dirs=%llu links=%llu comment=%s\n",
+                    format::slug(value.format), static_cast<long long>(value.file_size),
+                    static_cast<unsigned long long>(value.entries.total()),
+                    static_cast<unsigned long long>(value.entries.files),
+                    static_cast<unsigned long long>(value.entries.directories),
+                    static_cast<unsigned long long>(value.entries.links), value.meta.comment.c_str());
+    }
     exit_out = AzExit::Ok;
     return Result<void>::success();
 }
@@ -465,7 +652,7 @@ auto task::run(const JobSpec &job, const Hooks &hooks, Report &report) -> Result
         break;
     case AzAction::Extract:
     case AzAction::ExtractFlat:
-        result = run_extract(job, hooks, report.exit);
+        result = job.use_stdout ? run_extract_stdout(job, report.exit) : run_extract(job, hooks, report.exit);
         break;
     case AzAction::List:
         result = run_list(job, report.exit);

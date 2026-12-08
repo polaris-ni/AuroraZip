@@ -13,6 +13,7 @@
 #include "aurora/cli/command.h"
 
 #include "credentials.h"
+#include "listfiles.h"
 #include "rules.h"
 #include "spec.h"
 
@@ -262,6 +263,38 @@ void test_password_file() {
     expect(!error.empty(), "the missing file carries a reason");
 }
 
+void test_listfiles() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "aurora_cli_test";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const fs::path list = dir / "inputs.txt";
+    {
+        std::ofstream stream(list, std::ios::binary);
+        stream << "alpha.txt\r\nsub/beta.txt\n\n";
+    }
+
+    std::vector<std::string> inputs{"first.txt", "@" + list.string(), "last.txt"};
+    auto expanded = az::cli::expand_listfiles(inputs);
+    expect(expanded.ok(), "an @listfile expands");
+    const std::vector<std::string> expected{"first.txt", "alpha.txt", "sub/beta.txt", "last.txt"};
+    expect(inputs == expected, "expansion keeps order and non-list inputs");
+
+    std::vector<std::string> nested{"@" + list.string()};
+    expect(az::cli::expand_listfiles(nested).ok(), "a list file can be the only input");
+    expect(nested.size() == 2, "one level expands every entry");
+
+    std::vector<std::string> bare{"@"};
+    auto bare_result = az::cli::expand_listfiles(bare);
+    expect(!bare_result.ok(), "a bare @ is rejected");
+    expect(bare_result.error().code == az::AzErrorCode::CliOptionInvalid, "a bare @ is a usage error");
+
+    std::vector<std::string> missing{"@" + (dir / "nope.txt").string()};
+    auto missing_result = az::cli::expand_listfiles(missing);
+    expect(!missing_result.ok(), "a missing list file is reported");
+    expect(missing_result.error().code == az::AzErrorCode::IoDiskFull, "a missing list file is an I/O error");
+}
+
 }  // namespace
 
 /// @brief Test entry.
@@ -275,6 +308,7 @@ auto main() -> int {
     test_short_group_rule();
     test_last_wins();
     test_password_file();
+    test_listfiles();
 
     if (g_failures == 0) {
         std::printf("utest_cli: all checks passed\n");

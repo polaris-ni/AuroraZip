@@ -65,9 +65,9 @@
 | FR-CLI-02 选项指令集 | P0 | 02 §3（短/长/连写哈希一致用例） | 同上。`src/cli/spec.cpp` 覆盖表 6-2 全量选项与扩展（preset/codepage/progress/log/post-action/extract-mode/`--no-*`），V1.4 冻结位 `-z/--dict/-l/-d` 由 `utest_cli` 钉死；`src/cli/rules.cpp` 在解析前落实规则二/三/四（短组首位动作、末位取值复检、单值 last-wins 归并与告警），`utest_cli` + CLI 冒烟覆盖；短/长/连写哈希一致用例属 T4.9 |
 | FR-CLI-03 退出码 | P0 | 02 §5 单源映射表 | 每码触发用例。`include/az/exit_map.h` + `src/core/exit_map.cpp` 是唯一映射表，`utest_exit` 覆盖全部 19 个 `AzErrorCode` 并实测取消 255/缺失档 2；CLI 冒烟实测 0/1/2/7 |
 | FR-CLI-04 密码三途径 | P0 | 02 §6、05 §4 | 进程列表审计。`src/cli/credentials.{h,cpp}` 实现 `--password-file`（64 KiB、剥离一个 CRLF/LF、临时串清零）与无回显提示（Win `ReadConsoleW`/POSIX `termios`，重定向回退）；声明表 `--password/-p<pwd>` + long-only `--password-prompt`，裸 `-p` 由 `rules.cpp` 改写成 prompt、不吞下一 token；内联值 stderr 一次性 WARN。三途径统一 `SecureBuffer`，经 `az_job_set_password` 在 ready 句柄附加、start 后拒绝，密码不入 JobSpec JSON。`utest_api`/`utest_shell`/`utest_cli` + 7z AES CLI 冒烟覆盖 |
-| FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合 |
-| FR-CLI-06 --json | P1 | 02 §4（schema 版本化） | schema 校验 |
-| FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染 |
+| FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合。`src/cli/listfiles.cpp` 一层展开 `@listfile`（顺序保留、裸 `@` 7、缺失文件按 I/O 码），`utest_cli` + CLI 建包覆盖；`src/cli/stdin_stage.cpp` 与 runner `run_extract_stdout` 实现 `--stdin`（仅 add、临时文件、条目取档案主干）与 `--stdout`（仅单文件档案、二进制 stdout、多条目 7），`tools/check_cli_streams.py` 做字节级往返 |
+| FR-CLI-06 --json | P1 | 02 §4（schema 版本化） | schema 校验。`runner` 手写 `az.list.v1`/`az.test.v1`/`az.info.v1`，三份 schema 在 `codespec/schemas/`；`tools/check_cli_json.py` 用内置最小校验器逐动作 spawn CLI，断言 stdout 只有一行 JSON 且键/类型/枚举/必填全符合 |
+| FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染。`src/cli/progress.{h,cpp}` 按 stderr tty 自动 none，`bar` 100 ms 节流写 stderr；`--log` 经同一 `az_event_cb` 逐事件落 logger；`az_task_start` 已桥接引擎 `EventStream`，`utest_api` 断言 progress 到达回调且 terminal 只一次 |
 | FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证，双路径 SHA-256 对比回归属 T4.9。`az.jobspec.v1` 已冻结（31 键，`codespec/schemas/az.jobspec.v1.schema.json` + `specification/07-jobspec.md`）：`to_json()` 规范形、`jobspec_from_json()` 严格类型/必填/未知/重复/尾随，`utest_jobspec` 往返与拒绝用例，`check_jobspec_schema` 门禁核对三处键集 |
 | FR-CLI-09 Unicode 输出 | P0 | 02 §4 | 中文回显 |
 | FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则 |
