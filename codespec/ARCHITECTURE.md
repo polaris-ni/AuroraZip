@@ -51,15 +51,23 @@ using AzSubscriber = std::function<void(const AzEvent&)>;   // 线程：引擎�
 ### 3.2 azapi（C ABI）
 
 ```c
-AZ_API az_status az_last_error(az_error_info* out);          // code/message/suggestion
-AZ_API az_task   az_job_execute(const char* jobspec_json,
-                                az_event_cb cb, void* ud, az_status* st);
-AZ_API az_status az_task_cancel(az_task);                    // ≤1s 生效
-AZ_API az_status az_task_answer(az_task, az_answer_kind, const char* payload);
+// 句柄单次使用：from_json(ready) -> start(running) -> events/wait -> free
 AZ_API const char* az_version(void);                          // "zipcore/azapi" 双版本
+AZ_API const char* az_jobspec_schema(void);                   // "az.jobspec.v1"
+AZ_API az_status   az_job_validate(const char* json, az_error_info* err);
+AZ_API az_task     az_job_from_json(const char* json, az_error_info* err);
+AZ_API az_task     az_job_execute(const char* json, az_event_cb cb, void* ud, az_status* st);
+AZ_API az_status   az_task_start(az_task, az_event_cb cb, void* ud, az_error_info* err);
+AZ_API az_status   az_task_wait(az_task, uint32_t timeout_ms, az_error_info* err);
+AZ_API az_status   az_task_status(az_task);                   // AZ_PENDING / 终态
+AZ_API uint64_t    az_task_id(az_task);
+AZ_API az_status   az_task_cancel(az_task);                   // ≤1s 生效；NULL no-op
+AZ_API az_status   az_task_answer(az_task, int32_t kind, const char* payload, az_error_info* err);
+AZ_API void        az_task_free(az_task);                     // 等待并释放，回调内禁调
+AZ_API az_status   az_last_error(az_error_info* out);
 ```
 
-句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑。
+句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段，只追加不删字段。事件记录 `az_event_info` 携带 `kind/code/task_id/prompt/done/total/item/message`，`Needs*` 的 `prompt` 仅用于关联，应答一律走 `az_task_answer(kind, payload)`；密码 payload 只在调用内复制进 `SecureBuffer`，事件与错误记录均不含秘密。`az_job_execute` 是 `from_json + start` 的便捷形态；无事件回调时 Gate 以 3 s 超时兜底，避免无人应答的密码/覆盖提问挂死任务。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑。设计变更记录见 `changes/t31-c-abi-async/proposal.md`。
 
 ### 3.3 平台抽象（引擎侧）
 

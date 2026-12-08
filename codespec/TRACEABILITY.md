@@ -51,7 +51,7 @@
 | FR-GUI-02 虚拟列表 | P0 | 03 §3 AZ-GUI-02 | 10 万滚动/搜索 ≤1 s |
 | FR-GUI-03 拖出拖入 | P0 | 03 §4、04 §4 | 单/多选 |
 | FR-GUI-04 压缩向导 | P0 | 03 §4 | 折叠一步完成 |
-| FR-GUI-05 任务中心 | P0 | 03 §5、../ARCHITECTURE.md §4 | 10 并发 |
+| FR-GUI-05 任务中心 | P0 | 03 §5、../ARCHITECTURE.md §3.2/§4 | 10 并发；任务中心数据源为 `az_event_info`。`include/az/az_api.h` 的异步句柄（ready→running→终态，`az_task_wait/status/cancel/answer/free`）与 `include/az/task.h` 的 `task::run` 分发已落地（T3.1，`utest_api`）；`az_job_execute` 仅便捷包装，CLI/GUI 均从同一 JobSpec 进入。10 并发与任务中心 UI 属 T5.5 |
 | FR-GUI-06 预览 | P1 | 03 §8 | 随用随删 |
 | FR-GUI-07 设置中心 | P0 | 03 §6 | 即改即生效 |
 | FR-GUI-08 主题 | P0 | 03 §1（跟随系统链）、**06 全册**（色板/令牌标定） | 免重启切换；色板回归逐成员断言 |
@@ -68,7 +68,7 @@
 | FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合 |
 | FR-CLI-06 --json | P1 | 02 §4（schema 版本化） | schema 校验 |
 | FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染 |
-| FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8 | 哈希一致回归 |
+| FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证，双路径 SHA-256 对比回归属 T4.9 |
 | FR-CLI-09 Unicode 输出 | P0 | 02 §4 | 中文回显 |
 | FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则 |
 | FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖 |

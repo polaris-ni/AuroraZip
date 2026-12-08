@@ -36,6 +36,7 @@ struct OpenedArchive {
 /// @param recover_index Ask the container to rebuild a damaged index (repair only, FR-TOOL-04).
 /// @return Reader bundle, or the io/probe/open error.
 [[nodiscard]] auto open_archive(const std::string &archive, format::Format format = format::Format::Unknown,
-                                std::uint64_t task_id = 0, bool recover_index = false) -> Result<OpenedArchive>;
+                                std::uint64_t task_id = 0, bool recover_index = false,
+                                PasswordRef password = nullptr) -> Result<OpenedArchive>;
 
 }  // namespace az::io

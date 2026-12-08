@@ -78,6 +78,7 @@ add_library(az_core STATIC
         src/core/codec/backend_lzma.cpp
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
+        src/core/task/runner.cpp
         src/core/extract/extract.cpp
         src/core/interact/interact.cpp
         src/core/tools/benchmark.cpp

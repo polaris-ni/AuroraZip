@@ -6,6 +6,11 @@
 ///
 /// Handles are opaque, strings are UTF-8, structs carry a leading struct_size for
 /// binary-compatible growth (append-only, never delete a field).
+///
+/// Task lifecycle:
+///   az_job_from_json -> az_task_start -> (events / az_task_wait) -> az_task_free
+/// `az_job_execute` is the one-call convenience form: compile, start and return the
+/// handle. A task is single-use; a second start returns AZ_COMMAND_LINE.
 
 #include <stdint.h>
 
@@ -33,6 +38,8 @@ typedef enum az_status {
     AZ_OK = 0,
     AZ_WARNING = 1,
     AZ_FATAL = 2,
+    AZ_PENDING = 3,  ///< task exists and has not reached a terminal state
+    AZ_TIMEOUT = 4,  ///< az_task_wait deadline expired before completion
     AZ_COMMAND_LINE = 7,
     AZ_OUT_OF_MEMORY = 8,
     AZ_CANCELLED = 255
@@ -47,11 +54,54 @@ typedef struct az_error_info {
     const char *suggestion;///< repair hint, may be empty
 } az_error_info;
 
+/// @brief Event kinds, mirroring az::AzEventKind.
+typedef enum az_event_kind {
+    AZ_EVENT_STARTED = 0,
+    AZ_EVENT_PROGRESS = 1,
+    AZ_EVENT_ITEM_DONE = 2,
+    AZ_EVENT_WARNING = 3,
+    AZ_EVENT_ERROR = 4,
+    AZ_EVENT_NEEDS_PASSWORD = 5,
+    AZ_EVENT_NEEDS_OVERWRITE = 6,
+    AZ_EVENT_NEEDS_CODEPAGE = 7,
+    AZ_EVENT_FINISHED = 8,
+    AZ_EVENT_CANCELLED = 9
+} az_event_kind;
+
+/// @brief One event delivered on the engine thread (structured, versioned).
+///
+/// `item`/`message` point into storage owned by the delivery call; copy them before
+/// returning. The event carries no password (invariant I-4).
+typedef struct az_event_info {
+    uint32_t struct_size;  ///< sizeof(az_event_info)
+    int32_t kind;          ///< az_event_kind
+    int32_t code;          ///< az::AzErrorCode for Warning/Error/Needs*
+    uint64_t task_id;      ///< owner id, also readable through az_task_id
+    uint64_t prompt;       ///< Needs* prompt id, 0 otherwise
+    double done;           ///< completed work
+    double total;          ///< denominator, <= 0 means unknown
+    const char *item;      ///< UTF-8 entry/path context, may be empty
+    const char *message;   ///< UTF-8 detail, may be empty
+} az_event_info;
+
+/// @brief Event callback. Runs on an engine thread; do not block it.
+typedef void (*az_event_cb)(const az_event_info *event, void *user);
+
+/// @brief Answer kinds, mirroring az::interact::AnswerKind.
+typedef enum az_answer_kind {
+    AZ_ANSWER_PASSWORD = 0,  ///< payload = UTF-8 secret; copied into a SecureBuffer
+    AZ_ANSWER_SKIP = 1,
+    AZ_ANSWER_OVERWRITE = 2,
+    AZ_ANSWER_RENAME = 3,
+    AZ_ANSWER_KEEP_NEWER = 4,
+    AZ_ANSWER_CODEPAGE = 5  ///< payload = code page number or slug
+} az_answer_kind;
+
 /// @brief Engine build version.
 /// @return Static UTF-8 string "zipcore <ver> / azapi <ver>".
 AZ_API const char *az_version(void);
 
-/// @brief Wire schema id accepted by az_job_execute.
+/// @brief Wire schema id accepted by the task entry points.
 /// @return Static string, e.g. "az.jobspec.v1".
 AZ_API const char *az_jobspec_schema(void);
 
@@ -61,22 +111,66 @@ AZ_API const char *az_jobspec_schema(void);
 /// @return AZ_OK when the document is structurally valid.
 AZ_API az_status az_job_validate(const char *jobspec_json, az_error_info *err_out);
 
+/// @brief Compile a JobSpec JSON document into a task handle in the ready state.
+/// @param jobspec_json UTF-8 JSON text.
+/// @param err_out Optional error detail; may be NULL.
+/// @return Handle, or NULL on invalid input (owned by the caller; az_task_free).
+AZ_API az_task az_job_from_json(const char *jobspec_json, az_error_info *err_out);
+
+/// @brief Compile, start and return a task in one call.
+/// @param jobspec_json UTF-8 JSON text.
+/// @param cb Optional event callback.
+/// @param user Callback context.
+/// @param status_out Optional submission status; AZ_OK when a handle is returned.
+/// @return Handle, or NULL when validation failed or allocation failed.
+AZ_API az_task az_job_execute(const char *jobspec_json, az_event_cb cb, void *user, az_status *status_out);
+
+/// @brief Start a task previously built by az_job_from_json.
+/// @param task Handle in the ready state.
+/// @param cb Optional event callback.
+/// @param user Callback context.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when the worker was started; AZ_COMMAND_LINE when already started.
+AZ_API az_status az_task_start(az_task task, az_event_cb cb, void *user, az_error_info *err_out);
+
+/// @brief Wait for a task to finish.
+/// @param task Handle; may be NULL (returns AZ_COMMAND_LINE).
+/// @param timeout_ms 0 waits indefinitely, otherwise the deadline in milliseconds.
+/// @param err_out Optional error detail; on AZ_TIMEOUT it says the task is still running.
+/// @return Terminal AZ_OK/AZ_WARNING/AZ_FATAL/AZ_CANCELLED, or AZ_TIMEOUT.
+AZ_API az_status az_task_wait(az_task task, uint32_t timeout_ms, az_error_info *err_out);
+
+/// @brief Current state without waiting.
+/// @param task Handle; may be NULL.
+/// @return AZ_PENDING while running, the terminal status afterwards, AZ_COMMAND_LINE for NULL.
+AZ_API az_status az_task_status(az_task task);
+
+/// @brief Stable numeric id stamped onto events.
+/// @param task Handle; may be NULL.
+/// @return Task id, 0 for NULL.
+AZ_API uint64_t az_task_id(az_task task);
+
+/// @brief Request cancellation; the engine observes it at block boundaries (<= 1 s).
+/// @param task Handle; NULL is accepted as a no-op.
+/// @return AZ_OK when accepted, AZ_COMMAND_LINE for an unknown handle.
+AZ_API az_status az_task_cancel(az_task task);
+
+/// @brief Answer one parked Needs* prompt.
+/// @param task Handle.
+/// @param kind az_answer_kind value.
+/// @param payload UTF-8 text; password or code page for those kinds, otherwise ignored.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when the answer matched a pending prompt, AZ_COMMAND_LINE otherwise.
+AZ_API az_status az_task_answer(az_task task, int32_t kind, const char *payload, az_error_info *err_out);
+
+/// @brief Wait and release a task handle. Safe on NULL; never call from a callback.
+/// @param task Handle to release.
+AZ_API void az_task_free(az_task task);
+
 /// @brief Fill the last error for the calling thread.
 /// @param err_out Caller-allocated record; struct_size must be preset.
 /// @return AZ_OK when an error was written, AZ_FATAL when none is recorded.
 AZ_API az_status az_last_error(az_error_info *err_out);
-
-/// @brief Execute a compiled task.
-/// @param jobspec_json UTF-8 JobSpec JSON.
-/// @param err_out Optional error detail; may be NULL.
-/// @param task_out Handle written on accepted submission; may be NULL.
-/// @return Status class suitable for direct process exit propagation.
-AZ_API az_status az_job_execute(const char *jobspec_json, az_error_info *err_out, az_task *task_out);
-
-/// @brief Request cancellation of a running task.
-/// @param task Handle from az_job_execute.
-/// @return AZ_OK when cancellation was accepted.
-AZ_API az_status az_task_cancel(az_task task);
 
 #ifdef __cplusplus
 }  /* extern "C" */

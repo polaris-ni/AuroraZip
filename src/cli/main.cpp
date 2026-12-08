@@ -382,14 +382,24 @@ auto real_main(int argc, char **argv) -> int {
     // Invariant I-2: the only way in is the azapi C ABI, fed by the JobSpec JSON.
     az_error_info detail = {};
     detail.struct_size = sizeof(az_error_info);
-    az_task task = nullptr;
-    const az_status status = az_job_execute(job.to_json().c_str(), &detail, &task);
+    az_status submission = AZ_OK;
+    az_task task = az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
+    if (task == nullptr) {
+        std::fprintf(stderr, "%s: %s\n", az::kCliCommand,
+                     detail.message != nullptr ? detail.message : "task was not accepted");
+        if (detail.suggestion != nullptr && detail.suggestion[0] != '\0') {
+            std::fprintf(stderr, "  %s\n", detail.suggestion);
+        }
+        return static_cast<int>(submission);
+    }
+    const az_status status = az_task_wait(task, 0, &detail);
     if (status != AZ_OK) {
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand, detail.message != nullptr ? detail.message : "task failed");
         if (detail.suggestion != nullptr && detail.suggestion[0] != '\0') {
             std::fprintf(stderr, "  %s\n", detail.suggestion);
         }
     }
+    az_task_free(task);
     return static_cast<int>(status);
 }
 

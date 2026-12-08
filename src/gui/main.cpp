@@ -36,13 +36,19 @@ struct AppState {
 void submit(const az::JobSpec &job, AppState &state) {
     az_error_info detail = {};
     detail.struct_size = sizeof(az_error_info);
-    az_task task = nullptr;
-    const az_status status = az_job_execute(job.to_json().c_str(), &detail, &task);
+    az_status submission = AZ_OK;
+    az_task task = az_job_execute(job.to_json().c_str(), nullptr, nullptr, &submission);
+    az_status status = submission;
+    if (task != nullptr) {
+        // The GUI task centre (TASK.md T5.5) will move this wait off the UI thread;
+        // until then the skeleton blocks once per explicit submit.
+        status = az_task_wait(task, 0, &detail);
+        az_task_free(task);
+    }
 
     std::string text{az::JobSpec::action_name(job.action)};
     text += " -> ";
-    text += (status == AZ_OK) ? "ok"
-                              : (detail.message != nullptr ? detail.message : "failed");
+    text += (status == AZ_OK) ? "ok" : (detail.message != nullptr ? detail.message : "failed");
     state.status.set(std::move(text));
     state.submissions.set(state.submissions.get() + 1);
 }

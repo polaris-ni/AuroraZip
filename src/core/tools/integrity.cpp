@@ -49,7 +49,7 @@ void record(TestReport &report, std::uint64_t index, const std::string &entry, A
 }  // namespace
 
 auto test(const TestRequest &request) -> Result<TestReport> {
-    auto opened = io::open_archive(request.archive, request.format, request.task_id);
+    auto opened = io::open_archive(request.archive, request.format, request.task_id, false, request.password);
     if (!opened) {
         return Result<TestReport>::failure(opened.error());
     }

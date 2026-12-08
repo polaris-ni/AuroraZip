@@ -39,7 +39,7 @@
 
 ## T3 · azapi 适配层（M1）
 
-- [ ] T3.1 C ABI：`az_job_from_json/validate/execute/cancel/answer`、句柄与 UTF-8 约定（ARCH §3.2）
+- [x] T3.1 C ABI：`az_job_from_json/validate/execute/cancel/answer`、句柄与 UTF-8 约定（ARCH §3.2）
 - [ ] T3.2 JobSpec Schema `az.jobspec.v1` 评审冻结 + 双向序列化器（DESIGN AZ-DES-01）
 - [ ] T3.3 COM 薄封装（供 azshext）（ARCH §3.2）
 

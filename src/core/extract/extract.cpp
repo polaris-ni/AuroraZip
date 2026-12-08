@@ -793,7 +793,8 @@ auto run(const Request &request) -> Result<Report> {
     // halves of that contract.
     // Volumes, probing and the reader factory live in io::open_archive: the integrity
     // test starts the same way, and both must agree on what "this archive" means.
-    auto opened = io::open_archive(request.archive, request.format, request.task_id);
+    auto opened = io::open_archive(request.archive, request.format, request.task_id, false,
+                                   request.options.password);
     if (!opened) {
         return Result<Report>::failure(opened.error());
     }

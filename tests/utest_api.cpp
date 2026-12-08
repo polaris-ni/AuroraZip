@@ -1,8 +1,12 @@
 /// @file tests/utest_api.cpp
-/// @brief azapi C ABI smoke tests: the boundary every front-end uses.
+/// @brief azapi C ABI tests: handle lifecycle, async execution, events and answers
+///        (TASK.md T3.1, ARCHITECTURE.md §3.2).
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "az/az_api.h"
@@ -11,13 +15,29 @@
 
 namespace {
 
-int g_failures = 0;
+namespace fs = std::filesystem;
+
+std::atomic<int> g_failures{0};
 
 void expect(bool condition, const char *what) {
     if (!condition) {
         std::fprintf(stderr, "FAIL: %s\n", what);
-        ++g_failures;
+        g_failures.fetch_add(1);
     }
+}
+
+auto error_record() -> az_error_info {
+    az_error_info detail{};
+    detail.struct_size = sizeof(az_error_info);
+    return detail;
+}
+
+auto work_dir() -> fs::path {
+    const fs::path dir = fs::temp_directory_path() / "aurora_azapi_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
 }
 
 void test_version_strings() {
@@ -28,8 +48,7 @@ void test_version_strings() {
 }
 
 void test_validate_rejects_garbage() {
-    az_error_info detail = {};
-    detail.struct_size = sizeof(az_error_info);
+    auto detail = error_record();
     expect(az_job_validate("not json", &detail) == AZ_COMMAND_LINE, "malformed json is a usage error");
     expect(az_job_validate(nullptr, &detail) == AZ_COMMAND_LINE, "null json is a usage error");
 }
@@ -39,34 +58,98 @@ void test_validate_accepts_engine_json() {
     job.archive = "a.7z";
     job.inputs = {"docs"};
 
-    az_error_info detail = {};
-    detail.struct_size = sizeof(az_error_info);
+    auto detail = error_record();
     expect(az_job_validate(job.to_json().c_str(), &detail) == AZ_OK, "engine-produced json validates");
 }
 
-void test_execute_reports_skeleton_state() {
+void test_handle_lifecycle() {
     az::JobSpec job;
-    job.archive = "a.7z";
-    job.inputs = {"docs"};
+    job.action = az::AzAction::List;
+    job.archive = "a.zip";
 
-    az_error_info detail = {};
-    detail.struct_size = sizeof(az_error_info);
-    az_task task = reinterpret_cast<az_task>(1);
-    const az_status status = az_job_execute(job.to_json().c_str(), &detail, &task);
+    auto detail = error_record();
+    az_task task = az_job_from_json(job.to_json().c_str(), &detail);
+    expect(task != nullptr, "from_json returns a ready handle");
+    expect(az_task_status(task) == AZ_PENDING, "ready handle reports pending");
+    expect(az_task_id(task) != 0, "handle has a stable id");
+    expect(az_task_wait(task, 1, &detail) == AZ_COMMAND_LINE, "wait before start is a usage error");
+    expect(az_task_answer(task, AZ_ANSWER_SKIP, nullptr, &detail) == AZ_COMMAND_LINE,
+           "answer before start has no gate");
+    expect(az_task_cancel(task) == AZ_OK, "cancel on a ready handle is accepted");
+    expect(az_task_start(task, nullptr, nullptr, &detail) == AZ_OK, "cancelled ready handle still starts");
+    expect(az_task_wait(task, 0, &detail) == AZ_CANCELLED, "cancelled task reports cancelled");
+    az_task_free(task);
 
-    // The pipeline is TASK.md T1 work, so execution must fail loudly rather than
-    // silently pretend success; and the handle must be cleared.
-    expect(status == AZ_FATAL, "skeleton execution reports a fatal capability gap");
-    expect(task == nullptr, "no task handle is handed out");
-    expect(detail.slug != nullptr && std::strcmp(detail.slug, "engine-not-implemented") == 0,
-           "error slug identifies the gap");
-
-    az_error_info last = {};
-    last.struct_size = sizeof(az_error_info);
-    expect(az_last_error(&last) == AZ_OK, "last error is retrievable");
+    detail = error_record();
+    expect(az_job_from_json("not json", &detail) == nullptr, "bad json yields no handle");
 }
 
-void test_cancel_is_accepted() { expect(az_task_cancel(nullptr) == AZ_OK, "cancel is idempotent"); }
+struct EventLog {
+    std::atomic<int> started{0};
+    std::atomic<int> finished{0};
+    std::atomic<int> events{0};
+};
+
+void on_event(const az_event_info *event, void *user) {
+    auto *log = static_cast<EventLog *>(user);
+    expect(event != nullptr && event->struct_size == sizeof(az_event_info), "event carries its size");
+    if (event->kind == AZ_EVENT_STARTED) {
+        log->started.fetch_add(1);
+    }
+    if (event->kind == AZ_EVENT_FINISHED) {
+        log->finished.fetch_add(1);
+    }
+    log->events.fetch_add(1);
+}
+
+void test_execute_add_and_list() {
+    const fs::path dir = work_dir();
+    const fs::path input = dir / "alpha.txt";
+    {
+        std::ofstream stream(input, std::ios::binary);
+        stream << "alpha";
+    }
+    const fs::path archive = dir / "a.zip";
+
+    az::JobSpec add;
+    add.action = az::AzAction::Add;
+    add.archive = archive.string();
+    add.inputs = {input.string()};
+
+    EventLog log;
+    az_status submission = AZ_FATAL;
+    az_task task = az_job_execute(add.to_json().c_str(), on_event, &log, &submission);
+    expect(task != nullptr && submission == AZ_OK, "execute accepts a valid add job");
+    if (task != nullptr) {
+        auto detail = error_record();
+        expect(az_task_wait(task, 5000, &detail) == AZ_OK, "add job completes");
+        expect(fs::is_regular_file(archive), "add job wrote the archive");
+        expect(log.started.load() == 1 && log.finished.load() == 1, "started and finished events arrive");
+        az_task_free(task);
+    }
+
+    az::JobSpec list;
+    list.action = az::AzAction::List;
+    list.archive = archive.string();
+    EventLog list_log;
+    submission = AZ_FATAL;
+    task = az_job_execute(list.to_json().c_str(), on_event, &list_log, &submission);
+    expect(task != nullptr && submission == AZ_OK, "execute accepts a list job");
+    if (task != nullptr) {
+        auto detail = error_record();
+        expect(az_task_wait(task, 5000, &detail) == AZ_OK, "list job completes");
+        expect(list_log.events.load() >= 2, "list job emits lifecycle events");
+        az_task_free(task);
+    }
+}
+
+void test_execute_rejects_bad_json() {
+    auto detail = error_record();
+    az_status submission = AZ_OK;
+    expect(az_job_execute("not json", nullptr, nullptr, &submission) == nullptr, "bad json returns no handle");
+    expect(submission == AZ_COMMAND_LINE, "submission status reports the usage error");
+    expect(az_task_cancel(nullptr) == AZ_OK, "cancel is idempotent");
+}
 
 }  // namespace
 
@@ -76,11 +159,12 @@ auto main() -> int {
     test_version_strings();
     test_validate_rejects_garbage();
     test_validate_accepts_engine_json();
-    test_execute_reports_skeleton_state();
-    test_cancel_is_accepted();
+    test_handle_lifecycle();
+    test_execute_add_and_list();
+    test_execute_rejects_bad_json();
 
-    if (g_failures == 0) {
+    if (g_failures.load() == 0) {
         std::printf("utest_api: all checks passed\n");
     }
-    return g_failures;
+    return g_failures.load();
 }

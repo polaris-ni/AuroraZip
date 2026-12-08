@@ -659,18 +659,4 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
     return Result<JobSpec>::success(std::move(job));
 }
 
-auto jobspec_run(const JobSpec &job, AzExit &exit_out) -> Result<void> {
-    if (auto checked = job.validate(); !checked) {
-        exit_out = AzExit::CommandLine;
-        return checked;
-    }
-    // Skeleton stage: format registry, codecs and task scheduler are T1 work
-    // (TASK.md T1.2 onward); the call path itself is live end to end.
-    exit_out = AzExit::Fatal;
-    return Result<void>::failure(make_error(AzErrorCode::EngineNotImplemented,
-                                           std::string{"action \""} + JobSpec::action_name(job.action) +
-                                               "\" is not implemented in the build skeleton",
-                                           "the engine pipeline lands in TASK.md T1"));
-}
-
 }  // namespace az
