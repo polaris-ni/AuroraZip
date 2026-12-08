@@ -25,16 +25,18 @@ app.title(az::tr(msg::app_title)).size(1180, 760)
 MainWindow
 ├─ TitleBar(CSD) / MenuBar(NativeMenuBar 安装, 自绘回落)
 ├─ ToolBar[解压▾ 添加 测试 查看 删除 | 搜索框]
-├─ Body(Row)
-│   ├─ SideNav(收藏/最近/文件系统树 TreeView)         FR-GUI-01
-│   ├─ Splitter ─ EntryView                            FR-GUI-01/02
-│   │    ListView(列: 名称/大小/压缩后/时间/属性) ⇄ GridView(预览)
-│   └─ DetailsPane(属性面板/预览, Show 折叠)           FR-GUI-13/06
+├─ Body(Row, 零分隔)
+│   ├─ SideNav(224dp, 收藏/最近/文件系统树 TreeView)   FR-GUI-01
+│   ├─ EntryView(弹性)                                 FR-GUI-01/02
+│   │    ListView(列: 名称弹性/大小 92/压缩后 92/时间 104/属性 28) ⇄ GridView(预览)
+│   └─ DetailsPane(288dp, 属性面板/预览, Show 折叠)    FR-GUI-13/06
 ├─ TaskDock(任务中心条, Badge 计数, Drawer 展开列表)     FR-GUI-05
 └─ StatusBar(选中统计/磁盘空间/进度摘要)
 辅助窗口/浮层: CompressWizard(Dialog 多页 Stepper) · PasswordDialog ·
 OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · ToastHost
 ```
+
+主界面按 `codespec/UI_DESIGN.html` v2 的零分隔固定三栏落地：侧栏 224dp、详情 288dp、条目区吃剩余宽度，不设 `Splitter`（2026-12-08 用户决策）；窗口基准 1180×760 逻辑 dp，色板取设计稿明暗两列令牌。
 
 ## 3 状态层设计
 
