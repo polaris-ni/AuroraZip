@@ -54,7 +54,7 @@
 | FR-GUI-05 任务中心 | P0 | 03 §5、../ARCHITECTURE.md §3.2/§4 | 10 并发；任务中心数据源为 `az_event_info`。`include/az/az_api.h` 的异步句柄（ready→running→终态，`az_task_wait/status/cancel/answer/free`）与 `include/az/task.h` 的 `task::run` 分发已落地（T3.1，`utest_api`）；`az_job_execute` 仅便捷包装，CLI/GUI 均从同一 JobSpec 进入。10 并发与任务中心 UI 属 T5.5 |
 | FR-GUI-06 预览 | P1 | 03 §8 | 随用随删 |
 | FR-GUI-07 设置中心 | P0 | 03 §6 | 即改即生效 |
-| FR-GUI-08 主题 | P0 | 03 §1（跟随系统链）、**06 全册**（色板/令牌标定） | 免重启切换；色板回归逐成员断言 |
+| FR-GUI-08 主题 | P0 | 03 §1（跟随系统链）、**06 全册**（色板/令牌标定） | 免重启切换；色板回归逐成员断言。T5.1：`src/gui/main.cpp` 以 `Theme::from_style(pinned_style, scheme)` 锁风格档（Windows/macOS/GNOME），`ThemeProvider` + `Window::set_theme_style` 双路注入；`Application::refresh_os_color_scheme()` 初读、`set_on_os_color_scheme` 推 `State<ColorScheme>`，运行期免重启跟随；`SingleInstance` 同轮落地 |
 | FR-GUI-09 语言 | P0/P1 | 03 §7 | 即改即生效 |
 | FR-GUI-10 最近/收藏 | P1 | ../ARCHITECTURE.md §7 recent | 可清理 |
 | FR-GUI-11 崩溃恢复 | P1 | ../ARCHITECTURE.md §4 journal、03 §8 | 强杀演练 |
