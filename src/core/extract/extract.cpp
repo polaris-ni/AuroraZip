@@ -40,6 +40,44 @@
 namespace az::extract {
 namespace {
 
+/// @brief Park the task on a password prompt and return the secret it produced.
+/// @param gate Reverse-interaction gate; null means the host cannot ask.
+/// @param item Entry or archive the secret is for.
+/// @param code Error the caller saw (`CryptoHeadEncrypted` or `CryptoWrongPassword`).
+/// @return The secret, or a cancelled/unanswered error. Never a plaintext string.
+auto ask_password(interact::Gate *gate, const std::string &item, AzErrorCode code)
+    -> Result<std::shared_ptr<SecureBuffer>> {
+    if (gate == nullptr) {
+        return Result<std::shared_ptr<SecureBuffer>>::failure(
+            make_error(code, "extract: password required but no prompt gate is attached",
+                       "run interactively or pass -p/--password"));
+    }
+    const interact::Reply reply = gate->ask(interact::Question{
+        .kind = interact::Prompt::Password,
+        .item = item,
+        .code = code,
+    });
+    if (reply.outcome == interact::Outcome::Cancelled) {
+        return Result<std::shared_ptr<SecureBuffer>>::failure(
+            make_error(AzErrorCode::CancelledByUser, "extract: cancelled while waiting for a password"));
+    }
+    if (!reply.answered() || reply.answer.secret == nullptr) {
+        return Result<std::shared_ptr<SecureBuffer>>::failure(
+            make_error(code, "extract: the password prompt was not answered",
+                       "supply the archive password and retry"));
+    }
+    return Result<std::shared_ptr<SecureBuffer>>::success(reply.answer.secret);
+}
+
+/// @brief Whether a reader error means "ask for a password and retry".
+auto wants_password(const Error &error) noexcept -> bool {
+    return error.code == AzErrorCode::CryptoHeadEncrypted ||
+           error.code == AzErrorCode::CryptoWrongPassword;
+}
+
+}  // namespace
+namespace {
+
 namespace fs = std::filesystem;
 
 using format::EntryInfo;
@@ -265,10 +303,12 @@ class Decider {
 /// @brief One extraction run; owns the per-entry state so `run()` stays readable.
 class Extractor {
   public:
-    Extractor(format::IArchiveReader &reader, const Request &request, std::vector<EntryInfo> entries)
+    Extractor(format::IArchiveReader &reader, const Request &request, std::vector<EntryInfo> entries,
+              PasswordRef password)
         : reader_(&reader),
           request_(&request),
           entries_(std::move(entries)),
+          password_(password),
           decider_(request.options.policy, request.options.ask, request.options.gate) {}
 
     /// @brief Walk every entry, isolating failures.
@@ -452,12 +492,6 @@ class Extractor {
 
     /// @brief One entry, from policy decision to counters.
     void extract_entry(std::size_t index, const EntryInfo &entry) {
-        if (entry.encrypted && request_->options.password == nullptr && !entry.header_encrypted) {
-            // No password is a per-entry failure, not a reason to stop: the rest of the
-            // archive may be readable (01 §2 dual error codes land with T2.1).
-            fail(entry.path, AzErrorCode::CryptoWrongPassword, "entry is encrypted and no password was supplied");
-            return;
-        }
         if (entry.kind == EntryKind::Other) {
             ++report_.skipped;
             return;
@@ -562,9 +596,35 @@ class Extractor {
         return materialize_file(index, entry, target);
     }
 
+    /// @brief Current password: the caller's, or the one a prompt produced.
+    [[nodiscard]] auto password() const -> PasswordRef {
+        return prompted_ != nullptr ? prompted_.get() : password_;
+    }
+
+    /// @brief Open one entry, asking for a password when the reader reports it missing.
+    auto open_entry(std::size_t index, const std::string &item)
+        -> Result<std::unique_ptr<format::DecompressSink>> {
+        for (;;) {
+            auto opened = reader_->open_entry(index, password());
+            if (opened) {
+                return opened;
+            }
+            if (opened.error().code != AzErrorCode::CryptoWrongPassword ||
+                request_->options.gate == nullptr) {
+                return opened;
+            }
+            auto secret = ask_password(request_->options.gate, item, opened.error().code);
+            if (!secret) {
+                return Result<std::unique_ptr<format::DecompressSink>>::failure(
+                    secret.error());
+            }
+            prompted_ = std::move(secret.value());
+        }
+    }
+
     /// @brief Stream one entry's plaintext into a file, checkpointing per block.
     auto materialize_file(std::size_t index, const EntryInfo &entry, const fs::path &target) -> Result<void> {
-        auto opened = reader_->open_entry(index, request_->options.password);
+        auto opened = open_entry(index, entry.path);
         if (!opened) {
             return Result<void>::failure(opened.error());
         }
@@ -629,7 +689,7 @@ class Extractor {
         if (!entry.link_target.empty()) {
             return Result<std::string>::success(entry.link_target);
         }
-        auto opened = reader_->open_entry(index, request_->options.password);
+        auto opened = open_entry(index, entry.path);
         if (!opened) {
             return Result<std::string>::failure(opened.error());
         }
@@ -721,6 +781,8 @@ class Extractor {
     const Request *request_;
     std::vector<EntryInfo> entries_;
     Decider decider_;
+    PasswordRef password_ = nullptr;
+    std::shared_ptr<SecureBuffer> prompted_;  ///< owns a secret produced by a NeedsPassword answer
     Report report_{};
     fs::path root_;
     std::string prefix_;
@@ -793,8 +855,21 @@ auto run(const Request &request) -> Result<Report> {
     // halves of that contract.
     // Volumes, probing and the reader factory live in io::open_archive: the integrity
     // test starts the same way, and both must agree on what "this archive" means.
-    auto opened = io::open_archive(request.archive, request.format, request.task_id, false,
-                                   request.options.password);
+    PasswordRef password = request.options.password;
+    std::shared_ptr<SecureBuffer> prompt_password;
+    auto opened = io::open_archive(request.archive, request.format, request.task_id, false, password);
+    while (!opened && wants_password(opened.error()) && request.options.gate != nullptr) {
+        // An encrypted 7z header cannot even be listed without the key, so the prompt
+        // happens before the reader exists. A wrong retry comes back as
+        // CryptoWrongPassword and asks again (FR-EXT-09).
+        auto secret = ask_password(request.options.gate, request.archive, opened.error().code);
+        if (!secret) {
+            return Result<Report>::failure(secret.error());
+        }
+        prompt_password = std::move(secret.value());
+        password = prompt_password.get();
+        opened = io::open_archive(request.archive, request.format, request.task_id, false, password);
+    }
     if (!opened) {
         return Result<Report>::failure(opened.error());
     }
@@ -816,6 +891,7 @@ auto run(const Request &request) -> Result<Report> {
     }
     Request resolved = request;
     resolved.format = format;
+    resolved.options.password = password;
     // A parked prompt must not outlive a cancel (01 §4/§5): the control wakes the gate,
     // which releases every waiter at once. The hook is removed on the way out so a
     // caller-owned control never keeps a pointer to a gate that may already be gone.
@@ -824,7 +900,7 @@ auto run(const Request &request) -> Result<Report> {
         interact::Gate *gate = request.options.gate;
         request.control->set_waker([gate] { gate->cancel(); });
     }
-    Extractor extractor(reader, resolved, std::move(listed.value()));
+    Extractor extractor(reader, resolved, std::move(listed.value()), password);
     auto result = extractor.run();
     if (wake_on_cancel) {
         request.control->set_waker({});

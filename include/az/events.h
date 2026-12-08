@@ -9,8 +9,9 @@
 /// engine never touches UI state directly.
 ///
 /// Redaction contract (invariant I-4, 05 §4): an event carries no plaintext password.
-/// `NeedsPassword`/`NeedsOverwrite` only expose the error code and item name so the
-/// host can pick the right dialog text; the secret itself never enters this stream.
+/// `NeedsPassword`/`NeedsOverwrite` expose the error code, item name and (for a
+/// conflict) the destination path and comparison times so the host can render the
+/// prompt; the secret itself never enters this stream.
 
 #include <cstdint>
 #include <functional>
@@ -53,6 +54,9 @@ struct AzEvent {
     AzErrorCode code = AzErrorCode::Unknown;  ///< meaningful for Warning/Error/Needs*
     std::string message;               ///< optional human detail, ASCII-safe source text
     std::uint64_t prompt = 0;          ///< Needs* prompt id to answer; 0 for other kinds
+    std::string target;                ///< NeedsOverwrite destination path; empty otherwise
+    std::uint64_t entry_mtime = 0;     ///< NeedsOverwrite archive entry time (Unix seconds)
+    std::uint64_t existing_mtime = 0;  ///< NeedsOverwrite destination time (Unix seconds)
 };
 
 /// @brief Subscriber callback; invoked on the engine thread that emitted the event.

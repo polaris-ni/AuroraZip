@@ -83,6 +83,9 @@ typedef struct az_event_info {
     double total;          ///< denominator, <= 0 means unknown
     const char *item;      ///< UTF-8 entry/path context, may be empty
     const char *message;   ///< UTF-8 detail, may be empty
+    const char *target;    ///< NeedsOverwrite destination path; empty otherwise
+    uint64_t entry_mtime;  ///< NeedsOverwrite archive entry time (Unix seconds, 0 unknown)
+    uint64_t existing_mtime; ///< NeedsOverwrite destination time (Unix seconds, 0 unknown)
 } az_event_info;
 
 /// @brief Event callback. Runs on an engine thread; do not block it.
@@ -186,6 +189,19 @@ AZ_API az_status az_task_resume(az_task task);
 /// @param err_out Optional error detail.
 /// @return AZ_OK when the answer matched a pending prompt, AZ_COMMAND_LINE otherwise.
 AZ_API az_status az_task_answer(az_task task, int32_t kind, const char *payload, az_error_info *err_out);
+
+/// @brief Answer a specific parked prompt, optionally applying the choice to all.
+/// @param task Handle.
+/// @param prompt Prompt id from the Needs* event; 0 answers the oldest prompt.
+/// @param kind az_answer_kind value.
+/// @param payload UTF-8 bytes; password or code page for those kinds, otherwise ignored.
+/// @param payload_length Byte count; embedded NULs are preserved for passwords.
+/// @param apply_to_all Non-zero records the choice as the task-wide session answer
+///        (overwrite/keep policy), so the engine stops asking for the same kind.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when the answer matched the prompt, AZ_COMMAND_LINE otherwise.
+AZ_API az_status az_task_answer_ex(az_task task, uint64_t prompt, int32_t kind, const char *payload,
+                                   size_t payload_length, int32_t apply_to_all, az_error_info *err_out);
 
 /// @brief Wait and release a task handle. Safe on NULL; never call from a callback.
 /// @param task Handle to release.

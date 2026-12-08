@@ -60,8 +60,9 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 - **拖放**（FR-GUI-03 / FR-SHL-04）：拖出=选中条目 `begin_system_drag()`（MIME `Files`，drop 时引擎直写目标目录）；拖入=空态/目录树节点 `on_drop` 即开向导预填；aurora 跨进程拖放六后端均已接线（aurora:specification/06-app-platform.md §8.9）。
 - **右键**：条目/空白区 `Modifier::context_menu(vector<MenuItem>)`（框架自绘浮层，与原生菜单栏共享 MenuModel 数据源）。
 - **解压入口**：工具栏「解压▾」四项 = smart/here/named/flat 直接编译 JobSpec（FR-EXT-02）。
-- **密码弹窗**（FR-EXT-09）：`NeedsPassword` 事件→Dialog（区分内容加密/文件名加密两种文案，来自错误码表；会话内记忆经 `State<PasswordCache>`，仅内存）。
-- **覆盖对话框**（FR-EXT-03）：ask 策略的 `NeedsOverwrite` 应答，含「应用到全部」复选。
+- **密码弹窗**（FR-EXT-09）：`NeedsPassword` 事件→Dialog（区分内容加密/文件名加密两种文案，来自错误码表；会话内记忆经 `State<PasswordCache>`，仅内存）。当前实现：`PromptState` 持有单个 480×400 `Dialog`，条目名与引擎 message 分两行，密码框 `obscure` + 「Remember for this session (memory only)」+ I-4 说明 + `Cancel task`/`OK`；密码从 `State<string>` 取出后立即装 `SecureBuffer` 并清空 State，勾选记住只把 `shared_ptr<SecureBuffer>` 留在内存，同一任务下一次提示自动应答一次，关闭/进程结束即释放。应答走 `az_task_answer_ex(task,prompt,AZ_ANSWER_PASSWORD,payload,len,0)`，密码字节不经 `std::string` 事件或日志。`NeedsCodepage` 对话框、内容/文件名加密的文案细分列 P1。
+- **覆盖对话框**（FR-EXT-03）：ask 策略的 `NeedsOverwrite` 应答，含「应用到全部」复选。当前实现：480×680 `Dialog`，标题 `File already exists`、条目名、固定 `1 name conflict`、目标路径只显示一次，`Current file`/`From archive` 双卡对比日期与 newer/older，`Keep the newer file`/`Replace the existing file`/`Keep the existing file (skip this entry)`/`Rename to keep both` 四选，`Apply to all remaining conflicts` 默认勾选；`Cancel task`/`Continue` 回应 `az_task_answer_ex(...,apply_to_all)`，覆盖事件携带 `target/entry_mtime/existing_mtime` 供比较。
+- **异步弹层焦点**：`Dialog::show()` 只在事件派发栈内绑定 FocusManager，主队列回调弹出时需 `state.app->focus().push_scope(dialog)` 手动包住 `show()`、关闭先 `pop_scope()`，再延迟一帧 `set_focus()`（AI-010；未改 aurora）。
 
 ## 5 任务中心（FR-GUI-05）
 

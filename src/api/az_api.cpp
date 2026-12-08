@@ -11,10 +11,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -174,6 +176,9 @@ struct az_task_s {
         info.total = event.total;
         info.item = event.item.c_str();
         info.message = event.message.c_str();
+        info.target = event.target.c_str();
+        info.entry_mtime = event.entry_mtime;
+        info.existing_mtime = event.existing_mtime;
         cb(&info, context);
     }
 
@@ -436,6 +441,12 @@ az_status az_task_resume(az_task task) {
 }
 
 az_status az_task_answer(az_task task, int32_t kind, const char *payload, az_error_info *err_out) {
+    const size_t length = payload != nullptr ? std::strlen(payload) : 0;
+    return az_task_answer_ex(task, 0, kind, payload, length, 0, err_out);
+}
+
+az_status az_task_answer_ex(az_task task, uint64_t prompt, int32_t kind, const char *payload,
+                            size_t payload_length, int32_t apply_to_all, az_error_info *err_out) {
     clear(err_out);
     if (task == nullptr) {
         fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "null task handle"));
@@ -453,12 +464,13 @@ az_status az_task_answer(az_task task, int32_t kind, const char *payload, az_err
     az::interact::Answer answer;
     switch (kind) {
     case AZ_ANSWER_PASSWORD:
-        if (payload == nullptr) {
+        if (payload == nullptr && payload_length != 0) {
             fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "password answer needs a payload"));
             return AZ_COMMAND_LINE;
         }
         answer.kind = az::interact::AnswerKind::Password;
-        answer.secret = std::make_shared<az::SecureBuffer>(payload);
+        answer.secret = std::make_shared<az::SecureBuffer>(
+            std::string_view(payload != nullptr ? payload : "", payload_length));
         break;
     case AZ_ANSWER_SKIP:
         answer.kind = az::interact::AnswerKind::Skip;
@@ -478,13 +490,14 @@ az_status az_task_answer(az_task task, int32_t kind, const char *payload, az_err
             return AZ_COMMAND_LINE;
         }
         answer.kind = az::interact::AnswerKind::Codepage;
-        answer.payload = payload;
+        answer.payload = std::string(payload, payload_length);
         break;
     default:
         fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "unknown answer kind"));
         return AZ_COMMAND_LINE;
     }
-    auto replied = gate->answer(answer);
+    answer.apply_to_all = apply_to_all != 0;
+    auto replied = prompt != 0 ? gate->answer(prompt, answer) : gate->answer(answer);
     if (!replied) {
         fill(err_out, replied.error());
         return AZ_COMMAND_LINE;

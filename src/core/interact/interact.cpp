@@ -94,6 +94,13 @@ auto Gate::ask(const Question &question) -> Reply {
         event.item = question.item;
         event.code = question.code;
         event.message = question.message.empty() ? default_message(question) : question.message;
+        event.target = question.target;
+        event.entry_mtime = question.entry_mtime > 0
+                                ? static_cast<std::uint64_t>(question.entry_mtime)
+                                : 0;
+        event.existing_mtime = question.existing_mtime > 0
+                                   ? static_cast<std::uint64_t>(question.existing_mtime)
+                                   : 0;
         events_->emit(event);
     }
 

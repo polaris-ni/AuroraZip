@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -146,6 +147,19 @@ struct WizardState {
   bool initialized = false;
 };
 
+/// @brief One reverse prompt copied off the engine thread (T5.6).
+struct PromptNotice {
+  std::uint64_t task_id = 0;
+  std::uint64_t prompt = 0;
+  az_event_kind kind = AZ_EVENT_NEEDS_PASSWORD;
+  int32_t code = 0;
+  std::string item;
+  std::string message;
+  std::string target;
+  std::uint64_t entry_mtime = 0;
+  std::uint64_t existing_mtime = 0;
+};
+
 /// @brief Event-side accumulation for one task (worker threads only).
 ///
 /// The C callback runs on an engine thread, so it never touches aurora State or
@@ -157,6 +171,7 @@ struct TaskEventSink {
   std::atomic<bool> saw_progress{false};
   std::mutex message_mutex;
   std::string message;
+  std::vector<PromptNotice> prompts;  ///< guarded by message_mutex
 
   void observe(const az_event_info &event) {
     if (event.struct_size != sizeof(az_event_info)) {
@@ -172,11 +187,35 @@ struct TaskEventSink {
       std::lock_guard<std::mutex> lock(message_mutex);
       message = event.message;
     }
+    if (event.kind == AZ_EVENT_NEEDS_PASSWORD ||
+        event.kind == AZ_EVENT_NEEDS_OVERWRITE ||
+        event.kind == AZ_EVENT_NEEDS_CODEPAGE) {
+      PromptNotice notice;
+      notice.task_id = event.task_id;
+      notice.prompt = event.prompt;
+      notice.kind = static_cast<az_event_kind>(event.kind);
+      notice.code = event.code;
+      notice.item = event.item != nullptr ? event.item : "";
+      notice.message = event.message != nullptr ? event.message : "";
+      notice.target = event.target != nullptr ? event.target : "";
+      notice.entry_mtime = event.entry_mtime;
+      notice.existing_mtime = event.existing_mtime;
+      std::lock_guard<std::mutex> lock(message_mutex);
+      prompts.push_back(std::move(notice));
+    }
   }
 
   [[nodiscard]] auto last_message() -> std::string {
     std::lock_guard<std::mutex> lock(message_mutex);
     return message;
+  }
+
+  /// @brief Move every queued prompt to the main thread (called by the poller).
+  void take_prompts(std::vector<PromptNotice> &out) {
+    std::lock_guard<std::mutex> lock(message_mutex);
+    out.insert(out.end(), std::make_move_iterator(prompts.begin()),
+               std::make_move_iterator(prompts.end()));
+    prompts.clear();
   }
 };
 
@@ -229,6 +268,25 @@ struct TaskCenterState {
   au::TimerHandle refresh_timer;
 };
 
+/// @brief Reverse-prompt dialog state (T5.6, UI_DESIGN #s-dialogs).
+struct PromptState {
+  std::vector<PromptNotice> backlog;  ///< prompts waiting for the one dialog
+  bool active = false;
+  bool closing = false;
+  PromptNotice current;
+  au::State<std::string> password{std::string{}};
+  au::State<bool> remember{true};
+  au::State<int> overwrite_choice{0}; ///< 0 keep newer, 1 replace, 2 skip, 3 rename
+  au::State<bool> apply_to_all{true};
+  au::State<std::string> error{std::string{}};
+  au::Dialog *dialog = nullptr;
+  au::Widget *scene_root = nullptr;
+  au::Widget *focus_target = nullptr; ///< first control to focus when the dialog opens
+  /// @brief Secret kept for this task only (session memory, wiped on close).
+  std::shared_ptr<az::SecureBuffer> remembered;
+  std::uint64_t remembered_task = 0;
+};
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{std::string{"No archive selected."}};
@@ -257,6 +315,8 @@ struct AppState {
   WizardState wizard;
   /// @brief 任务中心（T5.5）。
   TaskCenterState tasks;
+  /// @brief 密码 / 覆盖反向交互对话框（T5.6）。
+  PromptState prompts;
   /// @brief 关窗三选一确认浮层（非拥有）。
   au::Dialog *close_dialog = nullptr;
   au::Widget *close_scene_root = nullptr;
@@ -277,6 +337,9 @@ void cancel_all_tasks(AppState &state);
 
 /// @brief Drop terminal rows from the dock and expanded window.
 void clear_finished_tasks(AppState &state);
+
+/// @brief Drain Needs* events into the reverse-prompt dialog (T5.6).
+void refresh_prompts(AppState &state);
 
 /// @brief 点击表头：同列切方向，异列换键并回到升序。
 void toggle_entry_sort(AppState &state, EntryColumn column);
@@ -583,6 +646,7 @@ void refresh_task_center(AppState &state) {
     state.close_when_idle = false;
     state.app->close_window(state.close_window_id);
   }
+  refresh_prompts(state);
 }
 
 /// @brief Find one live entry by id.
@@ -2158,6 +2222,403 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   return au::Node{std::move(column)};
 }
 
+/// @brief Unix seconds -> local `YYYY-MM-DD` for the conflict comparison.
+[[nodiscard]] auto format_mtime(std::uint64_t seconds) -> std::string {
+  if (seconds == 0) {
+    return "unknown time";
+  }
+  std::time_t stamp = static_cast<std::time_t>(seconds);
+  std::tm local{};
+#ifdef _WIN32
+  if (localtime_s(&local, &stamp) != 0) {
+    return "unknown time";
+  }
+#else
+  if (localtime_r(&stamp, &local) == nullptr) {
+    return "unknown time";
+  }
+#endif
+  char text[16] = {};
+  std::strftime(text, sizeof(text), "%Y-%m-%d", &local);
+  return text;
+}
+
+/// @brief Small comparison card for one side of a name conflict.
+[[nodiscard]] auto conflict_card(const std::string &heading, const std::string &name,
+                                 std::uint64_t mtime, const std::string &relative)
+    -> au::Node {
+  auto title = au::Text(au::TextProps().set_content(heading).set_font_size(11.0F));
+  auto file = au::Text(au::TextProps().set_content(name).set_font_size(13.0F));
+  auto meta = au::Text(au::TextProps()
+                           .set_content(format_mtime(mtime) + " · " + relative)
+                           .set_font_size(11.0F));
+  auto column = au::Column({au::Node{std::move(title)}, au::Node{std::move(file)},
+                            au::Node{std::move(meta)}});
+  column.set_gap(4.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 12.0F, .top = 10.0F, .right = 12.0F, .bottom = 10.0F}));
+  ThemedPanel panel(au::Node{std::move(column)},
+                    ThemedPanel::Role::SurfaceContainerLow, 10.0F);
+  return au::Node{std::move(panel)};
+}
+
+/// @brief Reverse-prompt actions (implemented below the dialog builder).
+void submit_prompt_password(AppState &state);
+void submit_prompt_overwrite(AppState &state);
+void cancel_prompt_task(AppState &state);
+void close_prompt_dialog(AppState &state);
+
+/// @brief Reverse-prompt content, rebuilt for every Needs* event.
+[[nodiscard]] auto build_prompt_content(AppState &state) -> au::Node {
+  auto &prompt = state.prompts;
+  const PromptNotice &notice = prompt.current;
+
+  auto title = au::Text(au::TextProps()
+                            .set_content(std::string{notice.kind == AZ_EVENT_NEEDS_PASSWORD
+                                                         ? "Input password"
+                                                         : "File already exists"})
+                            .set_font_size(16.0F));
+  auto file_name = au::Text(
+      au::TextProps().set_content(path_name(notice.item)).set_font_size(13.0F));
+  auto detail = au::Text(au::TextProps()
+                             .set_content(notice.kind == AZ_EVENT_NEEDS_PASSWORD
+                                              ? notice.message
+                                              : std::string{"1 name conflict"})
+                             .set_font_size(11.0F));
+
+  std::vector<au::Node> children;
+  children.push_back(au::Node{std::move(title)});
+  children.push_back(au::Node{std::move(file_name)});
+  children.push_back(au::Node{std::move(detail)});
+
+  if (notice.kind == AZ_EVENT_NEEDS_PASSWORD) {
+    auto password = au::TextInput(au::TextInputProps()
+                                      .set_value(prompt.password)
+                                      .set_obscure_text(true)
+                                      .set_font_size(13.0F)
+                                      .set_corner_radius(8.0F));
+    password.set_modifier(au::Modifier{}.expand().height(38.0F));
+    au::Node password_node{std::move(password)};
+    prompt.focus_target = &password_node.widget();
+    auto remember = au::Checkbox(prompt.remember);
+    remember.set_modifier(au::Modifier{}.width(20.0F).height(20.0F));
+    auto remember_label = au::Text(
+        au::TextProps()
+            .set_content(std::string{"Remember for this session (memory only)"})
+            .set_font_size(12.0F));
+    auto remember_row =
+        au::Row({au::Node{std::move(remember)}, au::Node{std::move(remember_label)}});
+    remember_row.set_gap(8.0F);
+    remember_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    auto security = au::Text(
+        au::TextProps()
+            .set_content(std::string{
+                "Passwords never enter logs, task snapshots or crash dumps (I-4)."})
+            .set_font_size(11.0F));
+    auto error = au::Text(au::TextProps()
+                              .set_content(au::computed([&prompt] {
+                                return au::LocalizedString{prompt.error.get()};
+                              }))
+                              .set_font_size(11.0F));
+    children.push_back(au::Node{std::move(password_node)});
+    children.push_back(au::Node{std::move(remember_row)});
+    children.push_back(au::Node{std::move(security)});
+    children.push_back(au::Node{std::move(error)});
+  } else {
+    auto target = au::Text(au::TextProps()
+                               .set_content(notice.target)
+                               .set_font_size(11.0F)
+                               .set_soft_wrap(true)
+                               .set_max_lines(2)
+                               .set_overflow(au::TextOverflow::Ellipsis));
+    auto newer = notice.existing_mtime >= notice.entry_mtime ? "newer" : "older";
+    auto extracted_newer =
+        notice.entry_mtime >= notice.existing_mtime ? "newer" : "older";
+    auto cards = au::Row(
+        {conflict_card("Current file", path_name(notice.item),
+                       notice.existing_mtime, newer),
+         au::Node{au::Text(au::TextProps()
+                               .set_content(std::string{"vs"})
+                               .set_font_size(11.0F))},
+         conflict_card("From archive", path_name(notice.item),
+                       notice.entry_mtime, extracted_newer)});
+    cards.set_gap(10.0F);
+    cards.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    auto choices = au::RadioGroup(
+        {"Keep the newer file", "Replace the existing file",
+         "Keep the existing file (skip this entry)", "Rename to keep both"},
+        prompt.overwrite_choice.get(), false);
+    choices.set_on_change(
+        [&prompt](int index) { prompt.overwrite_choice.set(index); });
+    choices.set_row_height(30.0F);
+    choices.set_font_size(12.0F);
+    au::Node choices_node{std::move(choices)};
+    prompt.focus_target = &choices_node.widget();
+    auto apply = au::Checkbox(prompt.apply_to_all);
+    apply.set_modifier(au::Modifier{}.width(20.0F).height(20.0F));
+    auto apply_label = au::Text(
+        au::TextProps()
+            .set_content(std::string{"Apply to all remaining conflicts"})
+            .set_font_size(12.0F));
+    auto apply_row =
+        au::Row({au::Node{std::move(apply)}, au::Node{std::move(apply_label)}});
+    apply_row.set_gap(8.0F);
+    apply_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    children.push_back(au::Node{std::move(target)});
+    children.push_back(au::Node{std::move(cards)});
+    children.push_back(au::Node{std::move(choices_node)});
+    children.push_back(au::Node{std::move(apply_row)});
+    auto error = au::Text(au::TextProps()
+                              .set_content(au::computed([&prompt] {
+                                return au::LocalizedString{prompt.error.get()};
+                              }))
+                              .set_font_size(11.0F));
+    children.push_back(au::Node{std::move(error)});
+  }
+
+  auto cancel = au::Button(std::string{"Cancel task"});
+  cancel.set_on_click([&state] { cancel_prompt_task(state); });
+  auto confirm = au::Button(
+      std::string{notice.kind == AZ_EVENT_NEEDS_PASSWORD ? "OK" : "Continue"});
+  confirm.set_on_click([&state] {
+    if (state.prompts.current.kind == AZ_EVENT_NEEDS_PASSWORD) {
+      submit_prompt_password(state);
+    } else {
+      submit_prompt_overwrite(state);
+    }
+  });
+  auto buttons = au::Row({au::Node{au::Spacer()}, au::Node{std::move(cancel)},
+                          au::Node{std::move(confirm)}});
+  buttons.set_gap(8.0F);
+  buttons.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  children.push_back(au::Node{std::move(buttons)});
+
+  auto column = au::Column(std::move(children));
+  column.set_gap(10.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 24.0F, .top = 20.0F, .right = 24.0F, .bottom = 18.0F}));
+  ThemedPanel panel(au::Node{std::move(column)}, ThemedPanel::Role::Surface, 16.0F);
+  panel.set_modifier(
+      au::Modifier{}.width(480.0F).height(notice.kind == AZ_EVENT_NEEDS_PASSWORD
+                                                  ? 400.0F
+                                                  : 680.0F));
+  return au::Node{std::move(panel)};
+}
+
+/// @brief Close the prompt dialog without answering (main thread).
+void close_prompt_dialog(AppState &state) {
+  auto *dialog = state.prompts.dialog;
+  auto *root = state.prompts.scene_root;
+  if (dialog == nullptr || state.prompts.closing) {
+    return;
+  }
+  state.prompts.closing = true;
+  // aurora-issue: AI-008 —— Dialog 开合不能在按钮回调栈里同步做。
+  au::detail::post_to_main([&state, dialog, root] {
+    if (state.app != nullptr) {
+      state.app->focus().pop_scope();
+    }
+    dialog->close();
+    state.prompts.active = false;
+    state.prompts.closing = false;
+    state.prompts.focus_target = nullptr;
+    state.prompts.current = PromptNotice{};
+    state.prompts.password.set(std::string{});
+    state.prompts.error.set(std::string{});
+    if (root != nullptr) {
+      root->invalidate_subtree_caches();
+      root->mark_needs_layout();
+    }
+  });
+}
+
+/// @brief Answer the parked password prompt (main thread).
+void submit_prompt_password(AppState &state) {
+  auto &prompt = state.prompts;
+  const std::string &text = prompt.password.get();
+  if (text.empty()) {
+    prompt.error.set(std::string{"Password cannot be empty."});
+    return;
+  }
+  if (!prompt.active) {
+    return;
+  }
+  auto entry = find_task(state.tasks, prompt.current.task_id);
+  if (entry == nullptr || entry->handle == nullptr) {
+    close_prompt_dialog(state);
+    return;
+  }
+  auto secret = std::make_shared<az::SecureBuffer>(text);
+  prompt.password.set(std::string{});
+  az_error_info detail = {};
+  detail.struct_size = sizeof(az_error_info);
+  const auto bytes = secret->bytes();
+  const az_status replied = az_task_answer_ex(
+      entry->handle, prompt.current.prompt, AZ_ANSWER_PASSWORD,
+      reinterpret_cast<const char *>(bytes.data()), bytes.size(), 0, &detail);
+  if (replied != AZ_OK) {
+    prompt.error.set(detail.message != nullptr ? detail.message
+                                                : "cannot answer the prompt");
+    return;
+  }
+  if (prompt.remember.get()) {
+    prompt.remembered = std::move(secret);
+    prompt.remembered_task = entry->id;
+  }
+  close_prompt_dialog(state);
+}
+
+/// @brief Answer the parked overwrite prompt (main thread).
+void submit_prompt_overwrite(AppState &state) {
+  auto &prompt = state.prompts;
+  if (!prompt.active) {
+    return;
+  }
+  auto entry = find_task(state.tasks, prompt.current.task_id);
+  if (entry == nullptr || entry->handle == nullptr) {
+    close_prompt_dialog(state);
+    return;
+  }
+  const int32_t kinds[] = {AZ_ANSWER_KEEP_NEWER, AZ_ANSWER_OVERWRITE,
+                           AZ_ANSWER_SKIP, AZ_ANSWER_RENAME};
+  const int index = std::clamp(prompt.overwrite_choice.get(), 0, 3);
+  az_error_info detail = {};
+  detail.struct_size = sizeof(az_error_info);
+  const az_status replied = az_task_answer_ex(
+      entry->handle, prompt.current.prompt, kinds[index], nullptr, 0,
+      prompt.apply_to_all.get() ? 1 : 0, &detail);
+  if (replied != AZ_OK) {
+    prompt.error.set(detail.message != nullptr ? detail.message
+                                                : "cannot answer the prompt");
+    return;
+  }
+  close_prompt_dialog(state);
+}
+
+/// @brief Cancel the task that is waiting on the prompt (main thread).
+void cancel_prompt_task(AppState &state) {
+  auto &prompt = state.prompts;
+  auto entry = find_task(state.tasks, prompt.current.task_id);
+  if (entry != nullptr && entry->handle != nullptr) {
+    az_task_cancel(entry->handle);
+    if (entry->phase == azgui::TaskPhase::Running ||
+        entry->phase == azgui::TaskPhase::Paused) {
+      entry->phase = azgui::TaskPhase::Cancelling;
+    }
+  }
+  close_prompt_dialog(state);
+}
+
+/// @brief Open one prompt in the reverse-interaction dialog (main thread).
+void open_prompt_dialog(AppState &state, PromptNotice notice) {
+  auto &prompt = state.prompts;
+  prompt.active = true;
+  prompt.closing = false;
+  prompt.current = std::move(notice);
+  prompt.password.set(std::string{});
+  prompt.error.set(std::string{});
+  prompt.remember.set(true);
+  prompt.overwrite_choice.set(0);
+  prompt.apply_to_all.set(true);
+  auto *dialog = prompt.dialog;
+  auto *root = prompt.scene_root;
+  if (dialog == nullptr) {
+    prompt.active = false;
+    return;
+  }
+  // 内容按事件重建；show() 与换内容同批执行，避免焦点作用域与旧控件树错位。
+  au::detail::post_to_main([&state, dialog, root] {
+    // Dialog 的 show/close 只认派发栈里的 FocusManager；主队列回调不在派发栈内，
+    // 直接压/弹窗口宿主的真实焦点管理器，否则 Tab 与输入会留在工具栏（AI-010）。
+    dialog->set_content(build_prompt_content(state));
+    if (state.app != nullptr) {
+      state.app->focus().push_scope(dialog);
+    }
+    dialog->show();
+    if (state.app != nullptr && state.prompts.focus_target != nullptr) {
+      auto *target = state.prompts.focus_target;
+      const std::uint64_t prompt_id = state.prompts.current.prompt;
+      // 新内容还没有布局，立即 set_focus 会被可见性/命中判定拒绝；等一帧后再聚焦。
+      state.app->scheduler().set_timeout(std::chrono::milliseconds{80}, [&state, target, prompt_id] {
+        if (state.prompts.active && state.prompts.current.prompt == prompt_id &&
+            target != nullptr) {
+          state.app->focus().set_focus(target);
+        }
+      });
+    }
+    if (root != nullptr) {
+      root->invalidate_subtree_caches();
+      root->mark_needs_layout();
+    }
+  });
+}
+
+/// @brief Drain Needs* events and drive the single prompt dialog.
+void refresh_prompts(AppState &state) {
+  auto &prompt = state.prompts;
+  std::vector<PromptNotice> fresh;
+  for (const auto &entry : state.tasks.entries) {
+    if (entry->sink != nullptr) {
+      entry->sink->take_prompts(fresh);
+    }
+  }
+  for (auto &notice : fresh) {
+    const bool duplicate =
+        std::any_of(prompt.backlog.begin(), prompt.backlog.end(),
+                    [&notice](const PromptNotice &queued) {
+                      return queued.task_id == notice.task_id &&
+                             queued.prompt == notice.prompt;
+                    });
+    if (!duplicate) {
+      prompt.backlog.push_back(std::move(notice));
+    }
+  }
+
+  if (prompt.active) {
+    auto entry = find_task(state.tasks, prompt.current.task_id);
+    if (entry == nullptr || entry->handle == nullptr ||
+        task_terminal(entry->phase)) {
+      close_prompt_dialog(state);
+    }
+    return;
+  }
+  if (prompt.backlog.empty()) {
+    return;
+  }
+
+  auto notice = std::move(prompt.backlog.front());
+  prompt.backlog.erase(prompt.backlog.begin());
+  if (notice.kind == AZ_EVENT_NEEDS_PASSWORD &&
+      prompt.remembered != nullptr && prompt.remembered_task == notice.task_id) {
+    // "Remember for this session" answers the next prompt of the same task without
+    // showing the dialog again; a wrong secret simply produces another prompt.
+    auto entry = find_task(state.tasks, notice.task_id);
+    if (entry != nullptr && entry->handle != nullptr) {
+      az_error_info detail = {};
+      detail.struct_size = sizeof(az_error_info);
+      const auto bytes = prompt.remembered->bytes();
+      const az_status replied = az_task_answer_ex(
+          entry->handle, notice.prompt, AZ_ANSWER_PASSWORD,
+          reinterpret_cast<const char *>(bytes.data()), bytes.size(), 0, &detail);
+      prompt.remembered.reset();
+      prompt.remembered_task = 0;
+      if (replied == AZ_OK) {
+        return;
+      }
+    }
+  }
+  if (notice.kind == AZ_EVENT_NEEDS_CODEPAGE) {
+    // Codepage is a separate dialog (T5.7); keep the queue moving meanwhile.
+    prompt.backlog.insert(prompt.backlog.begin(), std::move(notice));
+    return;
+  }
+  open_prompt_dialog(state, std::move(notice));
+}
+
 /// @brief Build the current widget tree.
 /// @param state Root state captured by the callbacks.
 /// @return Root node.
@@ -2199,6 +2660,12 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   state.close_dialog = close_dialog.get();
   close_dialog->set_content(build_close_confirm(state));
   (void)host->add_overlay(au::Node{close_dialog});
+  auto prompt_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.prompts.dialog = prompt_dialog.get();
+  state.prompts.scene_root = host.get();
+  prompt_dialog->set_content(au::Node{au::Text(std::string{})});
+  (void)host->add_overlay(au::Node{prompt_dialog});
   host->set_modifier(au::Modifier{}.expand());
   state.wizard.scene_root = host.get();
   state.close_scene_root = host.get();
@@ -2311,6 +2778,14 @@ auto main(int argc, char **argv) -> int {
   }
 
   azgui::AppState state;
+
+  // 手工验收入口：AURORAZIP_GUI_ARCHIVE 预选档案，便于在无 Open 对话框时
+  // 触发解压反向交互（密码 / 覆盖）。正常启动不受影响。
+  if (const char *archive = std::getenv("AURORAZIP_GUI_ARCHIVE");
+      archive != nullptr && *archive != '\0') {
+    state.archive.set(std::string{archive});
+    state.status.set(std::string{"archive selected"});
+  }
 
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，

@@ -110,6 +110,8 @@ void test_handle_lifecycle() {
     expect(az_task_wait(task, 1, &detail) == AZ_COMMAND_LINE, "wait before start is a usage error");
     expect(az_task_answer(task, AZ_ANSWER_SKIP, nullptr, &detail) == AZ_COMMAND_LINE,
            "answer before start has no gate");
+    expect(az_task_answer_ex(task, 0, AZ_ANSWER_SKIP, nullptr, 0, 1, &detail) == AZ_COMMAND_LINE,
+           "answer_ex before start has no gate either");
     expect(az_task_cancel(task) == AZ_OK, "cancel on a ready handle is accepted");
     expect(az_task_start(task, nullptr, nullptr, &detail) == AZ_OK, "cancelled ready handle still starts");
     expect(az_task_wait(task, 0, &detail) == AZ_CANCELLED, "cancelled task reports cancelled");

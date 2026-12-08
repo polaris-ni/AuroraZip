@@ -188,17 +188,26 @@ void test_password_question() {
 void test_answer_inside_callback() {
     az::EventStream events;
     Gate gate(&events, 3);
+    std::vector<AzEvent> seen;
     // A synchronous front-end may answer while the event is still being delivered. The
     // prompt is registered before publication, so this must not be lost.
-    auto subscription = events.subscribe([&gate](const AzEvent &event) {
+    auto subscription = events.subscribe([&gate, &seen](const AzEvent &event) {
+        seen.push_back(event);
         if (event.kind == AzEventKind::NeedsOverwrite) {
             (void)gate.answer(event.prompt, overwrite_reply());
         }
     });
-    const Reply reply = gate.ask(Question{.kind = Prompt::Overwrite, .item = "a.txt", .target = "/tmp/a.txt"});
+    const Reply reply = gate.ask(Question{.kind = Prompt::Overwrite, .item = "a.txt", .target = "/tmp/a.txt",
+                                          .entry_mtime = 1700000000, .existing_mtime = 1700003600});
     expect(reply.outcome == Outcome::Answered, "an answer given inside the callback is accepted");
     expect(reply.answer.kind == AnswerKind::Overwrite, "the callback's reply is delivered");
     expect(gate.pending() == 0, "the inline answer clears the prompt");
+    expect(!seen.empty() && seen.front().target == "/tmp/a.txt",
+           "the conflict event carries the destination path");
+    expect(!seen.empty() && seen.front().entry_mtime == 1700000000,
+           "the conflict event carries the archive time");
+    expect(!seen.empty() && seen.front().existing_mtime == 1700003600,
+           "the conflict event carries the destination time");
 }
 
 void test_timeout_does_not_poison() {

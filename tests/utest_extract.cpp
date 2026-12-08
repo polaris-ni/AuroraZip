@@ -32,10 +32,12 @@
 #include <vector>
 
 #include "az/codec/codec.h"
+#include "az/crypto/password.h"
 #include "az/extract.h"
 #include "az/format/archive.h"
 #include "az/format/format.h"
 #include "az/format/registry.h"
+#include "az/interact.h"
 
 #ifndef AZ_INTEROP_DIR
 #define AZ_INTEROP_DIR "."
@@ -102,9 +104,11 @@ auto link_entry(std::string name, std::string target) -> Spec {
 }
 
 void build_archive(const fs::path &path, Format format, const std::vector<Spec> &specs,
-                   const std::string &codec = {}) {
+                   const std::string &codec = {},
+                   az::PasswordRef password = nullptr) {
     az::format::CreateOptions options;
     options.codec = codec;
+    options.password = password;
     auto created = az::format::FormatRegistry::instance().create_writer(format, path.string(), options);
     if (!created) {
         expect(false, "cannot create writer for " + path.string());
@@ -145,13 +149,14 @@ void spit(const fs::path &path, const std::string &text) {
 
 auto extract(const fs::path &archive, const fs::path &out, Mode mode, Policy policy = Policy::Overwrite,
              az::extract::Asker asker = {}, az::extract::Control *control = nullptr,
-             az::EventStream *events = nullptr) -> az::Result<Report> {
+             az::EventStream *events = nullptr, az::interact::Gate *gate = nullptr) -> az::Result<Report> {
     az::extract::Request request;
     request.archive = archive.string();
     request.options.mode = mode;
     request.options.policy = policy;
     request.options.out_dir = out.string();
     request.options.ask = std::move(asker);
+    request.options.gate = gate;
     request.control = control;
     request.events = events;
     request.task_id = 7;
@@ -563,6 +568,52 @@ void write_interop_manifest(const fs::path &dir) {
     spit(dir / "cases.txt", text);
 }
 
+/// @brief FR-EXT-09: a payload-only encrypted entry parks on NeedsPassword, then
+/// continues with the answered SecureBuffer.
+void test_password_prompt(const fs::path &dir) {
+    const fs::path archive = dir / "password.zip";
+    auto secret = std::make_shared<az::SecureBuffer>("t56-secret");
+    build_archive(archive, Format::Zip,
+                  {file_entry("secret.txt", "classified payload", 1700000000), },
+                  {}, secret.get());
+
+    az::EventStream events;
+    std::vector<az::AzEvent> seen;
+    auto subscription = events.subscribe([&seen](const az::AzEvent &event) { seen.push_back(event); });
+    az::interact::Gate gate(&events, 56);
+    std::thread host([&gate, secret] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (gate.pending() == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        const auto ids = gate.pending_ids();
+        if (!ids.empty()) {
+            (void)gate.answer(ids.front(),
+                              az::interact::Answer{.kind = az::interact::AnswerKind::Password,
+                                                   .secret = secret});
+        }
+    });
+    auto report = extract(archive, dir / "password_out", Mode::Here, Policy::Overwrite, {}, nullptr,
+                          &events, &gate);
+    host.join();
+
+    expect(static_cast<bool>(report), "password prompt extraction completes");
+    expect(report && report.value().failed == 0, "the answered entry lands");
+    expect(slurp(dir / "password_out" / "secret.txt") == "classified payload",
+           "the decrypted payload is byte-identical");
+    bool saw_prompt = false;
+    for (const auto &event : seen) {
+        if (event.kind == az::AzEventKind::NeedsPassword) {
+            saw_prompt = true;
+            expect(event.item == "secret.txt", "the prompt names the encrypted entry");
+            expect(event.target.empty(), "a password prompt carries no destination");
+        }
+        expect(event.message.find("t56-secret") == std::string::npos,
+               "no event text leaks the secret");
+    }
+    expect(saw_prompt, "NeedsPassword was emitted before the entry could be opened");
+}
+
 }  // namespace
 
 auto main() -> int {
@@ -576,6 +627,7 @@ auto main() -> int {
         test_layouts(dir);
         test_overwrite_matrix(dir);
         test_control(dir);
+        test_password_prompt(dir);
         test_recovery(dir);
         test_safety(dir);
         write_interop_manifest(dir);
