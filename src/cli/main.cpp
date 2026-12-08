@@ -24,6 +24,8 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include "aurora/cli/args.h"
@@ -380,11 +382,63 @@ auto real_main(int argc, char **argv) -> int {
 
 }  // namespace
 
+#ifdef _WIN32
+/// @brief Convert one wide string to UTF-8 (never throws; empty on failure).
+auto wide_to_utf8(const wchar_t *text) -> std::string {
+    if (text == nullptr || *text == L'\0') {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), needed, nullptr, nullptr);
+    out.pop_back();
+    return out;
+}
+
+/// @brief Re-read the command line as Unicode (FR-CLI-09).
+///
+/// The CRT hands `main` an ACP-encoded argv, which loses characters outside the
+/// active code page. `GetCommandLineW` + `CommandLineToArgvW` keeps the original
+/// UTF-16 command line; this function converts every argument to UTF-8.
+/// @param arguments Receives UTF-8 arguments, argv[0] first.
+/// @return true when the Unicode command line could be parsed.
+auto unicode_arguments(std::vector<std::string> &arguments) -> bool {
+    int count = 0;
+    LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (wide == nullptr) {
+        return false;
+    }
+    arguments.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        arguments.push_back(wide_to_utf8(wide[i]));
+    }
+    LocalFree(wide);
+    return !arguments.empty();
+}
+#endif
+
 /// @brief Process entry. Exit codes follow SPEC.md table 6-3:
 ///        0 ok, 1 warning, 2 fatal, 7 command line, 8 out of memory, 255 cancelled.
 /// @param argc Argument count.
 /// @param argv Argument vector.
 /// @return Process exit code.
 auto main(int argc, char **argv) -> int {
+#ifdef _WIN32
+    // FR-CLI-09: the console and the CRT must agree on UTF-8 before any output.
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    std::vector<std::string> arguments;
+    if (unicode_arguments(arguments)) {
+        std::vector<char *> pointers;
+        pointers.reserve(arguments.size());
+        for (std::string &argument : arguments) {
+            pointers.push_back(argument.data());
+        }
+        return real_main(static_cast<int>(pointers.size()), pointers.data());
+    }
+#endif
     return real_main(argc, argv);
 }

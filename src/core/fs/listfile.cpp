@@ -5,6 +5,7 @@
 /// parses well inside the 2 s budget without building an index or a regex.
 
 #include "az/fs/listfile.h"
+#include "az/io/path.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +24,7 @@ namespace {
 
 /// @brief Read the whole file; false when it cannot be opened.
 auto read_all(const std::string &path, std::vector<std::uint8_t> &bytes) -> bool {
-    std::FILE *file = std::fopen(path.c_str(), "rb");
+    std::FILE *file = io::fopen_utf8(path, "rb");
     if (file == nullptr) {
         return false;
     }

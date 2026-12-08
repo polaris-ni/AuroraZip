@@ -25,6 +25,7 @@
 
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 
 #include "sevenz_crypto.h"
@@ -313,7 +314,12 @@ class SevenZipReader final : public IArchiveReader {
         // the previous handle can make SzArEx_Open reject an otherwise valid archive.
         std::memset(&look_, 0, sizeof(look_));
         std::memset(&archive_, 0, sizeof(archive_));
+#ifdef _WIN32
+        const auto native = io::to_path(file);
+        if (InFile_OpenW(&archive_.file, native.c_str()) != 0) {
+#else
         if (InFile_Open(&archive_.file, file.c_str()) != 0) {
+#endif
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + file,
                            "check the path and read permission"));

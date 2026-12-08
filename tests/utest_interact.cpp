@@ -285,6 +285,7 @@ void test_two_prompts_by_id() {
     Gate gate(&events, 8);
     Reply replies[2];
     std::thread first([&gate, &replies] { replies[0] = gate.ask(Question{.kind = Prompt::Overwrite, .item = "one"}); });
+    expect(wait_for_pending(gate, 1), "the first worker parks before the second starts");
     std::thread second([&gate, &replies] { replies[1] = gate.ask(Question{.kind = Prompt::Overwrite, .item = "two"}); });
     expect(wait_for_pending(gate, 2), "two workers park on their own prompts");
     const auto ids = gate.pending_ids();

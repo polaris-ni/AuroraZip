@@ -20,6 +20,7 @@
 
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 
 #if defined(AZ_HAVE_ZLIB) || defined(AZ_HAVE_BZIP2) || defined(AZ_HAVE_ZSTD) || defined(AZ_HAVE_LZMA_XZ)
@@ -34,11 +35,7 @@ namespace {
 class SingleWriterBase : public IArchiveWriter {
   public:
     SingleWriterBase(std::string path, CreateOptions options) : path_(std::move(path)), options_(std::move(options)) {
-#ifdef _WIN32
-        fopen_s(&file_, path_.c_str(), "wb");
-#else
-        file_ = std::fopen(path_.c_str(), "wb");
-#endif
+        file_ = io::fopen_utf8(path_, "wb");
         if (file_ == nullptr) {
             log::error(log::Channel::Format, "single-stream writer: cannot open " + path_ + " for writing");
         }

@@ -10,6 +10,7 @@
 /// reintroduced by every container.
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -25,6 +26,16 @@ namespace az::io {
 /// @param path Native path.
 /// @return UTF-8 text.
 [[nodiscard]] auto to_utf8(const std::filesystem::path &path) -> std::string;
+
+/// @brief Open a UTF-8 path with the C runtime, bypassing the Windows ANSI code page.
+///
+/// `std::fopen` receives the active ANSI code page on Windows, so a Chinese or emoji
+/// archive name silently fails to open. Containers use this helper instead; POSIX
+/// forwards to `std::fopen` after the extended-path transform.
+/// @param utf8 Path text.
+/// @param mode `"rb"`, `"wb"`, `"r+b"`, `"ab"`... as in `std::fopen`.
+/// @return File handle, or null when it cannot be opened.
+[[nodiscard]] auto fopen_utf8(std::string_view utf8, const char *mode) -> std::FILE *;
 
 /// @brief Whether a path names a network (UNC) share.
 ///

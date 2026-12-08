@@ -181,6 +181,9 @@ if (AZ_BUILD_CLI)
     add_executable(azcli src/cli/main.cpp)
     set_target_properties(azcli PROPERTIES OUTPUT_NAME "aurorazip")
     target_link_libraries(azcli PRIVATE az_cli az_api az_aurora_interface)
+    if (WIN32)
+        target_link_libraries(azcli PRIVATE shell32)
+    endif ()
     az_setup_aurora_consumer(azcli)
 endif ()
 
@@ -470,6 +473,10 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_streams.py"
                          "$<TARGET_FILE:azcli>")
         set_tests_properties(check_cli_streams PROPERTIES DEPENDS "utest_cli;azcli")
+        add_test(NAME check_cli_unicode
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_unicode.py"
+                         "$<TARGET_FILE:azcli>")
+        set_tests_properties(check_cli_unicode PROPERTIES DEPENDS "utest_cli;azcli")
     endif ()
 
     add_executable(utest_exit tests/utest_exit.cpp)

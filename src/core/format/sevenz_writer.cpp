@@ -31,6 +31,7 @@
 #include "az/crypto/cipher.h"
 #include "az/format/registry.h"
 #include "az/fs/sanitize.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 #include "az/pipeline.h"
 
@@ -902,11 +903,7 @@ class SevenZipWriter final : public IArchiveWriter {
 
     SevenZipWriter(std::string path, CreateOptions options)
         : path_(std::move(path)), options_(std::move(options)), pool_(options_.threads) {
-#ifdef _WIN32
-        fopen_s(&file_, path_.c_str(), "wb");
-#else
-        file_ = std::fopen(path_.c_str(), "wb");
-#endif
+        file_ = io::fopen_utf8(path_, "wb");
         if (file_ == nullptr) {
             log::error(log::Channel::Format, "7z writer: cannot open " + path_ + " for writing");
         }

@@ -25,6 +25,7 @@
 
 #include "az/format/registry.h"
 #include "az/fs/sanitize.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 
 namespace az::format::tar {
@@ -73,11 +74,7 @@ class TarWriter final : public IArchiveWriter {
     auto operator=(TarWriter &&) -> TarWriter & = delete;
 
     TarWriter(std::string path, CreateOptions options) : path_(std::move(path)), options_(std::move(options)) {
-#ifdef _WIN32
-        fopen_s(&file_, path_.c_str(), "wb");
-#else
-        file_ = std::fopen(path_.c_str(), "wb");
-#endif
+        file_ = io::fopen_utf8(path_, "wb");
         if (file_ == nullptr) {
             log::error(log::Channel::Format, "tar writer: cannot open " + path_ + " for writing");
         }

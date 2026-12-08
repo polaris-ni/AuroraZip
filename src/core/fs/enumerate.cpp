@@ -9,6 +9,7 @@
 /// entry order regardless of filesystem iteration order.
 
 #include "az/fs/enumerate.h"
+#include "az/io/path.h"
 
 #include <algorithm>
 #include <chrono>
@@ -101,7 +102,7 @@ auto split_segments(std::string_view text) -> std::vector<std::string_view> {
 
 /// @brief Containment test on already-canonical paths.
 bool within(const std::filesystem::path &base, const std::filesystem::path &target) {
-    const std::string relative = target.lexically_relative(base).generic_string();
+    const std::string relative = io::to_utf8(target.lexically_relative(base));
     return !relative.empty() && !relative.starts_with("..");
 }
 
@@ -193,7 +194,7 @@ auto make_entry(const std::filesystem::path &path, const std::string &name, Entr
     -> EnumEntry {
     EnumEntry entry;
     entry.name = name;
-    entry.path = path.string();
+    entry.path = io::to_utf8(path);
     entry.kind = kind;
     entry.size = kind == EntryKind::File ? meta.size : 0;
     entry.mtime = meta.mtime;
@@ -243,7 +244,8 @@ auto included_by_pattern(const EnumOptions &options, const std::string &name) ->
 }
 
 auto entry_name(const std::filesystem::path &path, const std::filesystem::path &base) -> std::string {
-    std::string text = path.lexically_relative(base).generic_string();
+    std::string text = io::to_utf8(path.lexically_relative(base));
+    std::replace(text.begin(), text.end(), '\\', '/');
     if (text == ".") {
         // The base directory itself: its contents land at the archive root, the way
         // "7z a out.zip ." drops the leading "./".
@@ -251,7 +253,8 @@ auto entry_name(const std::filesystem::path &path, const std::filesystem::path &
     }
     if (text.empty() || text.starts_with("..")) {
         // Outside the base: strip the root/drive so the name stays relative (FR-CMP-10).
-        text = path.relative_path().generic_string();
+        text = io::to_utf8(path.relative_path());
+        std::replace(text.begin(), text.end(), '\\', '/');
     }
     while (text.starts_with("./")) {
         text.erase(0, 2);
@@ -330,17 +333,17 @@ auto walk_directory(WalkContext &ctx, const std::filesystem::path &dir, const st
     }
     if (ec) {
         std::string message = "cannot read directory \"";
-        message += dir.string();
+        message += io::to_utf8(dir);
         message += '"';
         ctx.report.warnings.push_back(std::move(message));
         return out;
     }
     std::ranges::sort(children, [](const auto &left, const auto &right) {
-        return left.path().filename().generic_string() < right.path().filename().generic_string();
+        return io::to_utf8(left.path().filename()) < io::to_utf8(right.path().filename());
     });
 
     for (const auto &child : children) {
-        const std::string leaf = child.path().filename().generic_string();
+        const std::string leaf = io::to_utf8(child.path().filename());
         std::string child_name = name;
         if (!child_name.empty()) {
             child_name += '/';
@@ -350,7 +353,7 @@ auto walk_directory(WalkContext &ctx, const std::filesystem::path &dir, const st
         const auto status = child.symlink_status(status_ec);
         if (status_ec) {
             std::string message = "cannot stat \"";
-            message += child.path().string();
+            message += io::to_utf8(child.path());
             message += '"';
             ctx.report.warnings.push_back(std::move(message));
             continue;
@@ -440,12 +443,12 @@ auto wildcard_match(const std::string &name, const std::string &pattern, bool ig
 
 auto is_within(const std::string &base, const std::string &target) -> bool {
     std::error_code ec;
-    const auto base_path = std::filesystem::weakly_canonical(std::filesystem::path{base}, ec);
+    const auto base_path = std::filesystem::weakly_canonical(io::to_path(base), ec);
     if (ec) {
         return false;
     }
     ec.clear();
-    const auto target_path = std::filesystem::weakly_canonical(std::filesystem::path{target}, ec);
+    const auto target_path = std::filesystem::weakly_canonical(io::to_path(target), ec);
     if (ec) {
         return false;
     }
@@ -461,7 +464,7 @@ auto enumerate(const std::vector<std::string> &roots, const EnumOptions &options
     WalkContext ctx{.options = options};
     std::error_code ec;
     ctx.base = options.base_dir.empty() ? std::filesystem::current_path(ec)
-                                        : std::filesystem::absolute(std::filesystem::path{options.base_dir}, ec);
+                                        : std::filesystem::absolute(io::to_path(options.base_dir), ec);
     if (ec) {
         return Result<EnumReport>::failure(
             make_error(AzErrorCode::IoDiskFull, "cannot resolve the base directory", "check the working directory"));
@@ -475,7 +478,7 @@ auto enumerate(const std::vector<std::string> &roots, const EnumOptions &options
 
     for (const std::string &root : roots) {
         ec.clear();
-        const auto path = std::filesystem::absolute(std::filesystem::path{root}, ec).lexically_normal();
+        const auto path = std::filesystem::absolute(io::to_path(root), ec).lexically_normal();
         if (ec) {
             return Result<EnumReport>::failure(
                 make_error(AzErrorCode::JobspecInvalid, "cannot resolve input \"" + root + "\""));

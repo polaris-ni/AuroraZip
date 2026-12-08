@@ -57,7 +57,7 @@ bool supports_update(Format value) {
 /// @brief First bytes of a file, empty when it cannot be read.
 auto read_header(const std::string &path) -> std::vector<std::uint8_t> {
     std::vector<std::uint8_t> header;
-    std::FILE *file = std::fopen(path.c_str(), "rb");
+    std::FILE *file = io::fopen_utf8(path, "rb");
     if (file == nullptr) {
         return header;
     }
@@ -136,8 +136,10 @@ auto replace_file(const std::string &source, const std::string &target) -> Resul
     const std::wstring to = widen(target);
     if (from.empty() || to.empty() ||
         ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        return Result<void>::failure(make_error(AzErrorCode::IoDiskFull, "update: cannot replace \"" + target + "\"",
-                                               "close any program holding the archive open"));
+        return Result<void>::failure(make_error(AzErrorCode::IoDiskFull,
+                                                "update: cannot replace \"" + target + "\" (win32 " +
+                                                    std::to_string(::GetLastError()) + ")",
+                                                "close any program holding the archive open"));
     }
     return Result<void>::success();
 #else
@@ -373,7 +375,7 @@ auto apply(const Request &request) -> Result<Report> {
     bool archive_exists = false;
     {
         // fopen keeps one path-encoding convention with the containers (UTF-8 argv).
-        std::FILE *probe_file = std::fopen(request.archive.c_str(), "rb");
+        std::FILE *probe_file = io::fopen_utf8(request.archive, "rb");
         if (probe_file != nullptr) {
             archive_exists = true;
             std::fclose(probe_file);

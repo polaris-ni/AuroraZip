@@ -24,6 +24,7 @@
 
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 
 #if defined(AZ_HAVE_ZLIB) || defined(AZ_HAVE_BZIP2) || defined(AZ_HAVE_ZSTD) || defined(AZ_HAVE_LZMA_XZ)
@@ -195,11 +196,7 @@ class SingleStreamReaderBase : public IArchiveReader {
     auto operator=(const SingleStreamReaderBase &) -> SingleStreamReaderBase & = delete;
 
     auto open() -> Result<void> {
-#if defined(_WIN32)
-        fopen_s(&file_, path_.c_str(), "rb");
-#else
-        file_ = std::fopen(path_.c_str(), "rb");
-#endif
+        file_ = io::fopen_utf8(path_, "rb");
         if (file_ == nullptr) {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + path_, "check the path and read permission"));

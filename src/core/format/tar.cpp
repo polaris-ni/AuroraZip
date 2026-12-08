@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "az/format/registry.h"
+#include "az/io/path.h"
 #include "az/logger.h"
 
 namespace az::format::tar {
@@ -170,11 +171,7 @@ class TarReader final : public IArchiveReader {
     auto operator=(const TarReader &) -> TarReader & = delete;
 
     auto open() -> Result<void> {
-#if defined(_WIN32)
-        fopen_s(&file_, path_.c_str(), "rb");
-#else
-        file_ = std::fopen(path_.c_str(), "rb");
-#endif
+        file_ = io::fopen_utf8(path_, "rb");
         if (file_ == nullptr) {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + path_, "check the path and read permission"));

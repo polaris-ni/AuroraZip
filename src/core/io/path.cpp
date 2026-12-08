@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -108,6 +109,22 @@ auto extended(std::string_view utf8) -> std::string {
     std::replace(text.begin(), text.end(), '/', '\\');
     out.append(text);
     return out;
+}
+
+auto fopen_utf8(std::string_view utf8, const char *mode) -> std::FILE * {
+#ifdef _WIN32
+    const std::wstring wide = widen(extended(utf8));
+    if (wide.empty() || mode == nullptr) {
+        return nullptr;
+    }
+    std::wstring wide_mode(mode, mode + std::strlen(mode));
+    return ::_wfopen(wide.c_str(), wide_mode.c_str());
+#else
+    if (mode == nullptr) {
+        return nullptr;
+    }
+    return std::fopen(extended(utf8).c_str(), mode);
+#endif
 }
 
 auto placeholder_state(std::string_view utf8) -> Placeholder {

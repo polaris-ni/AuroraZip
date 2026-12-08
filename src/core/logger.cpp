@@ -2,6 +2,7 @@
 /// @brief Log levels, channels, sinks and the file sink (codespec/ARCHITECTURE.md §6).
 
 #include "az/logger.h"
+#include "az/io/path.h"
 
 #include <algorithm>
 #include <chrono>
@@ -208,12 +209,7 @@ auto ScopedFileSink::open(const std::string &path) -> Result<void> {
     }
     // Plain fopen on UTF-8 text: long-path and UNC handling belongs to the io layer
     // (codespec/specification/01 §6, TASK.md T1.13).
-    std::FILE *handle = nullptr;
-#if defined(_WIN32)
-    fopen_s(&handle, path.c_str(), "a");
-#else
-    handle = std::fopen(path.c_str(), "a");
-#endif
+    std::FILE *handle = io::fopen_utf8(path, "a");
     if (handle == nullptr) {
         return Result<void>::failure(
             make_error(AzErrorCode::IoDiskFull, "cannot open log file: " + path,
