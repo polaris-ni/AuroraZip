@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "az/codec/codec.h"
+#include "az/crypto/password.h"
 #include "az/format/archive.h"
 #include "az/format/registry.h"
 
@@ -212,15 +213,11 @@ void test_honest_refusals() {
     // Out-of-range index is a usage error, not a crash.
     expect(!reader->open_entry(listed.value().size() + 5, nullptr).ok(), "index out of range rejected");
 
-    // Handing a password to a container whose linked decoder has no AES path must be
-    // refused with the dedicated code rather than silently ignored (05 §1/§4). The
-    // reference is only tested for nullness on this path -- the reader returns before
-    // touching it -- so a sentinel pointer is safe here.
-    az::Result<std::unique_ptr<az::format::DecompressSink>> with_password =
-        reader->open_entry(0, reinterpret_cast<const az::SecureBuffer *>(1));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): 哨兵指针仅测非空
-    expect(!with_password.ok() && with_password.error().code == az::AzErrorCode::CryptoHeadEncrypted,
-           "password request reports the pending T2.1 capability");
-    expect(!with_password.error().suggestion.empty(), "refusal carries a repair hint");
+    // 7z AES is now supported (T2.1): a password handed to an archive that is not
+    // encrypted is simply unused, never a refusal or a crash.
+    const az::SecureBuffer unused_password{"unused-password"};
+    auto with_password = reader->open_entry(0, &unused_password);
+    expect(with_password.ok(), "password on an unencrypted 7z archive is ignored");
 }
 
 void test_damaged_archive() {

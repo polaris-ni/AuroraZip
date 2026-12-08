@@ -39,6 +39,12 @@ struct OpenOptions {
     /// read. Only the repair tool sets this (FR-TOOL-04); ordinary readers keep failing
     /// loudly on a damaged trailer instead of silently presenting a scanned listing.
     bool recover_index = false;
+    /// Password for containers whose *header* is encrypted, null when none is supplied.
+    ///
+    /// Header-encrypted 7z archives (`-mhe=on`) hide names and sizes, so the password is
+    /// needed at open time, before `list()` can answer. Payload-only encryption stays
+    /// lazy: `open_entry` receives the password and decrypts then (05 §4).
+    PasswordRef password = nullptr;
 };
 
 /// @brief Factory that opens a container for reading.

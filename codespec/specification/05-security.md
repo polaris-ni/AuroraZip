@@ -9,7 +9,7 @@
 
 | 场景 | 实现 | 要点 |
 | --- | --- | --- |
-| 7z AES-256-CBC + SHA-256 迭代 KDF | 集成 7z SDK 同源路径（**T2.1 第二批，未落地**） | 与 7-Zip 双向互解；可选头部（文件名）加密 → reader 无密码时仅报 `crypto-head-encrypted`（区别于内容密码错误，FR-EXT-09 双文案数据源） |
+| 7z AES-256-CBC + SHA-256 迭代 KDF | 产品侧自持（`crypto::AesCbc` + `sevenz_kdf_sha256`，AES 块借 SDK `Aes.c`；头部解析/解密/临时档重写在 `sevenz_crypto.cpp`） | **读写双向已落地**（T2.1 第二批）：每 folder `[AES, main]`，`-mhe` 风格头部 `AES+LZMA1`；口令按 UTF-16LE 入 KDF；缺密码 `CryptoHeadEncrypted`、错密码 `CryptoWrongPassword`；BCJ2+密码 `FormatUnsupported` |
 | zip WinZip AE-1(AES128/192/256+HMAC) / AE-2 | 自实现于 crypto 层（`az/crypto/cipher.h`；AES 块借 7z SDK `Aes.c`/`AesOpt.c`，模式/KDF/帧格式产品自持） | **AE-1 读写、AE-2 只读已落地**；写侧固定 AES-256，读侧 128/192/256 全支持；密钥派生 PBKDF2-HMAC-SHA1 1000 轮（AppNote 口径），MAC 覆盖密文、截断 10 字节 |
 | ZipCrypto | **仅解压**，读到即 WARN `crypto-weak-zipcrypto` | 不提供写入路径（同 RAR 建模思路）；已落地读侧（PKZIP 流密码 + check byte，bit3 时用 DOS 时间高字节） |
 | RAR5 加密 | unRAR 只读 | 授权边界 |
@@ -23,11 +23,17 @@
 - 头字段：method 99 + `0x9901` 扩展（vendor `AE`，version 1 = AE-1，strength 3 = AES-256，真实方法 0/8），`version_needed=51`，通用标志 bit0；AE-1 的本地头与中央目录保留明文 CRC，AE-2 写零并由 reader 置 `has_crc=false`。
 - 读取侧：AE-1/AE-2 与 ZipCrypto 统一走 `PayloadStream`（Plain/Aes/ZipCrypto 三态），`finish()` 在交付完明文后校验 HMAC，失败报 `FormatCorrupt`；缺密码与错密码都报 `CryptoWrongPassword`，AE 版本/强度非法或构建缺 AES 后端报 `FormatUnsupported`。
 - 写入侧：`CreateOptions::password`（`PasswordRef`）非空即加密，空串报 `CliOptionInvalid`；目录与零字节成员保持明文（WinZip 惯例）；明文缓冲加密后 `secure_wipe`。不支持加密的容器（7z/tar/单流）显式返回 `FormatUnsupported`，不写明文冒充加密。
-- 验证：`utest_zcrypto`（往返、原始字节断言、错密码、MAC 篡改、AE-2 变异档、自建 ZipCrypto 档、空密码拒绝）+ `check_zip_crypto`（纯 Python AES/hashlib 独立实现 + libarchive `--passphrase` 第三方交叉，ctest 门禁）；7z AES 与 RAR5 加密读属后续批次。
+- 验证：`utest_zcrypto`（往返、原始字节断言、错密码、MAC 篡改、AE-2 变异档、自建 ZipCrypto 档、空密码拒绝）+ `check_zip_crypto`（纯 Python AES/hashlib 独立实现 + libarchive `--passphrase` 第三方交叉，ctest 门禁）；RAR5 加密读属后续批次（T1.7）。
+
+**已落地形态（T2.1 第二批，7z 侧）**
+
+- 写：每个 folder 在压缩 coder 前追加 AES coder（`[AES, main]`、bond `{1,0}`、unpack `[压缩后字节数, 明文]`），随机 16 字节 IV 写入 coder props（`0x53 0x0F + IV`，cycles=19、salt 为空），CBC 加密后零填充到 16 字节，pack CRC 整段省略（密文与明文 CRC 不对应）；`CreateOptions::encrypt_header` 为真时明文头先 LZMA1 压缩再 AES，包成 `kEncodedHeader`（pack 流落在数据区、PackPos 按字节计）。空密码 `CliOptionInvalid`，BCJ2+密码、多 pack-stream folder `FormatUnsupported`。
+- 读：`sevenz_crypto.cpp` 自持 7z StreamsInfo/FilesInfo 解析，`kEncodedHeader` 先 AES 解密再 LZMA1/LZMA2 解码出明文头；内容加密时逐 folder 流式解密并重写成去掉 AES 的临时档（PackPos 归零、pack 尺寸重排、SubStreams/FilesInfo 原字节保留），再交 SDK 解码。`sevenz.cpp` 的 `OpenOptions::password` 走懒解密：内容加密先列名、`open_entry` 才解密；头部加密 `open` 即要求密码，缺密码报 `CryptoHeadEncrypted`。
+- 验证：`utest_z7crypto`（writer 内容/头部往返、缺/错密码、真实 7-Zip 26.01 双语料逐字节）+ `check_7z_crypto`（真实 7-Zip 反向解自研双档并逐字节比对，覆盖「无名密码不能列头部加密档」）；全量 ctest 43/43。
 
 ## 2 KDF 与内存参数
 
-口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。zip 侧已落地：PBKDF2-HMAC-SHA1 固定 1000 轮、输出 2×key + 2 字节（AES-256 即 66），长口令先按 RFC 2104 哈希再入 KDF；7z 的 SHA-256 迭代 KDF 随 T2.1 第二批。强度指示（FR-SEC-04，P1）：熵估算器（字符集广度×长度−字典词惩罚）五级显示，纯 UI 层，不入引擎。
+口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。zip 侧已落地：PBKDF2-HMAC-SHA1 固定 1000 轮、输出 2×key + 2 字节（AES-256 即 66），长口令先按 RFC 2104 哈希再入 KDF；7z 侧已落地：SHA-256 单次迭代（默认 cycles=19，`0x3F` 为 raw key，>24 轮拒绝），口令按 7-Zip 口径转 UTF-16LE 后入摘要，不额外拷贝明文口令。强度指示（FR-SEC-04，P1）：熵估算器（字符集广度×长度−字典词惩罚）五级显示，纯 UI 层，不入引擎。
 
 ## 3 路径穿越防护（FR-SEC-03 / I-5）
 

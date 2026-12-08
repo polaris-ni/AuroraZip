@@ -136,6 +136,47 @@ class SessionKey final {
 
     friend auto pbkdf2_hmac_sha1(std::span<const std::byte>, std::span<const std::byte>, unsigned,
                                  std::size_t) -> Result<SessionKey>;
+    friend auto sevenz_kdf_sha256(std::span<const std::byte>, std::span<const std::byte>, unsigned)
+        -> Result<SessionKey>;
+};
+
+/// @brief AES-CBC over whole blocks, the mode 7z AES-256 uses (05 §1, T2.1).
+///
+/// 7z encrypts a pack stream with zero padding to the block boundary and stores the
+/// unpadded length in the header, so `process()` only takes whole blocks; the caller
+/// truncates. One instance serves one stream: the chaining state lives in the slate, so
+/// chunked calls are equivalent to one whole-buffer call.
+class AesCbc final {
+  public:
+    /// @brief Empty instance; `init()` must succeed before `process()` is called.
+    AesCbc() noexcept;
+    ~AesCbc();
+
+    AesCbc(const AesCbc &) = delete;
+    auto operator=(const AesCbc &) -> AesCbc & = delete;
+    AesCbc(AesCbc &&) = delete;
+    auto operator=(AesCbc &&) -> AesCbc & = delete;
+
+    /// @brief Install the key, the IV and the direction.
+    /// @param key 16, 24 or 32 bytes.
+    /// @param iv 16-byte IV; 7z stores it in the coder properties.
+    /// @param decrypt true selects the decrypt schedule (Aes_SetKey_Dec).
+    /// @return Success, JobspecInvalid for a bad length, FormatUnsupported without AES.
+    auto init(std::span<const std::byte> key, std::span<const std::byte> iv, bool decrypt) -> Result<void>;
+
+    /// @brief Transform whole blocks in place.
+    /// @param data Buffer to transform in place.
+    /// @param size Byte count; a non-multiple of 16 is ignored (caller contract).
+    void process(std::uint8_t *data, std::size_t size) noexcept;
+
+    /// @brief Whether `init()` succeeded (diagnostics only).
+    /// @return true when a key is installed.
+    [[nodiscard]] auto ready() const noexcept -> bool;
+
+  private:
+    struct Impl;
+
+    std::unique_ptr<Impl> impl_;
 };
 
 /// @brief PBKDF2 with HMAC-SHA1 (RFC 2898), the derivation WinZip AE specifies.
@@ -146,5 +187,21 @@ class SessionKey final {
 /// @return Key material, or FormatUnsupported when the build has no SHA-1 backend.
 [[nodiscard]] auto pbkdf2_hmac_sha1(std::span<const std::byte> password, std::span<const std::byte> salt,
                                    unsigned iterations, std::size_t out_bytes) -> Result<SessionKey>;
+
+/// @brief 7z AES key derivation: SHA-256 over `2^cycles_power` `salt|password|counter` records.
+///
+/// This is 7-Zip's own scheme (CKeyInfo::CalcKey), not PBKDF2: every round contributes a
+/// record to one running SHA-256, and the final digest is the key. `counter` is an 8-byte
+/// little-endian round index whose upper half stays zero. `0x3F` selects the "no KDF"
+/// variant, where the key is `salt|password` zero-padded to 32 bytes.
+///
+/// 7-Zip hashes the password as **UTF-16LE**, not as the bytes the CLI received, so this
+/// function transcodes `password` (UTF-8) first; callers pass `SecureBuffer::bytes()`.
+/// @param password Password as UTF-8 bytes.
+/// @param salt Salt bytes (0..16; 7-Zip's own encoder writes none by default).
+/// @param cycles_power log2 of the round count; 0x3F means "raw key material".
+/// @return 32-byte key, or FormatUnsupported outside the supported cycle range.
+[[nodiscard]] auto sevenz_kdf_sha256(std::span<const std::byte> password, std::span<const std::byte> salt,
+                                     unsigned cycles_power) -> Result<SessionKey>;
 
 }  // namespace az::crypto

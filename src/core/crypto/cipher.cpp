@@ -17,6 +17,7 @@
 #include "az/crypto/cipher.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -26,6 +27,7 @@
 #if defined(AZ_HAVE_7Z_CONTAINER)
 #include <Aes.h>
 #include <Sha1.h>
+#include <Sha256.h>
 #else
 // Without the SDK the factories below report FormatUnsupported; no table setup is needed.
 #endif
@@ -49,6 +51,7 @@ void prepare_once() {
     std::call_once(once, []() {
         AesGenTables();
         Sha1Prepare();
+        Sha256Prepare();
     });
 }
 
@@ -413,6 +416,226 @@ auto pbkdf2_hmac_sha1(std::span<const std::byte> password, std::span<const std::
     static_cast<void>(iterations);
     static_cast<void>(out_bytes);
     return Result<SessionKey>::failure(make_error(AzErrorCode::FormatUnsupported, "crypto: this build has no SHA-1 backend",
+                                                  "rebuild with AZ_WITH_7ZSDK=ON"));
+#endif
+}
+
+// --------------------------------------------------------------- AES-CBC (7z)
+
+struct AesCbc::Impl {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    /// iv(4 words) | keyMode + round keys, same slate as AesCtr (Aes.h).
+    alignas(16) UInt32 slate[AES_NUM_IVMRK_WORDS] = {};
+    bool decrypt = false;
+    /// Aligned staging area: the SDK CBC entry points require a 16-byte aligned buffer,
+    /// while container callers hand us plain byte spans.
+    alignas(16) std::array<std::uint8_t, 4096> scratch{};
+#else
+    std::size_t unused = 0;
+#endif
+};
+
+AesCbc::AesCbc() noexcept = default;
+
+AesCbc::~AesCbc() {
+    if (impl_ != nullptr) {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+        secure_wipe(impl_->slate, sizeof(impl_->slate));
+        secure_wipe(impl_->scratch.data(), impl_->scratch.size());
+#endif
+    }
+}
+
+auto AesCbc::init(std::span<const std::byte> key, std::span<const std::byte> iv, bool decrypt) -> Result<void> {
+    if (key.size() != 16 && key.size() != 24 && key.size() != 32) {
+        return Result<void>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "crypto: AES key must be 16, 24 or 32 bytes"));
+    }
+    if (iv.size() != 16) {
+        return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid, "crypto: AES-CBC IV must be 16 bytes"));
+    }
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    prepare_once();
+    impl_ = std::make_unique<Impl>();
+    impl_->decrypt = decrypt;
+    const Byte *key_bytes = reinterpret_cast<const Byte *>(key.data());
+    if (decrypt) {
+        Aes_SetKey_Dec(impl_->slate + 4, key_bytes, static_cast<unsigned>(key.size()));
+    } else {
+        Aes_SetKey_Enc(impl_->slate + 4, key_bytes, static_cast<unsigned>(key.size()));
+    }
+    AesCbc_Init(impl_->slate, reinterpret_cast<const Byte *>(iv.data()));
+    return Result<void>::success();
+#else
+    static_cast<void>(decrypt);
+    return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported, "crypto: this build has no AES backend",
+                                            "rebuild with AZ_WITH_7ZSDK=ON"));
+#endif
+}
+
+void AesCbc::process(std::uint8_t *data, std::size_t size) noexcept {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    if (impl_ == nullptr || data == nullptr) {
+        return;
+    }
+    const std::size_t blocks = size / AES_BLOCK_SIZE;
+    const auto code = impl_->decrypt ? g_AesCbc_Decode : g_AesCbc_Encode;
+    std::size_t done = 0;
+    while (done < blocks) {
+        const std::size_t chunk = std::min(blocks - done, impl_->scratch.size() / AES_BLOCK_SIZE);
+        const std::size_t bytes = chunk * AES_BLOCK_SIZE;
+        std::memcpy(impl_->scratch.data(), data + done * AES_BLOCK_SIZE, bytes);
+        code(impl_->slate, impl_->scratch.data(), chunk);
+        std::memcpy(data + done * AES_BLOCK_SIZE, impl_->scratch.data(), bytes);
+        done += chunk;
+    }
+    secure_wipe(impl_->scratch.data(), impl_->scratch.size());
+#else
+    static_cast<void>(data);
+    static_cast<void>(size);
+#endif
+}
+
+auto AesCbc::ready() const noexcept -> bool { return impl_ != nullptr; }
+
+// ------------------------------------------------------------ 7z SHA-256 KDF
+
+namespace {
+
+#if defined(AZ_HAVE_7Z_CONTAINER)
+/// @brief Feed each UTF-16LE code unit derived from UTF-8 `text` to `sink`.
+///
+/// 7-Zip hashes the password as UTF-16LE (`CKeyInfo::CalcKey` receives the
+/// `UnicodeString` bytes), so every KDF below has to transcode first. Malformed UTF-8
+/// maps to U+FFFD; the CLI only produces valid UTF-8, this is just a guard.
+template <typename Sink>
+void for_each_utf16le_unit(std::span<const std::byte> text, Sink &&sink) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::uint32_t b0 = static_cast<std::uint32_t>(text[i]);
+        std::uint32_t code_point = 0;
+        std::size_t extra = 0;
+        if (b0 < 0x80U) {
+            code_point = b0;
+        } else if ((b0 & 0xE0U) == 0xC0U) {
+            code_point = b0 & 0x1FU;
+            extra = 1;
+        } else if ((b0 & 0xF0U) == 0xE0U) {
+            code_point = b0 & 0x0FU;
+            extra = 2;
+        } else if ((b0 & 0xF8U) == 0xF0U) {
+            code_point = b0 & 0x07U;
+            extra = 3;
+        } else {
+            code_point = 0xFFFDU;
+        }
+        bool valid = extra == 0 || i + extra < text.size();
+        for (std::size_t k = 1; valid && k <= extra; ++k) {
+            const std::uint32_t cont = static_cast<std::uint32_t>(text[i + k]);
+            if ((cont & 0xC0U) != 0x80U) {
+                valid = false;
+            } else {
+                code_point = (code_point << 6) | (cont & 0x3FU);
+            }
+        }
+        i += valid ? extra + 1 : 1;
+        if (!valid) {
+            code_point = 0xFFFDU;
+        }
+        if (code_point >= 0x10000U) {
+            code_point -= 0x10000U;
+            sink(static_cast<std::uint16_t>(0xD800U + (code_point >> 10)));
+            sink(static_cast<std::uint16_t>(0xDC00U + (code_point & 0x3FFU)));
+        } else {
+            sink(static_cast<std::uint16_t>(code_point));
+        }
+    }
+}
+
+/// @brief 7z record order is `salt | password(UTF-16LE) | counter`, repeated per round.
+auto sevenz_record_hash(std::span<const std::byte> password, std::span<const std::byte> salt,
+                        std::uint32_t rounds) -> std::array<std::uint8_t, 32> {
+    std::array<std::uint8_t, 32> digest{};
+    CSha256 sha{};
+    Sha256_Init(&sha);
+    std::uint8_t stage[64] = {};
+    std::size_t staged = 0;
+    for (std::uint32_t round = 0; round < rounds; ++round) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): SDK 的 C 接口取 const Byte*，字节语义不变
+        const Byte *salt_bytes = reinterpret_cast<const Byte *>(salt.data());
+        std::uint8_t counter[8] = {};
+        for (unsigned i = 0; i < 4; ++i) {
+            counter[i] = static_cast<std::uint8_t>((round >> (8 * i)) & 0xFFU);
+        }
+        if (!salt.empty()) {
+            Sha256_Update(&sha, salt_bytes, salt.size());
+        }
+        staged = 0;
+        auto stage_unit = [&](std::uint16_t unit) {
+            stage[staged++] = static_cast<std::uint8_t>(unit & 0xFFU);
+            stage[staged++] = static_cast<std::uint8_t>((unit >> 8) & 0xFFU);
+            if (staged == sizeof(stage)) {
+                Sha256_Update(&sha, stage, staged);
+                staged = 0;
+            }
+        };
+        for_each_utf16le_unit(password, stage_unit);
+        if (staged != 0) {
+            Sha256_Update(&sha, stage, staged);
+        }
+        Sha256_Update(&sha, counter, sizeof(counter));
+    }
+    secure_wipe(stage, sizeof(stage));
+    Sha256_Final(&sha, digest.data());
+    secure_wipe(&sha, sizeof(sha));
+    return digest;
+}
+#endif
+
+}  // namespace
+
+auto sevenz_kdf_sha256(std::span<const std::byte> password, std::span<const std::byte> salt,
+                       unsigned cycles_power) -> Result<SessionKey> {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    prepare_once();
+    if (salt.size() > 16) {
+        return Result<SessionKey>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "crypto: 7z salt longer than 16 bytes"));
+    }
+    SessionKey key;
+    key.bytes_.resize(32);
+    if (cycles_power == 0x3Fu) {
+        // "No KDF" variant: salt then UTF-16LE password, zero padded / truncated to
+        // 32 bytes.
+        std::size_t at = 0;
+        for (std::size_t i = 0; i < salt.size() && at < key.bytes_.size(); ++i) {
+            key.bytes_[at++] = salt[i];
+        }
+        auto key_unit = [&](std::uint16_t unit) {
+            if (at < key.bytes_.size()) {
+                key.bytes_[at++] = static_cast<std::byte>(unit & 0xFFU);
+            }
+            if (at < key.bytes_.size()) {
+                key.bytes_[at++] = static_cast<std::byte>((unit >> 8) & 0xFFU);
+            }
+        };
+        for_each_utf16le_unit(password, key_unit);
+        return Result<SessionKey>::success(std::move(key));
+    }
+    if (cycles_power > 24U) {
+        // 7-Zip refuses above 2^24 as well (k_NumCyclesPower_Supported_MAX).
+        return Result<SessionKey>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "crypto: 7z KDF cycles beyond the supported maximum"));
+    }
+    auto digest = sevenz_record_hash(password, salt, 1U << cycles_power);
+    std::memcpy(key.bytes_.data(), digest.data(), key.bytes_.size());
+    secure_wipe(digest.data(), digest.size());
+    return Result<SessionKey>::success(std::move(key));
+#else
+    static_cast<void>(password);
+    static_cast<void>(salt);
+    static_cast<void>(cycles_power);
+    return Result<SessionKey>::failure(make_error(AzErrorCode::FormatUnsupported, "crypto: this build has no SHA-256 backend",
                                                   "rebuild with AZ_WITH_7ZSDK=ON"));
 #endif
 }

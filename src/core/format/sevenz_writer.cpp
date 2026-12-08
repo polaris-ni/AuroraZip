@@ -8,7 +8,8 @@
 /// start-header CRC and per-entry CRCs, so both our own reader and libarchive can
 /// validate the archive without a header-decoding step.
 ///
-/// Scope: no AES (T2.1), no volumes, no comments. Unknown codec slugs are rejected
+/// Scope: AES-256 content/header encryption (T2.1 batch 2), no volumes, no comments.
+/// Unknown codec slugs are rejected
 /// rather than silently downgraded. Encoding runs on the bounded pipeline (01 §3.1):
 /// solid/non-solid blocks and, for single large LZMA2 files, 2 MiB dictionary slices
 /// are compressed by the worker pool with backpressure; payloads are still buffered
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include "az/codec/codec.h"
+#include "az/crypto/cipher.h"
 #include "az/format/registry.h"
 #include "az/logger.h"
 #include "az/pipeline.h"
@@ -62,6 +64,10 @@ constexpr Byte AURORA_K_NID_EMPTY_FILE = 0x0F;
 constexpr Byte AURORA_K_NID_NAME = 0x11;
 constexpr Byte AURORA_K_NID_M_TIME = 0x14;
 constexpr Byte AURORA_K_NID_WIN_ATTRIBUTES = 0x15;
+constexpr Byte AURORA_K_NID_ENCODED_HEADER = 0x17;
+
+/// 7z AES-256 coder tuning: 7-Zip's own encoder writes no salt and 2^19 KDF rounds.
+constexpr unsigned AURORA_K_7Z_AES_CYCLES = 19;
 
 constexpr uint64_t AURORA_K_SIGNATURE_HEADER_SIZE = 32;
 constexpr uint64_t AURORA_K_EPOCH_SHIFT_TICKS = 11644473600ULL * 10000000ULL;
@@ -210,7 +216,7 @@ struct ByteOutStream {
     }
 };
 
-enum class Method : uint8_t { Copy, Lzma1, Lzma2, Ppmd, Bcj2 };
+enum class Method : uint8_t { Copy, Lzma1, Lzma2, Ppmd, Bcj2, Aes };
 
 struct Coder {
     Method method = Method::Copy;
@@ -255,6 +261,8 @@ auto method_bytes(Method method) -> std::vector<Byte> {
     case Method::Bcj2:
         // k_BCJ2 in 7zDec.c is 0x0303011B (7-Zip's x86 BCJ2 method ID).
         return {0x03, 0x03, 0x01, 0x1B};
+    case Method::Aes:
+        return {0x06, 0xF1, 0x07, 0x01};
     }
     return {0x00};
 }
@@ -463,8 +471,7 @@ auto encode_folder(const std::vector<Byte> &input, Method method, int level, std
         break;
     }
     case Method::Bcj2: {
-        // A 7z BCJ2 folder has one fixed shape (7zDec.c CheckSupportedFolder):
-        // three main-method coders feed BCJ2's MAIN/CALL/JUMP inputs, BCJ2 is the
+        // A 7z BCJ2 folder has one fixed shape (7zDec.c CheckSupportedFolder):        // three main-method coders feed BCJ2's MAIN/CALL/JUMP inputs, BCJ2 is the
         // fourth coder, and the raw range-coder stream is the fourth packed stream.
         // The SDK also declares BCJ2 with four *input* streams and one output.
         // Any other arrangement is rejected at parse time, so mirror it exactly.
@@ -510,6 +517,9 @@ auto encode_folder(const std::vector<Byte> &input, Method method, int level, std
         }
         break;
     }
+    case Method::Aes:
+        // AES is attached after encoding (encrypt_stream), never chosen as a codec.
+        break;
     }
     return folder;
 }
@@ -580,6 +590,51 @@ auto encode_lzma2_chunk(const std::vector<Byte> &slice, int level, uint32_t dict
     return out;
 }
 
+/// @brief 7z AES coder properties: flag byte, size byte, then the IV (no salt).
+///
+/// Layout per 7zAes.cpp `CKeyInfo::WriteCoderProperties`: bits 0-5 hold the cycle
+/// power, bit 6 marks an IV, bit 7 marks a salt; the second byte carries `size - 1`
+/// nibbles. 7-Zip's encoder writes no salt for content encryption, and the reader
+/// derives `ivSize = ((b0 >> 6) & 1) + (b1 & 0x0F)`.
+auto aes_coder_props(const std::vector<Byte> &iv) -> std::vector<Byte> {
+    std::vector<Byte> props;
+    props.reserve(2 + iv.size());
+    props.push_back(static_cast<Byte>((AURORA_K_7Z_AES_CYCLES & 0x3FU) | 0x40U));
+    props.push_back(static_cast<Byte>(iv.size() - 1));
+    props.insert(props.end(), iv.begin(), iv.end());
+    return props;
+}
+
+/// @brief One encrypted pack stream and the IV its coder properties must carry.
+struct EncryptedStream {
+    std::vector<Byte> bytes;
+    std::vector<Byte> iv;
+};
+
+/// @brief AES-256-CBC encrypt one pack stream, zero padded to the AES block.
+///
+/// 7z stores the *unpadded* length as the AES coder's unpack size, so decoders truncate
+/// after decrypting; the padding bytes themselves never reach the user.
+auto encrypt_stream(const az::crypto::SessionKey &key, const std::vector<Byte> &plain)
+    -> az::Result<EncryptedStream> {
+    EncryptedStream out;
+    out.iv.assign(16, 0);
+    if (auto random = az::crypto::fill_random(out.iv.data(), out.iv.size()); !random) {
+        return az::Result<EncryptedStream>::failure(random.error());
+    }
+    std::vector<Byte> padded = plain;
+    padded.resize(((plain.size() + 15U) / 16U) * 16U, 0);
+    az::crypto::AesCbc cbc;
+    const std::span<const std::byte> iv_bytes(reinterpret_cast<const std::byte *>(out.iv.data()), out.iv.size());
+    if (auto init = cbc.init(key.bytes(), iv_bytes, false); !init) {
+        return az::Result<EncryptedStream>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "7z AES: cannot initialise the cipher"));
+    }
+    cbc.process(padded.data(), padded.size());
+    out.bytes = std::move(padded);
+    return az::Result<EncryptedStream>::success(std::move(out));
+}
+
 void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
     write_number(out, folder.coders.size());
     for (const Coder &coder : folder.coders) {
@@ -618,7 +673,10 @@ void serialize_folder(const Folder &folder, std::vector<Byte> &out) {
 }
 
 /// @brief Build the complete uncompressed header (01 §3.1, DOC/7zFormat.txt).
-auto build_header(const std::vector<Folder> &folders, const std::vector<FileRecord> &files) -> std::vector<Byte> {
+/// @param write_pack_crcs false for encrypted archives: the stored bytes are ciphertext,
+///        so a pack CRC would describe the wrong stream and 7-Zip's encoder omits it too.
+auto build_header(const std::vector<Folder> &folders, const std::vector<FileRecord> &files,
+                  bool write_pack_crcs) -> std::vector<Byte> {
     std::vector<Byte> header;
     header.push_back(AURORA_K_NID_HEADER);
     // No folder means no MainStreamsInfo at all. Emitting the section with zero folders
@@ -641,11 +699,13 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
                 write_number(header, size);
             }
         }
-        header.push_back(AURORA_K_NID_CRC);
-        header.push_back(1);  // all CRCs defined
-        for (const Folder &folder : folders) {
-            for (uint32_t crc : folder.pack_crcs) {
-                write_u32(header, crc);
+        if (write_pack_crcs) {
+            header.push_back(AURORA_K_NID_CRC);
+            header.push_back(1);  // all CRCs defined
+            for (const Folder &folder : folders) {
+                for (uint32_t crc : folder.pack_crcs) {
+                    write_u32(header, crc);
+                }
             }
         }
         header.push_back(AURORA_K_NID_END);
@@ -757,6 +817,81 @@ auto build_header(const std::vector<Folder> &folders, const std::vector<FileReco
     return header;
 }
 
+/// @brief Encoded header split into its StreamsInfo description and the pack bytes it points at.
+struct EncodedHeader {
+    std::vector<Byte> streams;
+    std::vector<Byte> pack;
+};
+
+/// @brief Wrap a plain header into `kEncodedHeader`: LZMA1 compression, then AES-256.
+///
+/// This is 7-Zip's `-mhe=on` shape: the encoded header is a one-folder StreamsInfo whose
+/// pack stream is AES over the LZMA1 stream of the real header. Names are gone from the
+/// clear until the password decrypts this stream; the cycle power and IV travel in the
+/// AES coder properties.
+/// @param key Derived 7z AES key.
+/// @param plain_header Header bytes from `build_header`.
+/// @param pack_pos Offset of the encoded header's pack stream (relative to +32).
+/// @param level Compression level for the header's LZMA1 stream.
+/// @return StreamsInfo + pack bytes, or an error when compression fails.
+auto build_encoded_header(const az::crypto::SessionKey &key, const std::vector<Byte> &plain_header,
+                          uint64_t pack_pos, int level) -> az::Result<EncodedHeader> {
+    std::vector<Byte> lzma_props;
+    const std::vector<Byte> compressed = encode_lzma(plain_header, level, lzma_props);
+    if (compressed.empty()) {
+        return az::Result<EncodedHeader>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "7z header compression failed"));
+    }
+    auto encrypted = encrypt_stream(key, compressed);
+    if (!encrypted) {
+        return az::Result<EncodedHeader>::failure(encrypted.error());
+    }
+
+    Folder folder;
+    Coder aes;
+    aes.method = Method::Aes;
+    aes.props = aes_coder_props(encrypted.value().iv);
+    Coder lzma;
+    lzma.method = Method::Lzma1;
+    lzma.props = lzma_props;
+    folder.coders.push_back(std::move(aes));
+    folder.coders.push_back(std::move(lzma));
+    // Coders are declared output-last: AES input 0 takes the pack stream, LZMA input 1
+    // consumes AES output 0. Unpack sizes follow the same order (compressed, plain).
+    folder.bonds = {{1, 0}};
+    folder.unpack_sizes = {compressed.size(), plain_header.size()};
+    folder.pack_sizes = {encrypted.value().bytes.size()};
+
+    std::vector<Byte> out;
+    out.push_back(AURORA_K_NID_ENCODED_HEADER);
+    out.push_back(AURORA_K_NID_PACK_INFO);
+    write_number(out, pack_pos);
+    write_number(out, 1);  // one pack stream
+    out.push_back(AURORA_K_NID_SIZE);
+    write_number(out, folder.pack_sizes[0]);
+    out.push_back(AURORA_K_NID_END);
+
+    out.push_back(AURORA_K_NID_UNPACK_INFO);
+    out.push_back(AURORA_K_NID_FOLDER);
+    write_number(out, 1);
+    out.push_back(0);  // folders stored inline
+    serialize_folder(folder, out);
+    out.push_back(AURORA_K_NID_CODERS_UNPACK_SIZE);
+    write_number(out, folder.unpack_sizes[0]);
+    write_number(out, folder.unpack_sizes[1]);
+    out.push_back(AURORA_K_NID_END);
+
+    out.push_back(AURORA_K_NID_SUB_STREAMS_INFO);
+    out.push_back(AURORA_K_NID_NUM_UNPACK_STREAM);
+    write_number(out, 1);
+    out.push_back(AURORA_K_NID_END);
+    out.push_back(AURORA_K_NID_END);
+    EncodedHeader encoded;
+    encoded.streams = std::move(out);
+    encoded.pack = std::move(encrypted.value().bytes);
+    return az::Result<EncodedHeader>::success(std::move(encoded));
+}
+
 class SevenZipWriter final : public IArchiveWriter {
   public:
     SevenZipWriter(const SevenZipWriter &) = delete;
@@ -849,17 +984,45 @@ class SevenZipWriter final : public IArchiveWriter {
             return Result<void>::failure(collected.error());
         }
 
+        // Encryption runs after compression: each pack stream is already a finished
+        // byte sequence, so AES is appended as a final coder and only the stored bytes
+        // change. The same key serves every folder and the header (T2.1).
+        std::optional<az::crypto::SessionKey> key;
+        if (options_.password != nullptr) {
+            auto derived = az::crypto::sevenz_kdf_sha256(options_.password->bytes(), {},
+                                                        AURORA_K_7Z_AES_CYCLES);
+            if (!derived) {
+                return Result<void>::failure(derived.error());
+            }
+            key.emplace(std::move(derived.value()));
+            auto encrypted = encrypt_folders(key.value());
+            if (!encrypted) {
+                return Result<void>::failure(encrypted.error());
+            }
+        }
+
         // Packets were accumulated in encode order; flatten them so PackInfo offsets
         // stay deterministic and match the per-folder sizes written in the header.
         std::vector<Byte> packets;
         for (const auto &packet : packets_) {
             packets.insert(packets.end(), packet.begin(), packet.end());
         }
-        const std::vector<Byte> header = build_header(folders_, files_);
+        std::vector<Byte> header = build_header(folders_, files_, !key.has_value());
+        std::vector<Byte> header_pack;
+        if (key.has_value() && options_.encrypt_header) {
+            // The encoded header's pack stream must sit after the main pack streams, and
+            // PackPos counts bytes from there, not the packet count.
+            auto encoded = build_encoded_header(key.value(), header, packets.size(), options_.level);
+            if (!encoded) {
+                return Result<void>::failure(encoded.error());
+            }
+            header_pack = std::move(encoded.value().pack);
+            header = std::move(encoded.value().streams);
+        }
 
         std::vector<Byte> start;
         start.reserve(20);
-        write_u64(start, packets.size());  // header offset relative to the 32-byte signature
+        write_u64(start, packets.size() + header_pack.size());  // header offset relative to the 32-byte signature
         write_u64(start, header.size());
         write_u32(start, az::codec::crc32(header.data(), header.size()));
         std::vector<Byte> signature;
@@ -872,8 +1035,10 @@ class SevenZipWriter final : public IArchiveWriter {
 
         const bool wrote_signature = std::fwrite(signature.data(), 1, signature.size(), file_) == signature.size();
         const bool wrote_packets = packets.empty() || std::fwrite(packets.data(), 1, packets.size(), file_) == packets.size();
+        const bool wrote_header_pack =
+            header_pack.empty() || std::fwrite(header_pack.data(), 1, header_pack.size(), file_) == header_pack.size();
         const bool wrote_header = std::fwrite(header.data(), 1, header.size(), file_) == header.size();
-        if (std::fflush(file_) != 0 || !wrote_signature || !wrote_packets || !wrote_header) {
+        if (std::fflush(file_) != 0 || !wrote_signature || !wrote_packets || !wrote_header_pack || !wrote_header) {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "7z writer could not flush " + path_, "check free disk space"));
         }
@@ -1053,6 +1218,43 @@ class SevenZipWriter final : public IArchiveWriter {
         return submit_block(std::move(indices), std::move(joined));
     }
 
+    /// @brief Encrypt every folder's single pack stream and prepend the AES coder.
+    ///
+    /// Folder shape after this call is 7-Zip's non-BCJ2 encrypted form: two coders
+    /// [AES, main], one bond `{1, 0}` (main input consumes AES output), unpack sizes
+    /// `[compressed, plain]`, one pack stream and no pack CRC. Multi-stream folders
+    /// (BCJ2) would need one AES coder per pack stream, which this writer refuses
+    /// rather than emitting a graph it cannot verify.
+    auto encrypt_folders(const az::crypto::SessionKey &key) -> Result<void> {
+        if (folders_.size() != packets_.size()) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::FormatUnsupported, "7z encryption does not support multi-stream folders",
+                           "choose a single-stream codec (bcj2 folders stay unencryptable)"));
+        }
+        for (std::size_t i = 0; i < folders_.size(); ++i) {
+            Folder &folder = folders_[i];
+            if (folder.coders.size() != 1 || folder.pack_sizes.size() != 1) {
+                return Result<void>::failure(
+                    make_error(AzErrorCode::FormatUnsupported, "7z encryption: unexpected folder shape"));
+            }
+            const std::size_t plain_size = packets_[i].size();
+            auto encrypted = encrypt_stream(key, packets_[i]);
+            if (!encrypted) {
+                return Result<void>::failure(encrypted.error());
+            }
+            Coder aes;
+            aes.method = Method::Aes;
+            aes.props = aes_coder_props(encrypted.value().iv);
+            folder.coders.insert(folder.coders.begin(), std::move(aes));
+            folder.bonds = {{1, 0}};
+            folder.unpack_sizes.insert(folder.unpack_sizes.begin(), plain_size);
+            packets_[i] = std::move(encrypted.value().bytes);
+            folder.pack_sizes = {packets_[i].size()};
+            folder.pack_crcs.clear();
+        }
+        return Result<void>::success();
+    }
+
     /// @brief One pipeline job result: folder metadata plus its packed streams.
     struct EncodedBlock {
         Folder folder;
@@ -1108,11 +1310,20 @@ auto create_writer(const std::string &path, const CreateOptions &options) -> Res
                        "leave volume_size empty (T1.13)"));
     }
     if (options.password != nullptr) {
-        // 7z AES-256 (content and header encryption) is the second T2.1 batch; until it
-        // lands, a password means "refuse", never "write plaintext and call it encrypted".
-        return Result<std::unique_ptr<IArchiveWriter>>::failure(make_error(
-            AzErrorCode::FormatUnsupported, "7z encryption is not implemented yet",
-            "use zip (WinZip AE-1) for encrypted archives in this build"));
+        if (options.password->empty()) {
+            return Result<std::unique_ptr<IArchiveWriter>>::failure(
+                make_error(AzErrorCode::CliOptionInvalid, "7z encryption needs a non-empty password"));
+        }
+        if (codec == "bcj2") {
+            // 7-Zip encrypts BCJ2 folders with one AES coder per pack stream, a graph
+            // this writer does not emit (it would be unverifiable without 7-Zip).
+            return Result<std::unique_ptr<IArchiveWriter>>::failure(make_error(
+                AzErrorCode::FormatUnsupported, "7z encryption does not support the bcj2 codec",
+                "choose copy, lzma, lzma2 or ppmd"));
+        }
+    } else if (options.encrypt_header) {
+        return Result<std::unique_ptr<IArchiveWriter>>::failure(
+            make_error(AzErrorCode::CliOptionInvalid, "7z header encryption needs a password"));
     }
     return Result<std::unique_ptr<IArchiveWriter>>::success(
         std::make_unique<SevenZipWriter>(path, options));

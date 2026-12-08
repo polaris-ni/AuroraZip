@@ -103,6 +103,7 @@ add_library(az_core STATIC
         src/core/format/rpm.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
+        src/core/format/sevenz_crypto.cpp
         src/core/format/sevenz_writer.cpp
         src/core/format/zip.cpp
         src/core/format/zip_writer.cpp
@@ -214,6 +215,13 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_zcrypto PRIVATE az_core)
     target_compile_definitions(utest_zcrypto PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/zcrypto")
     add_test(NAME utest_zcrypto COMMAND utest_zcrypto)
+
+    add_executable(utest_z7crypto tests/utest_z7crypto.cpp)
+    target_link_libraries(utest_z7crypto PRIVATE az_core)
+    target_compile_definitions(utest_z7crypto PRIVATE
+                               AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+                               AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/z7crypto")
+    add_test(NAME utest_z7crypto COMMAND utest_z7crypto)
 
     add_executable(utest_pipeline tests/utest_pipeline.cpp)
     target_link_libraries(utest_pipeline PRIVATE az_core)
@@ -389,6 +397,12 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_zip_crypto.py"
                          "${CMAKE_BINARY_DIR}/interop/zcrypto")
         set_tests_properties(check_zip_crypto PROPERTIES DEPENDS utest_zcrypto)
+        # 7z AES has its own independent validator: the real 7-Zip CLI must accept both
+        # the content-encrypted and the -mhe-style header-encrypted writer output (T2.1).
+        add_test(NAME check_7z_crypto
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_7z_crypto.py"
+                         "${CMAKE_BINARY_DIR}/interop/z7crypto")
+        set_tests_properties(check_7z_crypto PROPERTIES DEPENDS utest_z7crypto)
         add_test(NAME check_tar_interop
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_tar_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/tar")

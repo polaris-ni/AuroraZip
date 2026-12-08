@@ -10,19 +10,24 @@
 /// Scope of this step, reported honestly through Result rather than by half-working:
 ///  - solid and non-solid LZMA/LZMA2/PPMD/BCJ2/Delta/Copy coders (the C decoder set);
 ///  - UTF-16LE entry names, mtime, attributes, per-file CRC;
-///  - encrypted archives -> crypto-head-encrypted (the C API has no AES path; the
-///    password plumbing lands with T2.1/T2.3, so claiming support here would lie).
+///  - AES-256 content and `-mhe` header encryption through `sevenz_crypto.cpp`, which
+///    removes the AES step before the SDK sees the stream (TASK.md T2.1 batch 2);
+///  - encrypted BCJ2 graphs -> format-unsupported (one AES coder per pack stream).
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "az/codec/codec.h"
 #include "az/format/registry.h"
 #include "az/logger.h"
+
+#include "sevenz_crypto.h"
 
 #if defined(AZ_HAVE_7Z_CONTAINER)
 
@@ -104,12 +109,12 @@ auto sdk_failure(SRes res, const char *context) -> Error {
         return make_error(AzErrorCode::FormatCorrupt, std::string{context} + ": damaged structure",
                           "try the repair tool (FR-TOOL-04)");
     case SZ_ERROR_UNSUPPORTED:
-        // The C decoder set excludes AES: an encrypted archive (header or payload)
-        // reaches this code. Password support lands with T2.1/T2.3, so report the
-        // dedicated code rather than the generic unsupported one (05 §1).
-        return make_error(AzErrorCode::CryptoHeadEncrypted,
+        // AES itself never reaches the SDK: sevenz_crypto removes it first. What is
+        // left here is a graph this engine does not rewrite (e.g. BCJ2 + AES, which
+        // needs one AES coder per pack stream), or a coder the SDK lacks.
+        return make_error(AzErrorCode::FormatUnsupported,
                           std::string{context} + ": encrypted or unsupported coder",
-                          "AES-256 7z archives become readable with TASK.md T2.1");
+                          "this coder/encryption combination is not supported");
     case SZ_ERROR_MEM:
         return make_error(AzErrorCode::OutOfMemory, std::string{context} + ": allocation failed",
                           "close other processes or lower the thread count");
@@ -122,43 +127,57 @@ auto sdk_failure(SRes res, const char *context) -> Error {
 /// @brief Reader backed by one open file and one decoded solid-block cache.
 class SevenZipReader final : public IArchiveReader {
   public:
-    explicit SevenZipReader(std::string path) : path_(std::move(path)) {}
+    explicit SevenZipReader(std::string path, PasswordRef password)
+        : path_(std::move(path)), open_password_(password) {}
 
-    ~SevenZipReader() override { release(); }
+    ~SevenZipReader() override {
+        release();
+        if (!decrypt_path_.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove(decrypt_path_, ignored);
+        }
+    }
 
     SevenZipReader(const SevenZipReader &) = delete;
     auto operator=(const SevenZipReader &) -> SevenZipReader & = delete;
 
     /// @brief Open the container and parse its header.
-    /// @return Success, or the mapped SDK error (never an exception).
+    ///
+    /// Two passes: first the SDK directly, which handles compressed (but unencrypted)
+    /// headers; when that fails or the folders carry AES, `prepare_encrypted_copy`
+    /// removes the AES step into a temp archive and the SDK parses that instead.
+    /// @return Success, or the mapped/decryption error (never an exception).
     auto open() -> Result<void> {
         // The SDK fills g_CrcTable at run time; the official sample calls this once
         // before any decode (7zMain.c). Idempotent under concurrency.
         std::call_once(g_crc_once, [] { CrcGenerateTable(); });
-        if (InFile_Open(&archive_.file, path_.c_str()) != 0) {
+        auto direct = open_sdk(path_);
+        if (direct) {
+            // Probe with no password: a content-encrypted archive reports
+            // CryptoHeadEncrypted here (names stay readable), a plain one succeeds.
+            // The probe never writes a copy, so listing stays cheap.
+            auto probe = prepare_encrypted_copy(path_, nullptr);
+            if (!probe && probe.error().code == AzErrorCode::CryptoHeadEncrypted) {
+                content_encrypted_ = true;
+            }
+            return Result<void>::success();
+        }
+        // The SDK could not read the header at all; the usual cause is header AES. The
+        // crypto helper either decrypts it or reports why it cannot.
+        auto prepared = prepare_encrypted_copy(path_, open_password_);
+        if (!prepared) {
+            if (prepared.error().code == AzErrorCode::CryptoHeadEncrypted) {
+                header_encrypted_ = true;
+            }
+            return Result<void>::failure(prepared.error());
+        }
+        if (prepared.value().copy_path.empty()) {
+            return Result<void>::failure(direct.error());
+        }
+        if (!reopen_prepared(prepared.value())) {
             return Result<void>::failure(
-                make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + path_,
-                           "check the path and read permission"));
+                make_error(AzErrorCode::CryptoWrongPassword, "7z: cannot open the decrypted archive"));
         }
-        file_open_ = true;
-        FileInStream_CreateVTable(&archive_);
-        look_.buf = static_cast<Byte *>(ISzAlloc_Alloc(&kAllocMain, kLookBufSize));
-        if (look_.buf == nullptr) {
-            return Result<void>::failure(make_error(AzErrorCode::OutOfMemory, "reader buffer allocation failed"));
-        }
-        look_.bufSize = kLookBufSize;
-        look_.realStream = &archive_.vt;
-        LookToRead2_CreateVTable(&look_, False);  // exact reads: the file may be huge
-
-        SzArEx_Init(&db_);
-        const SRes res = SzArEx_Open(&db_, &look_.vt, &kAllocMain, &kAllocTemp);
-        if (res != SZ_OK) {
-            // Encrypted-header archives fail here with UNSUPPORTED. Names are not
-            // available without the password; surface the dedicated code (01 §2).
-            return Result<void>::failure(sdk_failure(res, "7z header"));
-        }
-        header_ok_ = true;
-        log::debug(log::Channel::Format, "7z opened entries=" + std::to_string(db_.NumFiles), 0);
         return Result<void>::success();
     }
 
@@ -186,6 +205,7 @@ class SevenZipReader final : public IArchiveReader {
             std::replace(info.path.begin(), info.path.end(), '\\', '/');
             info.kind = SzArEx_IsDir(&db_, i) ? EntryKind::Directory : EntryKind::File;
             info.size = static_cast<int64_t>(SzArEx_GetFileSize(&db_, i));
+            info.encrypted = content_encrypted_;
             if (SzBitWithVals_Check(&db_.CRCs, i)) {
                 info.crc32 = db_.CRCs.Vals[i];
                 info.has_crc = true;
@@ -217,12 +237,21 @@ class SevenZipReader final : public IArchiveReader {
                 make_error(AzErrorCode::JobspecInvalid, "7z: entry index out of range",
                            "list() returns " + std::to_string(db_.NumFiles) + " entries"));
         }
-        if (password != nullptr) {
-            // No AES path exists in the linked C decoder; silently ignoring the
-            // password would be worse than refusing (05 §4).
-            return Result<std::unique_ptr<DecompressSink>>::failure(
-                make_error(AzErrorCode::CryptoHeadEncrypted, "7z: password support lands with TASK.md T2.1",
-                           "unencrypted archives extract normally"));
+        if (content_encrypted_ && !decrypted_) {
+            if (password == nullptr) {
+                return Result<std::unique_ptr<DecompressSink>>::failure(make_error(
+                    AzErrorCode::CryptoWrongPassword, "7z: this archive is encrypted, a password is required",
+                    "supply the archive password"));
+            }
+            auto prepared = prepare_encrypted_copy(path_, password);
+            if (!prepared) {
+                return Result<std::unique_ptr<DecompressSink>>::failure(prepared.error());
+            }
+            if (prepared.value().copy_path.empty() || !reopen_prepared(prepared.value())) {
+                return Result<std::unique_ptr<DecompressSink>>::failure(make_error(
+                    AzErrorCode::CryptoWrongPassword, "7z: cannot decrypt the archive with this password",
+                    "check the password"));
+            }
         }
 
         UInt32 block_index = 0xFFFFFFFF;  // any value on first call, per 7z.h
@@ -231,6 +260,13 @@ class SevenZipReader final : public IArchiveReader {
         const SRes res = SzArEx_Extract(&db_, &look_.vt, static_cast<UInt32>(idx), &block_index, &out_buffer_,
                                         &out_buffer_size_, &offset, &processed, &kAllocMain, &kAllocTemp);
         if (res != SZ_OK) {
+            if (used_password_) {
+                // After a successful AES removal, an integrity failure means the key
+                // produced garbage; the password is the actionable answer.
+                return Result<std::unique_ptr<DecompressSink>>::failure(make_error(
+                    AzErrorCode::CryptoWrongPassword, "7z: decryption failed, the password is likely wrong",
+                    "check the password"));
+            }
             return Result<std::unique_ptr<DecompressSink>>::failure(sdk_failure(res, "7z entry"));
         }
         CrcCheck crc;
@@ -256,9 +292,9 @@ class SevenZipReader final : public IArchiveReader {
         m.total_size = static_cast<int64_t>(total);
         // One folder covering many files is the solid signature (FR-CMP-03).
         m.solid = db_.db.NumFolders == 1 && db_.NumFiles > 1;
-        // Header was readable, so names are not encrypted; payload encryption would
-        // have failed with UNSUPPORTED inside open().
-        m.encrypted_names = false;
+        // Names are readable here; `encrypted_names` reflects the header AES flag set
+        // by open() (content-only encryption keeps the listing in the clear).
+        m.encrypted_names = header_encrypted_;
         return Result<ArchiveMeta>::success(m);
     }
 
@@ -267,6 +303,53 @@ class SevenZipReader final : public IArchiveReader {
     [[nodiscard]] auto supports_repair() const -> bool override { return false; }
 
   private:
+    /// @brief Open a 7z file through the SDK C decoder, replacing any previous handle.
+    /// @param file Path to open (original or the decrypted temp archive).
+    /// @return Success, or the mapped SDK error after releasing partial state.
+    auto open_sdk(const std::string &file) -> Result<void> {
+        release();
+        // Reopening (original file, then the decrypted temp archive) reuses these structs.
+        // The SDK only initialises the fields it uses, so leftover LookToRead state from
+        // the previous handle can make SzArEx_Open reject an otherwise valid archive.
+        std::memset(&look_, 0, sizeof(look_));
+        std::memset(&archive_, 0, sizeof(archive_));
+        if (InFile_Open(&archive_.file, file.c_str()) != 0) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::IoDiskFull, "cannot open archive: " + file,
+                           "check the path and read permission"));
+        }
+        file_open_ = true;
+        FileInStream_CreateVTable(&archive_);
+        look_.buf = static_cast<Byte *>(ISzAlloc_Alloc(&kAllocMain, kLookBufSize));
+        if (look_.buf == nullptr) {
+            release();
+            return Result<void>::failure(make_error(AzErrorCode::OutOfMemory, "reader buffer allocation failed"));
+        }
+        look_.bufSize = kLookBufSize;
+        look_.realStream = &archive_.vt;
+        LookToRead2_CreateVTable(&look_, False);  // exact reads: the file may be huge
+
+        SzArEx_Init(&db_);
+        const SRes res = SzArEx_Open(&db_, &look_.vt, &kAllocMain, &kAllocTemp);
+        if (res != SZ_OK) {
+            release();
+            return Result<void>::failure(sdk_failure(res, "7z header"));
+        }
+        header_ok_ = true;
+        log::debug(log::Channel::Format, "7z opened entries=" + std::to_string(db_.NumFiles), 0);
+        return Result<void>::success();
+    }
+
+    /// @brief Adopt the decrypted temp archive produced by `prepare_encrypted_copy`.
+    auto reopen_prepared(const CryptoPrep &prep) -> bool {
+        decrypt_path_ = prep.copy_path;
+        header_encrypted_ = prep.header_encrypted;
+        content_encrypted_ = prep.content_encrypted;
+        decrypted_ = true;
+        used_password_ = true;
+        return open_sdk(decrypt_path_).ok();
+    }
+
     void release() {
         if (out_buffer_ != nullptr) {
             ISzAlloc_Free(&kAllocMain, out_buffer_);
@@ -334,18 +417,24 @@ class SevenZipReader final : public IArchiveReader {
     };
 
     std::string path_;
+    PasswordRef open_password_ = nullptr;
     CFileInStream archive_{};
     CLookToRead2 look_{};
     CSzArEx db_{};
     Byte *out_buffer_ = nullptr;
     size_t out_buffer_size_ = 0;
+    std::string decrypt_path_;      ///< temp archive after AES removal; deleted on close
+    bool content_encrypted_ = false;
+    bool header_encrypted_ = false;
+    bool decrypted_ = false;        ///< packs already decrypted into `decrypt_path_`
+    bool used_password_ = false;    ///< a password was applied (wrong-password mapping)
     bool file_open_ = false;
     bool header_ok_ = false;
 };
 
 /// @brief ReaderFactory hook for the format registry.
 auto open_sevenz(const OpenOptions &options) -> Result<std::unique_ptr<IArchiveReader>> {
-    auto reader = std::make_unique<SevenZipReader>(options.path);
+    auto reader = std::make_unique<SevenZipReader>(options.path, options.password);
     if (auto started = reader->open(); !started) {
         return Result<std::unique_ptr<IArchiveReader>>::failure(started.error());
     }

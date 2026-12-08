@@ -159,9 +159,16 @@ struct CreateOptions {
     /// Content-encryption password, null = plaintext archive (T2.1).
     ///
     /// Only containers with a real cipher accept it: zip writes WinZip AE-1 (AES-256,
-    /// HMAC-SHA1). Formats whose encrypted writer has not landed yet reject a non-null
-    /// reference instead of producing an archive the user believes is encrypted (05 §1).
+    /// HMAC-SHA1); 7z writes AES-256 in CBC mode over every pack stream. Formats whose
+    /// encrypted writer has not landed yet reject a non-null reference instead of
+    /// producing an archive the user believes is encrypted (05 §1).
     PasswordRef password = nullptr;
+    /// Encrypt the 7z header as well, hiding names and metadata (`-mhe=on`).
+    ///
+    /// Requires `password`; containers without header encryption ignore it (zip names
+    /// stay in the clear, AE only protects payload). 7z stores its header as an
+    /// AES-encrypted, LZMA-compressed stream (kEncodedHeader).
+    bool encrypt_header = false;
 };
 
 /// @brief Write side of a container.
