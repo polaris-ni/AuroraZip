@@ -35,7 +35,8 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 - 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
 - 短名冻结基线（SPEC.md V1.4）：`-l`/`-d` 归动作 `--list`/`--delete`（附录 B.2 迁移锚点）；压缩级别短名为 `-z`；字典大小仅长指令 `--dict`。全部占用位登记 `docs/cli-reserved.md`。
-- 仅长指令：`--dict / --json / --progress / --log / --password-file / --password-prompt / --algorithm / --codepage / --preset / --include / --exclude / --sfx`（短位保留，SRS 规则六）。
+- 仅长指令：`--dict / --volume / --overwrite / --keep-old / --skip / --include / --exclude / --codepage / --preset / --extract-mode / --post-action / --stdin / --stdout / --json / --progress / --log / --algorithm / --password-file / --password-prompt / --sfx`（短位保留，SRS 规则六）。
+- `docs/cli-reserved.md` 登记全部 23 个已占用短位（含内置 `-V/--version`）与仅长清单；`tools/check_cli_reserved.py` 在 ctest 中解析 `src/cli/spec.cpp` 的声明调用，逐字比对短位、类别与长名，新增/改义未同步文档即变红。
 - `--include/--exclude` 可重复：`Arity::value()` + 重复计数 `count()` 收集为数组。
 
 ## 4 输入输出通道（FR-CLI-05）

@@ -1,7 +1,8 @@
 # CLI 短指令位保留表（docs/cli-reserved.md）
 
 > 依据 SPEC.md V1.4 §6.1 规则六：短指令位一经发布永不变更语义；新增能力优先长指令。
-> 本表是 `src/cli/main.cpp` 声明表的镜像登记，两处必须同批修改（AGENTS.md 硬规则六）。
+> 本表是 `src/cli/spec.cpp` 声明表的镜像登记，两处必须同批修改（AGENTS.md 硬规则六）。
+> `tools/check_cli_reserved.py` 在 ctest 中逐字比对两处；`-V/--version` 由解析框架提供，不在声明表内。
 
 ## 已占用短位
 
@@ -18,7 +19,8 @@
 | `-b` | `--benchmark` | 动作 | V1.3 | |
 | `-c` | `--checksum` | 动作 | V1.3 | |
 | `-i` | `--info` | 动作 | V1.3 | |
-| `-?` | `--help` | 动作 | V1.3 | 别名 `--usage` |
+| `-?` | `--help` | 选项 | V1.3 | 早期视图；别名 `--usage` |
+| `-V` | `--version` | 选项 | V1.3 | 解析框架内置，不在 `spec.cpp` 声明表 |
 | `-n` | `--yes` | 选项 | V1.3 | |
 | `-q` | `--quiet` | 选项 | V1.3 | |
 | `-v` | `--verbose` | 选项 | V1.3 | 可重复计数 |

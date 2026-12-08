@@ -477,6 +477,11 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_unicode.py"
                          "$<TARGET_FILE:azcli>")
         set_tests_properties(check_cli_unicode PROPERTIES DEPENDS "utest_cli;azcli")
+        # FR-CLI-01/02 + SPEC 6.1 rule six: every published short letter is frozen and
+        # docs/cli-reserved.md is a byte-level mirror of src/cli/spec.cpp.
+        add_test(NAME check_cli_reserved
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_reserved.py")
+        set_tests_properties(check_cli_reserved PROPERTIES DEPENDS "utest_cli")
     endif ()
 
     add_executable(utest_exit tests/utest_exit.cpp)
