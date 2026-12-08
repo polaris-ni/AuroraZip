@@ -61,8 +61,8 @@
 | FR-GUI-12 无障碍 | P1 | 03 §7、06 §8/§12（焦点环/对比度红线） | NVDA 走查 |
 | FR-GUI-13 属性面板 | P1 | 03 §8（ArchiveMeta 同源） | 一致性 |
 | FR-GUI-14 空态错误态 | P1 | 03 §3 Resource 三态 | 文案走查 |
-| FR-CLI-01 动作指令集 | P0 | 02 §2/§3 | 逐条自动化 |
-| FR-CLI-02 选项指令集 | P0 | 02 §3（短/长/连写哈希一致用例） | 同上 |
+| FR-CLI-01 动作指令集 | P0 | 02 §2/§3 | 逐条自动化。`src/cli/spec.cpp` 的静态声明表含 11 个动作互斥组 + `-?/--help` early view（12 动作），`utest_cli` 断言动作/短名/互斥关系，`utest_cli` + CLI 冒烟覆盖 `-l/--help`；逐条语义对照仍属 T8 |
+| FR-CLI-02 选项指令集 | P0 | 02 §3（短/长/连写哈希一致用例） | 同上。`src/cli/spec.cpp` 覆盖表 6-2 全量选项与扩展（preset/codepage/progress/log/post-action/extract-mode/`--no-*`），V1.4 冻结位 `-z/--dict/-l/-d` 由 `utest_cli` 钉死；短/长/连写哈希一致用例属 T4.9 |
 | FR-CLI-03 退出码 | P0 | 02 §5 单源映射表 | 每码触发用例 |
 | FR-CLI-04 密码三途径 | P0 | 02 §6、05 §4 | 进程列表审计 |
 | FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合 |

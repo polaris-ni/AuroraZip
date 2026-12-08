@@ -167,11 +167,18 @@ add_library(az_shell STATIC src/shell/shell_host.cpp src/shell/api_host.cpp)
 target_include_directories(az_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
+# The CLI declaration table lives in its own target so the table itself can be
+# validated/tested without launching the process (TASK.md T4.1).
+add_library(az_cli STATIC src/cli/spec.cpp)
+target_include_directories(az_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
+target_link_libraries(az_cli PUBLIC az_core az_aurora_interface)
+az_setup_aurora_consumer(az_cli)
+
 # ---- 表现层：仅这里触及 aurora ---------------------------------------------
 if (AZ_BUILD_CLI)
     add_executable(azcli src/cli/main.cpp)
     set_target_properties(azcli PROPERTIES OUTPUT_NAME "aurorazip")
-    target_link_libraries(azcli PRIVATE az_api az_aurora_interface)
+    target_link_libraries(azcli PRIVATE az_cli az_api az_aurora_interface)
     az_setup_aurora_consumer(azcli)
 endif ()
 
@@ -443,6 +450,11 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_shell PRIVATE az_shell az_core)
     add_dependencies(utest_shell azapi)
     add_test(NAME utest_shell COMMAND utest_shell)
+
+    add_executable(utest_cli tests/utest_cli.cpp)
+    target_link_libraries(utest_cli PRIVATE az_cli)
+    az_setup_aurora_consumer(utest_cli)
+    add_test(NAME utest_cli COMMAND utest_cli)
 
     # JobSpec v1 freeze: schema, canonical writer and strict reader share one key set.
     if (AZ_PYTHON)

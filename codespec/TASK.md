@@ -45,7 +45,7 @@
 
 ## T4 · CLI（M1）
 
-- [ ] T4.1 au::cli 声明表（动作互斥组 + 12 动作 + 18 选项）+ `validate(spec)`（02 §2/§3；FR-CLI-01/02）
+- [x] T4.1 au::cli 声明表（动作互斥组 + 12 动作 + 18 选项）+ `validate(spec)`（02 §2/§3；FR-CLI-01/02）——声明表移入 `src/cli/spec.{h,cpp}` 的 `az::cli::command_spec()` 静态对象（解析器按地址借用），11 个动作互斥组 + `-?/--help` early view 共 12 动作；V1.4 短名冻结（`-l/-d` 属动作、级别 `-z`、`--dict` 仅长）；选项覆盖表 6-2 全量并含 preset/codepage/progress/log/post-action/extract-mode/`--no-*` 扩展；`aurora::cli::validate(spec)` 启动期执行。`utest_cli` 钉住 validate、12 动作、互斥关系、长短名唯一性与冻结位、选项词汇/枚举、两个位置槽；CLI 冒烟 `-l/--help` 通过
 - [ ] T4.2 规则校验层：连写首位动作、末位取值复检、last-wins 告警、`--no-` 别名对（02 §2 表；SRS 6.1 规则二/三/四）
 - [ ] T4.3 退出码映射表 + 全码触发用例（FR-CLI-03；02 §5）
 - [ ] T4.4 密码三途径（交互回显禁用/--password-file/-p WARN）（FR-CLI-04；02 §6）

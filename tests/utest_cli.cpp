@@ -1,0 +1,153 @@
+/// @file tests/utest_cli.cpp
+/// @brief CLI declaration table tests: 12 actions, frozen short names, option
+///        vocabulary and `validate(spec)` (TASK.md T4.1, SPEC.md table 6-1/6-2).
+
+#include <cstdio>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aurora/cli/command.h"
+
+#include "spec.h"
+
+namespace {
+
+int g_failures = 0;
+
+void expect(bool condition, const char *what) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+auto find_option(const aurora::cli::CommandSpec &spec, std::string_view name)
+    -> const aurora::cli::OptionSchema * {
+    for (const auto &option : spec.options) {
+        if (option.long_name == name) {
+            return &option;
+        }
+    }
+    return nullptr;
+}
+
+void test_table_validates() {
+    auto checked = aurora::cli::validate(az::cli::command_spec());
+    expect(checked.ok(), "the declaration table passes au::cli::validate");
+    if (checked.ok()) {
+        expect(checked.value() == 1, "one command layer is validated");
+    }
+    expect(az::cli::command_spec().name == "aurorazip", "the command is named aurorazip");
+    expect(!az::cli::command_spec().version.empty(), "the version string is wired in");
+    expect(&az::cli::command_spec() == &az::cli::command_spec(), "the table keeps static storage");
+}
+
+void test_twelve_actions() {
+    const auto &spec = az::cli::command_spec();
+    int actions = 0;
+    for (const auto &option : spec.options) {
+        if (option.group == "Actions") {
+            ++actions;
+        }
+    }
+    expect(actions == 11, "eleven action flags sit in the Actions group");
+    expect(az::cli::action_names().size() == 11, "the action name table has eleven entries");
+
+    const auto help = find_option(spec, "help");
+    expect(help != nullptr && help->short_name == '?', "-? is the help short name");
+    expect(help != nullptr && help->early_view == aurora::cli::EarlyView::Help, "help is an early view");
+    expect(actions + (help != nullptr ? 1 : 0) == 12, "the table carries twelve actions incl. help");
+
+    for (const auto &name : az::cli::action_names()) {
+        const auto action = find_option(spec, name);
+        expect(action != nullptr, "every action name is declared");
+        if (action != nullptr) {
+            expect(action->kind == aurora::cli::ValueKind::Bool, "actions are boolean flags");
+            expect(action->conflicts_with.size() == az::cli::action_names().size() - 1,
+                   "every action conflicts with the other ten");
+            expect(action->long_name == name, "the long name matches the action table");
+        }
+    }
+}
+
+void test_frozen_short_names() {
+    const auto &spec = az::cli::command_spec();
+    const auto level = find_option(spec, "level");
+    const auto dict = find_option(spec, "dict");
+    const auto list = find_option(spec, "list");
+    const auto remove = find_option(spec, "delete");
+    expect(level != nullptr && level->short_name == 'z', "level is -z (V1.4)");
+    expect(dict != nullptr && dict->short_name == '\0', "dict is long-only (V1.4)");
+    expect(list != nullptr && list->short_name == 'l', "list keeps -l");
+    expect(remove != nullptr && remove->short_name == 'd', "delete keeps -d");
+
+    std::set<std::string> long_names;
+    std::set<char> shorts;
+    for (const auto &option : spec.options) {
+        expect(!option.long_name.empty(), "every option has a long name");
+        expect(long_names.insert(option.long_name).second, "long names are unique");
+        if (option.short_name != '\0') {
+            expect(shorts.insert(option.short_name).second, "short names are unique");
+        }
+    }
+}
+
+void test_option_vocabulary() {
+    const auto &spec = az::cli::command_spec();
+    const std::vector<std::string_view> required = {
+        "yes",  "quiet", "verbose", "recursive", "solid",      "format", "level", "threads", "dict", "out",
+        "password", "password-file", "volume", "overwrite", "extract-mode", "include", "exclude", "codepage",
+        "algorithm", "progress", "log", "post-action", "stdin", "stdout", "json", "sfx",
+    };
+    for (const auto &name : required) {
+        expect(find_option(spec, name) != nullptr, "the option vocabulary is complete");
+    }
+
+    const auto format = find_option(spec, "format");
+    expect(format != nullptr && format->kind == aurora::cli::ValueKind::Enum, "format is an enum");
+    if (format != nullptr) {
+        expect(format->choices.size() >= 6, "format lists the create-capable containers");
+        expect(format->short_name == 'f', "format keeps -f");
+    }
+    const auto overwrite = find_option(spec, "overwrite");
+    expect(overwrite != nullptr && overwrite->choices.size() == 5, "overwrite lists five policies");
+    const auto extract_mode = find_option(spec, "extract-mode");
+    expect(extract_mode != nullptr && extract_mode->choices.size() == 4, "extract-mode lists four layouts");
+    const auto algorithm = find_option(spec, "algorithm");
+    expect(algorithm != nullptr && algorithm->choices.size() == 6, "algorithm lists six digests");
+    const auto progress = find_option(spec, "progress");
+    expect(progress != nullptr && progress->choices.size() == 3, "progress lists three modes");
+    const auto no_solid = find_option(spec, "no-solid");
+    expect(no_solid != nullptr && no_solid->conflicts_with.size() == 1, "--no-solid negates --solid");
+}
+
+void test_positionals() {
+    const auto &spec = az::cli::command_spec();
+    expect(spec.positionals.size() == 2, "archive then paths");
+    if (spec.positionals.size() == 2) {
+        expect(spec.positionals[0].name == "archive", "first positional is the archive");
+        expect(spec.positionals[0].arity.max == 1, "the archive slot is optional");
+        expect(spec.positionals[1].name == "paths", "second positional is the input set");
+        expect(spec.positionals[1].arity.max == aurora::cli::Arity::AURORA_UNBOUNDED,
+               "paths accepts zero or more tokens");
+    }
+}
+
+}  // namespace
+
+/// @brief Test entry.
+/// @return Number of failed assertions.
+auto main() -> int {
+    test_table_validates();
+    test_twelve_actions();
+    test_frozen_short_names();
+    test_option_vocabulary();
+    test_positionals();
+
+    if (g_failures == 0) {
+        std::printf("utest_cli: all checks passed\n");
+    }
+    return g_failures;
+}

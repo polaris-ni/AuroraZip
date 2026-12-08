@@ -27,6 +27,8 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 **动作建模**：动作建模为 `ValueKind::Bool` 的互斥选项组（`group="action"`, `required=true`, `conflicts_with=组内其余`），恰好一条命令一个动作；`matched_command()` 不适用（无子命令）。`-?` 的 `?` 短名与 `--usage` 别名按 schema 直接注册。
 
+**已落地形态（TASK.md T4.1）**：`src/cli/spec.h` 的 `az::cli::command_spec()` 返回进程级静态 `CommandSpec`（解析器按地址借用），`src/cli/spec.cpp` 集中声明 11 个动作互斥组 + `-?/--help` early view（共 12 动作）与表 6-2 全量选项（另含 preset/codepage/progress/log/post-action/extract-mode 与 `--no-solid/--no-recursive`）；`main` 启动期先跑 `au::cli::validate(spec)`。`tests/utest_cli.cpp` 钉住 12 动作、互斥关系、长短名唯一性与 V1.4 冻结位、选项枚举、两个位置槽。
+
 ## 3 指令集（表 6-1/6-2 到 OptionSchema 的落地）
 
 - 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
