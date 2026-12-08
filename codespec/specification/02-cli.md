@@ -85,6 +85,8 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 - CLI 不直接调引擎内部函数，唯一路径 `JobSpec → az_job_execute`（I-2）；GUI 向导「复制等价 CLI 命令」按钮由同一 JobSpec 反向渲染（JobSpec→argv 序列化器，也用于 `--log` 头部落档与任务详情展示）。
 - 一致性回归：每条 CLI 用例跑两遍（CLI / 等价 JobSpec 经测试宿主模拟 GUI 提交），比对输出档案 SHA-256 与退出码；用例集即 RTM 中 FR-CLI-08 行。
 
+**落地形态（T4.9）**：`tools/check_cli_consistency.py` 把同一输入跑两遍——第一遍 spawn `aurorazip -a cli.zip payload.txt`（格式按扩展名推断），第二遍用 `ctypes` 加载 `azapi.dll` 调 `az_job_execute`，传入 GUI 同款 `az.jobspec.v1`（`action=add`、`archive=gui.zip`、`inputs=[payload.txt]`、`format=zip`）；两次都成功后比对两个档案的 SHA-256。该门禁覆盖 JobSpec 默认值、格式推断与 writer 路径三处漂移，已接入 ctest `check_cli_consistency`；扩展为多动作矩阵属 T8。
+
 ## 9 帮助与补全
 
 `--help` 由 `help_text(spec, {})` 派生（两列分块 + `[default:]`）；不内置 shell 补全（au::cli 非目标）；附录 B.2 迁移映射表以 `aurorazip --help migrate` 静态词条呈现。

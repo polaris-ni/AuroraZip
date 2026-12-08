@@ -487,6 +487,12 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_env.py"
                          "$<TARGET_FILE:azcli>")
         set_tests_properties(check_cli_env PROPERTIES DEPENDS "utest_cli;azcli")
+        # FR-CLI-08 / T4.9: CLI argv and the shared JobSpec C ABI must produce identical
+        # archive bytes (the GUI path is the same azapi call).
+        add_test(NAME check_cli_consistency
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_consistency.py"
+                         "$<TARGET_FILE:azcli>")
+        set_tests_properties(check_cli_consistency PROPERTIES DEPENDS "utest_cli;azcli;azapi")
     endif ()
 
     add_executable(utest_exit tests/utest_exit.cpp)
