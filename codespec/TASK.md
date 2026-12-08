@@ -46,7 +46,7 @@
 ## T4 · CLI（M1）
 
 - [x] T4.1 au::cli 声明表（动作互斥组 + 12 动作 + 18 选项）+ `validate(spec)`（02 §2/§3；FR-CLI-01/02）——声明表移入 `src/cli/spec.{h,cpp}` 的 `az::cli::command_spec()` 静态对象（解析器按地址借用），11 个动作互斥组 + `-?/--help` early view 共 12 动作；V1.4 短名冻结（`-l/-d` 属动作、级别 `-z`、`--dict` 仅长）；选项覆盖表 6-2 全量并含 preset/codepage/progress/log/post-action/extract-mode/`--no-*` 扩展；`aurora::cli::validate(spec)` 启动期执行。`utest_cli` 钉住 validate、12 动作、互斥关系、长短名唯一性与冻结位、选项词汇/枚举、两个位置槽；CLI 冒烟 `-l/--help` 通过
-- [ ] T4.2 规则校验层：连写首位动作、末位取值复检、last-wins 告警、`--no-` 别名对（02 §2 表；SRS 6.1 规则二/三/四）
+- [x] T4.2 规则校验层：连写首位动作、末位取值复检、last-wins 告警、`--no-` 别名对（02 §2 表；SRS 6.1 规则二/三/四）——`src/cli/rules.{h,cpp}` 在 `parse` 前扫描原始 argv：混合短组首位必须是动作（单个/同字母重复/带值短项豁免→`cli-action-required` 7）；`-z5n` 这类取值吞噬余部按 `Int` 完整整数复检（→`cli-option-invalid` 7）；重复的单值选项先归并为最后一次（规避 au::cli 对 arity=1 重复直接报错）再解析，并对被覆盖项向 stderr 发 last-wins 警告，`-v/-include/-exclude` 计数/列表重复静默；`--solid` 与 `--no-solid` 由声明表互斥组拒绝；`--` 之后原样保留。`utest_cli` 覆盖短组、末位取值、归并与告警；CLI 冒烟 `--level 3 --level 9`、`-vf`、`-z5n`、`-az5`、`-vv` 均符合预期
 - [ ] T4.3 退出码映射表 + 全码触发用例（FR-CLI-03；02 §5）
 - [ ] T4.4 密码三途径（交互回显禁用/--password-file/-p WARN）（FR-CLI-04；02 §6）
 - [ ] T4.5 @listfile、--stdin/--stdout、--json（schema 版本化）、--progress/--log（FR-CLI-05/06/07；02 §4）

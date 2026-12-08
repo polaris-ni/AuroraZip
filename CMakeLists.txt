@@ -169,7 +169,7 @@ target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
 # The CLI declaration table lives in its own target so the table itself can be
 # validated/tested without launching the process (TASK.md T4.1).
-add_library(az_cli STATIC src/cli/spec.cpp)
+add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp)
 target_include_directories(az_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
 target_link_libraries(az_cli PUBLIC az_core az_aurora_interface)
 az_setup_aurora_consumer(az_cli)

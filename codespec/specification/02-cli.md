@@ -29,6 +29,8 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 **已落地形态（TASK.md T4.1）**：`src/cli/spec.h` 的 `az::cli::command_spec()` 返回进程级静态 `CommandSpec`（解析器按地址借用），`src/cli/spec.cpp` 集中声明 11 个动作互斥组 + `-?/--help` early view（共 12 动作）与表 6-2 全量选项（另含 preset/codepage/progress/log/post-action/extract-mode 与 `--no-solid/--no-recursive`）；`main` 启动期先跑 `au::cli::validate(spec)`。`tests/utest_cli.cpp` 钉住 12 动作、互斥关系、长短名唯一性与 V1.4 冻结位、选项枚举、两个位置槽。
 
+**已落地形态（TASK.md T4.2）**：`src/cli/rules.{h,cpp}` 在 `au::cli::parse` 前处理规则二/三/四——短组首位非动作且混写 → `cli-action-required`；取值短项吞入的余部按类型复检（`-z5n` → `cli-option-invalid`）；单值选项重复出现先归并为末次再解析（au::cli 对 arity=1 的重复在收尾期直接报 `cli-arity-violated`），同时按原始 argv 向 stderr 输出 last-wins 警告；`--no-solid/--no-recursive` 与正向项是声明表互斥对。`--` 之后不归一化，原样进入 `rest()`。
+
 ## 3 指令集（表 6-1/6-2 到 OptionSchema 的落地）
 
 - 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。

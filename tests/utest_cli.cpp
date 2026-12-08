@@ -10,6 +10,7 @@
 
 #include "aurora/cli/command.h"
 
+#include "rules.h"
 #include "spec.h"
 
 namespace {
@@ -135,6 +136,70 @@ void test_positionals() {
     }
 }
 
+void test_short_group_rule() {
+    char program[] = "aurorazip";
+    char vf[] = "-vf";
+    char vz5[] = "-vz5";
+    char az5[] = "-az5";
+    char vv[] = "-vv";
+    char v[] = "-v";
+    char *vf_only[] = {program, vf};
+    char *vz5_only[] = {program, vz5};
+    char *ok[] = {program, az5, vv, v};
+
+    const auto *verbose = find_option(az::cli::command_spec(), "verbose");
+    expect(verbose != nullptr && verbose->kind == aurora::cli::ValueKind::Bool,
+           "the rule layer needs verbose to be a boolean flag");
+    expect(az::cli::short_group_error(az::cli::command_spec(), 2, vf_only).find("-vf") != std::string::npos,
+           "a mixed group starting with a non-action is rejected");
+    expect(az::cli::short_group_error(az::cli::command_spec(), 2, vz5_only).find("-vz5") != std::string::npos,
+           "a value-taking suffix does not excuse a non-action first letter");
+    expect(az::cli::short_group_error(az::cli::command_spec(), 4, ok).empty(),
+           "action-first, repeated-identical and single flags pass");
+    expect(az::cli::attached_value_error(az::cli::command_spec(), "-z5n").find("complete integer") !=
+               std::string::npos,
+           "an attached value followed by a letter is rejected");
+    expect(az::cli::attached_value_error(az::cli::command_spec(), "-az5").empty(),
+           "a valid action-first attached value passes");
+    expect(az::cli::attached_value_error(az::cli::command_spec(), "-z5").empty(),
+           "a standalone attached value passes");
+}
+
+void test_last_wins() {
+    std::vector<std::string> raw_storage = {"aurorazip", "-a", "--level", "3", "--level", "9", "out.zip", "in.txt"};
+    std::vector<const char *> raw;
+    for (const auto &token : raw_storage) {
+        raw.push_back(token.c_str());
+    }
+    const auto tokens = az::cli::normalize_last_wins(az::cli::command_spec(), static_cast<int>(raw.size()), raw.data());
+    auto invocation = aurora::cli::parse(az::cli::command_spec(), tokens).value();
+    const auto &args = invocation.arguments;
+    const auto level_values = args.values("level");
+    expect(level_values.size() == 1, "the earlier level occurrence is dropped");
+    if (!level_values.empty()) {
+        expect(level_values.back().as<int>().value() == 9, "the last level wins");
+    }
+    const auto warnings = az::cli::last_wins_warnings(az::cli::command_spec(), static_cast<int>(raw.size()),
+                                                      raw.data());
+    expect(warnings.size() == 1, "one repeated option produces one warning");
+    if (!warnings.empty()) {
+        expect(warnings.front().find("--level") != std::string::npos, "the warning names the option");
+    }
+
+    std::vector<std::string> counted_storage = {"aurorazip", "-a", "-vv", "out.zip", "in.txt"};
+    std::vector<const char *> counted;
+    for (const auto &token : counted_storage) {
+        counted.push_back(token.c_str());
+    }
+    const auto counted_tokens =
+        az::cli::normalize_last_wins(az::cli::command_spec(), static_cast<int>(counted.size()), counted.data());
+    auto parsed_counted = aurora::cli::parse(az::cli::command_spec(), counted_tokens).value();
+    expect(parsed_counted.arguments.count("verbose") == 2, "counted -vv keeps both occurrences");
+    expect(az::cli::last_wins_warnings(az::cli::command_spec(), static_cast<int>(counted.size()), counted.data())
+               .empty(),
+           "counted -vv is intentional and stays silent");
+}
+
 }  // namespace
 
 /// @brief Test entry.
@@ -145,6 +210,8 @@ auto main() -> int {
     test_frozen_short_names();
     test_option_vocabulary();
     test_positionals();
+    test_short_group_rule();
+    test_last_wins();
 
     if (g_failures == 0) {
         std::printf("utest_cli: all checks passed\n");

@@ -25,6 +25,7 @@
 #include "az/az_api.h"
 #include "az/jobspec.h"
 #include "spec.h"
+#include "rules.h"
 #include "az/logger.h"
 #include "az/version.h"
 
@@ -41,9 +42,13 @@ using Arity = aurora::cli::Arity;
 using ValueKind = aurora::cli::ValueKind;
 using EarlyView = aurora::cli::EarlyView;
 
-/// @brief Read a string option when present.
+/// @brief Read the last occurrence of a string option (rule four: last wins).
 auto take(const aurora::cli::Arguments &args, const char *name, std::string &dst) -> void {
-    if (auto value = args.get<std::string>(name); value.ok()) {
+    const auto &values = args.values(name);
+    if (values.empty()) {
+        return;
+    }
+    if (auto value = values.back().as<std::string>(); value.ok()) {
         dst = value.value();
     }
 }
@@ -97,8 +102,10 @@ auto to_jobspec(const aurora::cli::Invocation &invocation, az::JobSpec &job) -> 
     }
 
     take(args, "format", job.format);
-    if (auto value = args.get<int>("level"); value.ok()) {
-        job.level = value.value();
+    if (const auto &values = args.values("level"); !values.empty()) {
+        if (auto value = values.back().as<int>(); value.ok()) {
+            job.level = value.value();
+        }
     }
     take(args, "preset", job.preset);
     take(args, "dict", job.dict);
@@ -109,24 +116,30 @@ auto to_jobspec(const aurora::cli::Invocation &invocation, az::JobSpec &job) -> 
     take(args, "log", job.log_path);
     take(args, "progress", job.progress);
     take(args, "post-action", job.post_action);
-    if (auto value = args.get<std::string>("threads"); value.ok()) {
-        // "all" leaves threads at the engine default (0 = physical core count).
-        job.threads = (value.value() == "all") ? 0 : std::atoi(value.value().c_str());
+    if (const auto &values = args.values("threads"); !values.empty()) {
+        if (auto value = values.back().as<std::string>(); value.ok()) {
+            // "all" leaves threads at the engine default (0 = physical core count).
+            job.threads = (value.value() == "all") ? 0 : std::atoi(value.value().c_str());
+        }
     }
-    if (auto value = args.get<std::string>("overwrite"); value.ok()) {
-        const std::string &name = value.value();
-        job.overwrite = name == "skip"          ? az::AzOverwrite::Skip
-                        : name == "overwrite"   ? az::AzOverwrite::Overwrite
-                        : name == "keep-old"    ? az::AzOverwrite::KeepOld
-                        : name == "keep-newer"  ? az::AzOverwrite::KeepNewer
-                                                : az::AzOverwrite::Ask;
+    if (const auto &values = args.values("overwrite"); !values.empty()) {
+        if (auto value = values.back().as<std::string>(); value.ok()) {
+            const std::string &name = value.value();
+            job.overwrite = name == "skip"          ? az::AzOverwrite::Skip
+                            : name == "overwrite"   ? az::AzOverwrite::Overwrite
+                            : name == "keep-old"    ? az::AzOverwrite::KeepOld
+                            : name == "keep-newer"  ? az::AzOverwrite::KeepNewer
+                                                    : az::AzOverwrite::Ask;
+        }
     }
-    if (auto value = args.get<std::string>("extract-mode"); value.ok()) {
-        const std::string &name = value.value();
-        job.extract_mode = name == "here"       ? az::AzExtractMode::Here
-                           : name == "named-dir" ? az::AzExtractMode::NamedDir
-                           : name == "flat"      ? az::AzExtractMode::Flat
-                                                 : az::AzExtractMode::Smart;
+    if (const auto &values = args.values("extract-mode"); !values.empty()) {
+        if (auto value = values.back().as<std::string>(); value.ok()) {
+            const std::string &name = value.value();
+            job.extract_mode = name == "here"       ? az::AzExtractMode::Here
+                               : name == "named-dir" ? az::AzExtractMode::NamedDir
+                               : name == "flat"      ? az::AzExtractMode::Flat
+                                                     : az::AzExtractMode::Smart;
+        }
     }
     for (const auto &value : args.values("include")) {
         if (auto text = value.as<std::string>(); text.ok()) {
@@ -140,7 +153,9 @@ auto to_jobspec(const aurora::cli::Invocation &invocation, az::JobSpec &job) -> 
     }
 
     if (args.explicitly_given("password")) {
-        if (auto value = args.get<std::string>("password"); !value.ok() || value.value().empty()) {
+        const auto &values = args.values("password");
+        const std::string last = !values.empty() ? values.back().raw_text() : std::string{};
+        if (last.empty()) {
             job.password_prompt = true;  // bare -p prompts with echo disabled
         }
     }
@@ -163,7 +178,30 @@ auto real_main(int argc, char **argv) -> int {
         return static_cast<int>(az::AzExit::Fatal);
     }
 
-    auto invocation = aurora::cli::parse(az::cli::command_spec(), argc, argv);
+    // Rule two/three run on raw argv before au::cli collapses the group.
+    for (int i = 1; i < argc; ++i) {
+        if (const std::string error = az::cli::attached_value_error(az::cli::command_spec(), argv[i]);
+            !error.empty()) {
+            std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, error.c_str(),
+                         az::to_slug(az::AzErrorCode::CliOptionInvalid));
+            return static_cast<int>(az::AzExit::CommandLine);
+        }
+    }
+    if (const std::string error = az::cli::short_group_error(az::cli::command_spec(), argc, argv);
+        !error.empty()) {
+        std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, error.c_str(),
+                     az::to_slug(az::AzErrorCode::CliActionRequired));
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+
+    // Rule four needs argv before parsing: au::cli reports duplicate single options
+    // as cli-arity-violated, so earlier occurrences are dropped here (last wins).
+    const auto tokens = az::cli::normalize_last_wins(az::cli::command_spec(), argc, argv);
+    std::string program = argc > 0 && argv[0] != nullptr ? argv[0] : "aurorazip";
+    if (const std::size_t slash = program.find_last_of("/\\"); slash != std::string::npos) {
+        program.erase(0, slash + 1);
+    }
+    auto invocation = aurora::cli::parse(az::cli::command_spec(), tokens, program);
     if (!invocation.ok()) {
         const auto &err = invocation.error();
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand, err.message.c_str());
@@ -181,6 +219,9 @@ auto real_main(int argc, char **argv) -> int {
     if (const char *slug = check_grammar(invocation.value(), grammar_error); slug != nullptr) {
         std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, grammar_error.c_str(), slug);
         return static_cast<int>(az::AzExit::CommandLine);
+    }
+    for (const std::string &warning : az::cli::last_wins_warnings(az::cli::command_spec(), argc, argv)) {
+        std::fprintf(stderr, "%s: warning: %s\n", az::kCliCommand, warning.c_str());
     }
 
     az::JobSpec job;
