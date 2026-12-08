@@ -21,11 +21,22 @@
 #include "az/crypto/password.h"
 #include "az/engine.h"
 #include "az/events.h"
+#include "az/exit_map.h"
 #include "az/extract.h"
 #include "az/interact.h"
 #include "az/jobspec.h"
 #include "az/task.h"
 #include "az/version.h"
+
+static_assert(static_cast<int>(AZ_OK) == static_cast<int>(az::AzExit::Ok), "ABI status must mirror AzExit");
+static_assert(static_cast<int>(AZ_WARNING) == static_cast<int>(az::AzExit::Warning), "ABI status must mirror AzExit");
+static_assert(static_cast<int>(AZ_FATAL) == static_cast<int>(az::AzExit::Fatal), "ABI status must mirror AzExit");
+static_assert(static_cast<int>(AZ_COMMAND_LINE) == static_cast<int>(az::AzExit::CommandLine),
+              "ABI status must mirror AzExit");
+static_assert(static_cast<int>(AZ_OUT_OF_MEMORY) == static_cast<int>(az::AzExit::OutOfMemory),
+              "ABI status must mirror AzExit");
+static_assert(static_cast<int>(AZ_CANCELLED) == static_cast<int>(az::AzExit::Cancelled),
+              "ABI status must mirror AzExit");
 
 namespace {
 

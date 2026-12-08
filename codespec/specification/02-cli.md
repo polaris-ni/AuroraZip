@@ -59,7 +59,9 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 | 8 | 预检/运行时 OOM（`az-oom`，字典×线程超配在预扫描即拒并建议 `-j/-d` 下调） |
 | 255 | 用户取消（Ctrl+C / `NeedsOverwrite` 应答 abort） |
 
-映射表单源 `cli_exit_map.h`，CI 断言用例对每码构造触发场景（8.1 节 RTM）。
+映射表单源 `include/az/exit_map.h`，CI 断言用例对每码构造触发场景（8.1 节 RTM）。
+
+**已落地形态（TASK.md T4.3）**：表落在 `include/az/exit_map.h` + `src/core/exit_map.cpp`（`exit_for(AzErrorCode)` / `exit_name(AzExit)`），`src/core/task/runner.cpp` 不再自带映射。分类：CLI/JobSpec 四码 → 7；`FormatCorruptPartial` 与 `CryptoWeak` → 1；`OutOfMemory` → 8；`CancelledByUser` → 255；其余致命 → 2。`utest_exit` 遍历全部 19 个错误码，并以预取消任务（255）与缺失档案（2）做真实触发；0/1/7 由 CLI 冒烟实测，8 由映射单测固定。
 
 ## 6 密码传递（FR-CLI-04）
 

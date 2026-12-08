@@ -68,6 +68,7 @@ add_library(az_core STATIC
         src/core/version.cpp
         src/core/jobspec.cpp
         src/core/error.cpp
+        src/core/exit_map.cpp
         src/core/events.cpp
         src/core/logger.cpp
         src/core/engine.cpp
@@ -455,6 +456,10 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_cli PRIVATE az_cli)
     az_setup_aurora_consumer(utest_cli)
     add_test(NAME utest_cli COMMAND utest_cli)
+
+    add_executable(utest_exit tests/utest_exit.cpp)
+    target_link_libraries(utest_exit PRIVATE az_core)
+    add_test(NAME utest_exit COMMAND utest_exit)
 
     # JobSpec v1 freeze: schema, canonical writer and strict reader share one key set.
     if (AZ_PYTHON)

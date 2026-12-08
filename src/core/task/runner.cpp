@@ -20,6 +20,7 @@
 
 #include "az/codepage.h"
 #include "az/engine.h"
+#include "az/exit_map.h"
 #include "az/extract.h"
 #include "az/format/format.h"
 #include "az/fs/enumerate.h"
@@ -44,21 +45,6 @@ auto cancel_requested(const task::Hooks &hooks) -> bool {
     }
     const auto state = hooks.control->state();
     return state == extract::Control::State::Cancelling || state == extract::Control::State::Cancelled;
-}
-
-/// @brief Map an engine error onto the shared exit-code class (SPEC.md table 6-3).
-auto exit_for(const Error &error) -> AzExit {
-    switch (error.code) {
-    case AzErrorCode::CliOptionInvalid:
-    case AzErrorCode::JobspecInvalid:
-        return AzExit::CommandLine;
-    case AzErrorCode::OutOfMemory:
-        return AzExit::OutOfMemory;
-    case AzErrorCode::CancelledByUser:
-        return AzExit::Cancelled;
-    default:
-        return AzExit::Fatal;
-    }
 }
 
 /// @brief Resolve `--format`; empty means infer from the archive.
