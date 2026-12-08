@@ -58,7 +58,7 @@
 ## T5 · GUI（M1）
 
 - [x] T5.1 应用骨架：App 启动、单实例、关窗闸门、主题钉档与跟随系统（03 §1；FR-GUI-08）——`src/gui/main.cpp` 改用 `Application` 直连（`au::App` 门面不暴露关窗/OS 明暗接线点）：`SingleInstance::acquire(AppIdentity{instance_key="aurorazip.gui"})`，`Forwarded` 直接退出、`FallbackNewInstance` 降级新起，收到转发 URI 落状态行；`Theme::from_style(pinned_style, scheme)` 经 `ThemeProvider` 注入并同步 `Window::set_theme_style`，风格 Windows/macOS/GNOME 编译期钉档，`scheme` 由 `refresh_os_color_scheme()` 初读 + `set_on_os_color_scheme` 运行期推进；`set_on_close_requested` 在 `task_running` 时撤销关闭并提示，三选一对话框随 T5.5 任务中心落地；Windows 入口用 `GetCommandLineW`+`CommandLineToArgvW` 取 UTF-8 argv。真实冒烟：首实例存活、二次带 `aurorazip://smoke` 启动转发后退出码 0；全量 ctest 56/56
-- [x] T5.2 主窗口布局：侧栏 TreeView + 弹性条目区 + 详情面板（03 §2；FR-GUI-01）——按 `UI_DESIGN.html` v2 落零分隔固定三栏：侧栏 224dp、详情 288dp、条目区吃剩余宽度，用户决策不设 `Splitter`；主题角色映射设计稿明暗两列令牌（surface/sc-low/primary 等），侧栏/详情/任务条用主题感知 `ThemedPanel` 铺底，任务条圆角 14dp 浮层；列宽改为名称弹性/92/92/104/28，工具栏 48dp、状态栏 34dp；150% DPI 实测客户区 1770×1140 物理=1180×760 逻辑，详情完整可见、底部栏贴底；ToolBar/StatusBar 的 1dp 分隔线与固定内边距属框架 AI-006，待 aurora 侧开口后去线
+- [x] T5.2 主窗口布局：侧栏 TreeView + 弹性条目区 + 详情面板（03 §2；FR-GUI-01）——按 `UI_DESIGN.html` v2 落零分隔固定三栏：侧栏 224dp、详情 288dp、条目区吃剩余宽度，用户决策不设 `Splitter`；主题角色映射设计稿明暗两列令牌（surface/sc-low/primary 等），侧栏/详情/任务条用主题感知 `ThemedPanel` 铺底，任务条圆角 14dp 浮层；列宽改为名称弹性/92/92/104/28，工具栏 48dp、状态栏 34dp；150% DPI 实测客户区 1770×1140 物理=1180×760 逻辑，详情完整可见、底部栏贴底；ToolBar/StatusBar 已用 aurora `a158da08` 的外观表态去线，并显式写 12dp / 16·2·16·10 内边距
 - [ ] T5.3 LazyList 虚拟列表 + 排序 permutation + 增量搜索（10 万条目验收）（03 §3 AZ-GUI-02；FR-GUI-02）
 - [ ] T5.4 压缩向导（Stepper 分区 + CLI 命令反显 + 高级折叠）（03 §4；FR-GUI-04）
 - [ ] T5.5 任务中心 TaskDock（进度/ETA/暂停/取消/并发队列）（03 §5；FR-GUI-05）

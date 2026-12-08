@@ -211,9 +211,8 @@ void submit(const az::JobSpec &job, AppState &state) {
        au::Node{std::move(search)}});
   bar.set_bar_height(48.0F);
   bar.set_gap(8.0F);
-  // aurora-issue: AI-006 —— ToolBar 内部恒画 surface_container_low + 1dp
-  // 底边线， 且横向 padding 固定 6dp；设计稿要求 surface 底、零描边、12dp
-  // 内边距。
+  bar.set_padding(au::EdgeInsets{
+      .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 0.0F});
   return au::Node{std::move(bar)};
 }
 
@@ -431,8 +430,8 @@ private:
                               .set_font_size(11.0F));
   auto bar = au::StatusBar({status_label(state), au::Node{std::move(version)}});
   bar.set_bar_height(34.0F);
-  // aurora-issue: AI-006 —— StatusBar 内部恒画 surface_container_low + 1dp
-  // 顶边线， 且内边距固定 6dp；设计稿要求 surface 底、零描边、水平 16dp。
+  bar.set_padding(au::EdgeInsets{
+      .left = 16.0F, .top = 2.0F, .right = 16.0F, .bottom = 10.0F});
   return au::Node{std::move(bar)};
 }
 
