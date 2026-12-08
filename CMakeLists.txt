@@ -432,6 +432,16 @@ if (AZ_BUILD_TESTS)
         set_tests_properties(check_wide_interop PROPERTIES DEPENDS "utest_cab;utest_rpm;utest_deb;utest_iso;utest_cpio;utest_ar")
     endif ()
 
+    # JobSpec v1 freeze: schema, canonical writer and strict reader share one key set.
+    if (AZ_PYTHON)
+        add_test(NAME check_jobspec_schema
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_jobspec_schema.py")
+    endif ()
+
+    add_executable(utest_jobspec tests/utest_jobspec.cpp)
+    target_link_libraries(utest_jobspec PRIVATE az_core)
+    add_test(NAME utest_jobspec COMMAND utest_jobspec)
+
     add_executable(utest_api tests/utest_api.cpp)
     target_link_libraries(utest_api PRIVATE az_api)
     add_test(NAME utest_api COMMAND utest_api)

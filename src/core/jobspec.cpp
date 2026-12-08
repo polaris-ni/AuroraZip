@@ -96,9 +96,18 @@ void append_str_array(std::string &out, bool &first, std::string_view key, const
 
 // ---------------------------------------------------------------- JSON reader
 
-/// @brief Flat JSON object reader: key -> raw token text.
+/// @brief Flat JSON object reader: key -> typed raw token.
 class FlatObject {
   public:
+    /// @brief JSON value class accepted by the flat schema.
+    enum class Type { String, Number, Bool, Array, Object };
+
+    /// @brief One decoded value plus its verbatim token text.
+    struct Value {
+        Type type = Type::String;
+        std::string text;  ///< unescaped for strings, verbatim for arrays/objects
+    };
+
     [[nodiscard]] auto parse(std::string_view text) -> Result<void> {
         std::size_t i = 0;
         skip_ws(text, i);
@@ -108,7 +117,8 @@ class FlatObject {
         ++i;
         skip_ws(text, i);
         if (i < text.size() && text[i] == '}') {
-            return Result<void>::success();
+            ++i;
+            return finish(text, i);
         }
         while (i < text.size()) {
             skip_ws(text, i);
@@ -127,14 +137,19 @@ class FlatObject {
             if (!value) {
                 return Result<void>::failure(value.error());
             }
-            entries_[key.value()] = value.value();
+            if (entries_.find(key.value()) != entries_.end()) {
+                return Result<void>::failure(
+                    make_error(AzErrorCode::JobspecInvalid, "duplicate key \"" + key.value() + "\""));
+            }
+            entries_.emplace(key.value(), value.value());
             skip_ws(text, i);
             if (i < text.size() && text[i] == ',') {
                 ++i;
                 continue;
             }
             if (i < text.size() && text[i] == '}') {
-                return Result<void>::success();
+                ++i;
+                return finish(text, i);
             }
             return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid, "expected ',' or '}'"));
         }
@@ -142,9 +157,30 @@ class FlatObject {
     }
 
     /// @brief Raw token for a key (strings arrive already unescaped).
-    [[nodiscard]] auto find(std::string_view key) const -> const std::string * {
+    [[nodiscard]] auto find(std::string_view key) const -> const Value * {
         auto it = entries_.find(std::string{key});
         return it == entries_.end() ? nullptr : &it->second;
+    }
+
+    /// @brief One expected key/type pair for the flat schema.
+    struct Rule {
+        const char *key;
+        Type type;
+    };
+
+    /// @brief Type guard: every present key must carry the declared JSON type.
+    [[nodiscard]] auto expect_types(std::initializer_list<Rule> rules) const -> Result<void> {
+        for (const auto &rule : rules) {
+            const Value *value = find(rule.key);
+            if (value == nullptr) {
+                continue;
+            }
+            if (value->type != rule.type) {
+                return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid,
+                                                        "key \"" + std::string{rule.key} + "\" has the wrong JSON type"));
+            }
+        }
+        return Result<void>::success();
     }
 
     /// @brief Unknown-key guard: every key present must be one we consume.
@@ -177,6 +213,16 @@ class FlatObject {
         return Result<std::string>::failure(make_error(AzErrorCode::JobspecInvalid, std::string{why}));
     }
 
+    /// @brief Accept only whitespace after the top-level object.
+    static auto finish(std::string_view t, std::size_t &i) -> Result<void> {
+        skip_ws(t, i);
+        if (i != t.size()) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "unexpected trailing content after the JSON object"));
+        }
+        return Result<void>::success();
+    }
+
   public:
     /// @brief Read a quoted string at `i`, advancing past the closing quote.
     /// @param t JSON text.
@@ -194,6 +240,9 @@ class FlatObject {
                 return Result<std::string>::success(std::move(out));
             }
             if (ch != '\\') {
+                if (static_cast<unsigned char>(ch) < 0x20) {
+                    return bad("raw control character in a string");
+                }
                 out += ch;
                 continue;
             }
@@ -231,8 +280,16 @@ class FlatObject {
                     return bad("truncated \\u escape");
                 }
                 const std::string hex{t.substr(i, 4)};
+                for (const char digit : hex) {
+                    if (!std::isxdigit(static_cast<unsigned char>(digit))) {
+                        return bad("\\u escape needs four hex digits");
+                    }
+                }
                 i += 4;
                 const long cp = std::strtol(hex.c_str(), nullptr, 16);
+                if (cp >= 0xD800 && cp <= 0xDFFF) {
+                    return bad("surrogate \\u escapes are not supported; send UTF-8 text");
+                }
                 if (cp < 0x80) {
                     out += static_cast<char>(cp);
                 } else if (cp < 0x800) {
@@ -252,17 +309,23 @@ class FlatObject {
         return bad("unterminated string");
     }
 
-    /// @brief Read any value; arrays/objects are captured as their verbatim text.
-    static auto read_value(std::string_view t, std::size_t &i) -> Result<std::string> {
+    /// @brief Read any value with its JSON type; arrays/objects keep verbatim text.
+    static auto read_value(std::string_view t, std::size_t &i) -> Result<Value> {
         if (i >= t.size()) {
-            return bad("expected a value");
+            return Result<Value>::failure(make_error(AzErrorCode::JobspecInvalid, "expected a value"));
         }
         const char ch = t[i];
         if (ch == '"') {
-            return read_string(t, i);
+            auto text = read_string(t, i);
+            if (!text) {
+                return Result<Value>::failure(text.error());
+            }
+            return Result<Value>::success(Value{Type::String, std::move(text.value())});
         }
         if (ch == '[' || ch == '{') {
+            const Type type = (ch == '[') ? Type::Array : Type::Object;
             const char close = (ch == '[') ? ']' : '}';
+            const char open = ch;
             std::size_t start = i;
             int depth = 0;
             bool in_string = false;
@@ -283,15 +346,20 @@ class FlatObject {
                 } else if (c == ']' || c == '}') {
                     --depth;
                     if (depth == 0) {
+                        if (c != close || t[start] != open) {
+                            return Result<Value>::failure(
+                                make_error(AzErrorCode::JobspecInvalid, "mismatched bracket in a value"));
+                        }
                         ++i;
                         break;
                     }
                 }
             }
             if (depth != 0) {
-                return bad(std::string{"unterminated "} + close);
+                return Result<Value>::failure(
+                    make_error(AzErrorCode::JobspecInvalid, std::string{"unterminated "} + close));
             }
-            return Result<std::string>::success(std::string{t.substr(start, i - start)});
+            return Result<Value>::success(Value{type, std::string{t.substr(start, i - start)}});
         }
         const std::size_t start = i;
         while (i < t.size()) {
@@ -302,55 +370,118 @@ class FlatObject {
             ++i;
         }
         if (i == start) {
-            return bad("empty value");
+            return Result<Value>::failure(make_error(AzErrorCode::JobspecInvalid, "empty value"));
         }
-        return Result<std::string>::success(std::string{t.substr(start, i - start)});
+        const std::string_view token = t.substr(start, i - start);
+        if (token == "true" || token == "false") {
+            return Result<Value>::success(Value{Type::Bool, std::string{token}});
+        }
+        // The flat schema only carries signed integers; reject floats, exponents and null.
+        std::size_t digit = 0;
+        if (!token.empty() && token[0] == '-') {
+            digit = 1;
+        }
+        if (digit >= token.size()) {
+            return Result<Value>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "unsupported JSON token \"" + std::string{token} + "\""));
+        }
+        for (std::size_t k = digit; k < token.size(); ++k) {
+            if (token[k] < '0' || token[k] > '9') {
+                return Result<Value>::failure(
+                    make_error(AzErrorCode::JobspecInvalid, "unsupported JSON token \"" + std::string{token} + "\""));
+            }
+        }
+        return Result<Value>::success(Value{Type::Number, std::string{token}});
     }
 
   private:
-    std::map<std::string, std::string> entries_;
+    std::map<std::string, Value> entries_;
 };
 
-/// @brief Split a verbatim `[...]` array text into unescaped string items.
-auto split_string_array(std::string_view text) -> std::vector<std::string> {
+/// @brief Parse a verbatim `[...]` array of strings (no nested values).
+auto parse_string_array(std::string_view text) -> Result<std::vector<std::string>> {
     std::vector<std::string> out;
     std::size_t i = 0;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+        ++i;
+    }
+    if (i >= text.size() || text[i] != '[') {
+        return Result<std::vector<std::string>>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "expected an array of strings"));
+    }
+    ++i;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+        ++i;
+    }
+    if (i < text.size() && text[i] == ']') {
+        ++i;
+        return Result<std::vector<std::string>>::success(std::move(out));
+    }
     while (i < text.size()) {
-        const char c = text[i];
-        if (c == '"') {
-            auto item = FlatObject::read_string(text, i);
-            if (item) {
-                out.push_back(item.value());
+        if (text[i] != '"') {
+            return Result<std::vector<std::string>>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "array items must be strings"));
+        }
+        auto item = FlatObject::read_string(text, i);
+        if (!item) {
+            return Result<std::vector<std::string>>::failure(item.error());
+        }
+        out.push_back(std::move(item.value()));
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+            ++i;
+        }
+        if (i < text.size() && text[i] == ',') {
+            ++i;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+                ++i;
             }
             continue;
         }
-        ++i;
+        if (i < text.size() && text[i] == ']') {
+            ++i;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) {
+                ++i;
+            }
+            if (i != text.size()) {
+                return Result<std::vector<std::string>>::failure(
+                    make_error(AzErrorCode::JobspecInvalid, "unexpected content after an array"));
+            }
+            return Result<std::vector<std::string>>::success(std::move(out));
+        }
+        return Result<std::vector<std::string>>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "expected ',' or ']' in an array"));
     }
-    return out;
+    return Result<std::vector<std::string>>::failure(
+        make_error(AzErrorCode::JobspecInvalid, "unterminated array"));
 }
 
 void read_str(const FlatObject &obj, const char *key, std::string &dst) {
-    if (const std::string *raw = obj.find(key); raw != nullptr) {
-        dst = *raw;
+    if (const FlatObject::Value *raw = obj.find(key); raw != nullptr) {
+        dst = raw->text;
     }
 }
 
 void read_bool(const FlatObject &obj, const char *key, bool &dst) {
-    if (const std::string *raw = obj.find(key); raw != nullptr) {
-        dst = (*raw == "true" || *raw == "1");
+    if (const FlatObject::Value *raw = obj.find(key); raw != nullptr) {
+        dst = (raw->text == "true");
     }
 }
 
 void read_int(const FlatObject &obj, const char *key, int &dst) {
-    if (const std::string *raw = obj.find(key); raw != nullptr) {
-        dst = static_cast<int>(std::strtol(raw->c_str(), nullptr, 10));
+    if (const FlatObject::Value *raw = obj.find(key); raw != nullptr) {
+        dst = static_cast<int>(std::strtol(raw->text.c_str(), nullptr, 10));
     }
 }
 
-void read_array(const FlatObject &obj, const char *key, std::vector<std::string> &dst) {
-    if (const std::string *raw = obj.find(key); raw != nullptr) {
-        dst = split_string_array(*raw);
+auto read_array(const FlatObject &obj, const char *key, std::vector<std::string> &dst) -> Result<void> {
+    if (const FlatObject::Value *raw = obj.find(key); raw != nullptr) {
+        auto parsed = parse_string_array(raw->text);
+        if (!parsed) {
+            return Result<void>::failure(parsed.error());
+        }
+        dst = std::move(parsed.value());
     }
+    return Result<void>::success();
 }
 
 /// @brief Overwrite / extract-mode name table (reverse lookup).
@@ -588,20 +719,70 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
     if (auto known = obj.reject_unknown(kKnown); !known) {
         return Result<JobSpec>::failure(known.error());
     }
+    if (auto typed = obj.expect_types({
+            {"schema", FlatObject::Type::String},
+            {"action", FlatObject::Type::String},
+            {"archive", FlatObject::Type::String},
+            {"inputs", FlatObject::Type::Array},
+            {"format", FlatObject::Type::String},
+            {"level", FlatObject::Type::Number},
+            {"preset", FlatObject::Type::String},
+            {"threads", FlatObject::Type::Number},
+            {"dict", FlatObject::Type::String},
+            {"out", FlatObject::Type::String},
+            {"solid", FlatObject::Type::Bool},
+            {"recursive", FlatObject::Type::Bool},
+            {"yes", FlatObject::Type::Bool},
+            {"quiet", FlatObject::Type::Bool},
+            {"verbose", FlatObject::Type::Number},
+            {"overwrite", FlatObject::Type::String},
+            {"extract_mode", FlatObject::Type::String},
+            {"include", FlatObject::Type::Array},
+            {"exclude", FlatObject::Type::Array},
+            {"volume", FlatObject::Type::String},
+            {"algorithm", FlatObject::Type::String},
+            {"codepage", FlatObject::Type::String},
+            {"password_prompt", FlatObject::Type::Bool},
+            {"password_file", FlatObject::Type::String},
+            {"stdin", FlatObject::Type::Bool},
+            {"stdout", FlatObject::Type::Bool},
+            {"json", FlatObject::Type::Bool},
+            {"progress", FlatObject::Type::String},
+            {"log", FlatObject::Type::String},
+            {"comment", FlatObject::Type::String},
+            {"post_action", FlatObject::Type::String},
+        });
+        !typed) {
+        return Result<JobSpec>::failure(typed.error());
+    }
 
-    JobSpec job;
-    if (const std::string *schema = obj.find("schema"); schema != nullptr && *schema != kJobspecSchema) {
+    const FlatObject::Value *schema = obj.find("schema");
+    if (schema == nullptr) {
+        return Result<JobSpec>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "missing required key \"schema\"",
+                       "emit az.jobspec.v1 from JobSpec::to_json()"));
+    }
+    if (schema->text != kJobspecSchema) {
         return Result<JobSpec>::failure(
             make_error(AzErrorCode::JobspecInvalid, "schema mismatch: expected " + std::string{kJobspecSchema},
                        "rebuild the producer against the current engine"));
     }
-    if (const std::string *action = obj.find("action"); action != nullptr) {
-        if (!JobSpec::action_from_name(*action, job.action)) {
-            return Result<JobSpec>::failure(make_error(AzErrorCode::JobspecInvalid, "unknown action \"" + *action + "\""));
-        }
+    const FlatObject::Value *action = obj.find("action");
+    if (action == nullptr) {
+        return Result<JobSpec>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "missing required key \"action\"",
+                       "name one action, e.g. \"add\" or \"extract\""));
+    }
+
+    JobSpec job;
+    if (!JobSpec::action_from_name(action->text, job.action)) {
+        return Result<JobSpec>::failure(
+            make_error(AzErrorCode::JobspecInvalid, "unknown action \"" + action->text + "\""));
     }
     read_str(obj, "archive", job.archive);
-    read_array(obj, "inputs", job.inputs);
+    if (auto inputs = read_array(obj, "inputs", job.inputs); !inputs) {
+        return Result<JobSpec>::failure(inputs.error());
+    }
     read_str(obj, "format", job.format);
     read_int(obj, "level", job.level);
     read_str(obj, "preset", job.preset);
@@ -613,11 +794,12 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
     read_bool(obj, "yes", job.assume_yes);
     read_bool(obj, "quiet", job.quiet);
     read_int(obj, "verbose", job.verbosity);
-    if (const std::string *mode = obj.find("overwrite"); mode != nullptr) {
-        if (auto hit = find_mode(kOverwriteRows, *mode); hit.has_value()) {
+    if (const FlatObject::Value *mode = obj.find("overwrite"); mode != nullptr) {
+        if (auto hit = find_mode(kOverwriteRows, mode->text); hit.has_value()) {
             job.overwrite = *hit;
         } else {
-            return Result<JobSpec>::failure(make_error(AzErrorCode::JobspecInvalid, "unknown overwrite policy \"" + *mode + "\""));
+            return Result<JobSpec>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "unknown overwrite policy \"" + mode->text + "\""));
         }
     }
     static constexpr const struct {
@@ -629,21 +811,26 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
         {"named-dir", AzExtractMode::NamedDir},
         {"flat", AzExtractMode::Flat},
     };
-    if (const std::string *mode = obj.find("extract_mode"); mode != nullptr) {
+    if (const FlatObject::Value *mode = obj.find("extract_mode"); mode != nullptr) {
         bool hit = false;
         for (const auto &row : kExtractModes) {
-            if (*mode == row.name) {
+            if (mode->text == row.name) {
                 job.extract_mode = row.mode;
                 hit = true;
                 break;
             }
         }
         if (!hit) {
-            return Result<JobSpec>::failure(make_error(AzErrorCode::JobspecInvalid, "unknown extract mode \"" + *mode + "\""));
+            return Result<JobSpec>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "unknown extract mode \"" + mode->text + "\""));
         }
     }
-    read_array(obj, "include", job.include_patterns);
-    read_array(obj, "exclude", job.exclude_patterns);
+    if (auto include = read_array(obj, "include", job.include_patterns); !include) {
+        return Result<JobSpec>::failure(include.error());
+    }
+    if (auto exclude = read_array(obj, "exclude", job.exclude_patterns); !exclude) {
+        return Result<JobSpec>::failure(exclude.error());
+    }
     read_str(obj, "volume", job.volume);
     read_str(obj, "algorithm", job.algorithm);
     read_str(obj, "codepage", job.codepage);

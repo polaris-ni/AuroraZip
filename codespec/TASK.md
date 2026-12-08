@@ -40,7 +40,7 @@
 ## T3 · azapi 适配层（M1）
 
 - [x] T3.1 C ABI：`az_job_from_json/validate/execute/cancel/answer`、句柄与 UTF-8 约定（ARCH §3.2）
-- [ ] T3.2 JobSpec Schema `az.jobspec.v1` 评审冻结 + 双向序列化器（DESIGN AZ-DES-01）
+- [x] T3.2 JobSpec Schema `az.jobspec.v1` 评审冻结 + 双向序列化器（DESIGN AZ-DES-01）——`codespec/schemas/az.jobspec.v1.schema.json` + `codespec/specification/07-jobspec.md` 冻结 31 键；`JobSpec::to_json()` 规范形（固定顺序、全键默认值、密码永不出现），`jobspec_from_json()` 严格语法/类型/必填/未知键/重复键/尾随内容，`utest_jobspec` 覆盖默认与全字段往返、逐类拒绝、枚举与 validate 分层；`check_jobspec_schema` 门禁核对 schema/writer/reader 键序与 JSON 类型一致。后续新增字段/动作一律升级 schema id
 - [ ] T3.3 COM 薄封装（供 azshext）（ARCH §3.2）
 
 ## T4 · CLI（M1）

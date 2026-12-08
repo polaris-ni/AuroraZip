@@ -62,7 +62,7 @@ aurora 框架自身的设计与实现不在本文范围，本文只引用其公�
 
 - JobSpec 是引擎唯一入口参数；`azapi` 暴露 `az_job_from_json / az_job_validate / az_job_execute`。
 - GUI 压缩向导、CLI 解析结果、Shell 菜单项，三方各自独立编译出 JobSpec，其后走同一条引擎代码路径 → FR-CLI-08「同参数产出内容哈希一致」由结构保证，测试仅作验证。
-- JobSpec 的 JSON Schema 版本化（`az.jobspec.v1`），随引擎接口一起评审冻结。
+- JobSpec 的 JSON Schema 版本化（`az.jobspec.v1`），随引擎接口一起评审冻结；v1 键表、规范形与演进规则见 [specification/07-jobspec.md](specification/07-jobspec.md)，机器可读定义见 [schemas/az.jobspec.v1.schema.json](schemas/az.jobspec.v1.schema.json)。
 
 ### AZ-DES-02 · 引擎线程模型与回投
 

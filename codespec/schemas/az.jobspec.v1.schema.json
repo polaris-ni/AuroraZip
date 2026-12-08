@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aurorazip:az.jobspec.v1",
+  "title": "AuroraZip JobSpec v1",
+  "description": "The single compiled form of user intent for GUI, CLI and shell front-ends. Strings are UTF-8; secrets are never part of this document.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "action"],
+  "properties": {
+    "schema": {
+      "const": "az.jobspec.v1",
+      "description": "Wire schema id; a different value must be rejected instead of guessed."
+    },
+    "action": {
+      "enum": ["add", "update", "sync", "delete", "extract", "extract-flat", "list", "test", "benchmark", "checksum", "info"],
+      "description": "One action per document; the engine dispatches on this value."
+    },
+    "archive": {
+      "type": "string",
+      "description": "Target archive path. Empty only for benchmark, which synthesizes its own corpus."
+    },
+    "inputs": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Filesystem paths, wildcards or @listfile tokens already compiled by the front-end."
+    },
+    "format": {
+      "type": "string",
+      "description": "Container slug; empty means infer from the archive extension."
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9,
+      "default": 5,
+      "description": "Compression level."
+    },
+    "preset": {
+      "enum": ["", "fast", "normal", "max"],
+      "default": "",
+      "description": "Named level preset; an empty string defers to level."
+    },
+    "threads": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Worker threads; 0 means all physical cores."
+    },
+    "dict": {
+      "type": "string",
+      "default": "",
+      "description": "Dictionary size such as 16m or 1g; empty means the container default."
+    },
+    "out": {
+      "type": "string",
+      "default": "",
+      "description": "Extraction target directory."
+    },
+    "solid": {
+      "type": "boolean",
+      "default": false,
+      "description": "Share one compression block across entries when the container supports it."
+    },
+    "recursive": {
+      "type": "boolean",
+      "default": false,
+      "description": "Walk directory inputs recursively."
+    },
+    "yes": {
+      "type": "boolean",
+      "default": false,
+      "description": "Answer interactive prompts with their safe default."
+    },
+    "quiet": {
+      "type": "boolean",
+      "default": false,
+      "description": "Suppress non-error console output."
+    },
+    "verbose": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Verbosity count (repeated -v)."
+    },
+    "overwrite": {
+      "enum": ["ask", "skip", "overwrite", "keep-old", "keep-newer"],
+      "default": "ask",
+      "description": "Existing-entry conflict policy."
+    },
+    "extract_mode": {
+      "enum": ["smart", "here", "named-dir", "flat"],
+      "default": "smart",
+      "description": "Destination layout for extraction."
+    },
+    "include": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Wildcard include filters."
+    },
+    "exclude": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Wildcard exclude filters."
+    },
+    "volume": {
+      "type": "string",
+      "default": "",
+      "description": "Split size such as 100m; empty means a single archive."
+    },
+    "algorithm": {
+      "enum": ["crc32", "crc64", "md5", "sha1", "sha256", "blake2sp"],
+      "default": "sha256",
+      "description": "Checksum algorithm for the checksum action."
+    },
+    "codepage": {
+      "type": "string",
+      "default": "",
+      "description": "Explicit legacy code page such as 936; empty means auto-detect."
+    },
+    "password_prompt": {
+      "type": "boolean",
+      "default": false,
+      "description": "Ask for a password interactively; the secret itself never appears here."
+    },
+    "password_file": {
+      "type": "string",
+      "default": "",
+      "description": "Path to a file holding the password."
+    },
+    "stdin": {
+      "type": "boolean",
+      "default": false,
+      "description": "Read the payload/input list from standard input."
+    },
+    "stdout": {
+      "type": "boolean",
+      "default": false,
+      "description": "Write the payload to standard output."
+    },
+    "json": {
+      "type": "boolean",
+      "default": false,
+      "description": "Emit machine-readable JSON for list/test/info."
+    },
+    "progress": {
+      "enum": ["auto", "none", "bar"],
+      "default": "auto",
+      "description": "Progress rendering mode."
+    },
+    "log": {
+      "type": "string",
+      "default": "",
+      "description": "Log file path."
+    },
+    "comment": {
+      "type": "string",
+      "default": "",
+      "description": "Archive comment slot."
+    },
+    "post_action": {
+      "enum": ["none", "shutdown", "sleep", "exit"],
+      "default": "none",
+      "description": "Action after a successful task."
+    }
+  },
+  "$comment": "Password is deliberately absent (05-security.md §4, invariant I-4); a password key is rejected before the generic unknown-key guard."
+}

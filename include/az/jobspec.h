@@ -139,10 +139,13 @@ struct JobSpec {
 /// @return Populated JobSpec, or CliOptionInvalid / JobspecInvalid on malformed input.
 [[nodiscard]] auto jobspec_from_json(const std::string &text) -> Result<JobSpec>;
 
-/// @brief Skeleton execution entry: validates and reports the not-implemented state.
+/// @brief Run one JobSpec with empty hooks (no progress, prompts or cancellation).
+///
+/// Convenience wrapper around `task::run` for callers that do not need events; the C ABI
+/// and front-ends use the handle-based path in `az/az_api.h` instead.
 /// @param job Compiled task.
 /// @param exit_out Exit-code class for the caller to propagate.
-/// @return Result carrying EngineNotImplemented during the skeleton stage.
+/// @return Result from the engine; `exit_out` always carries the exit class.
 [[nodiscard]] auto jobspec_run(const JobSpec &job, AzExit &exit_out) -> Result<void>;
 
 }  // namespace az

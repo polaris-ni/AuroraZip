@@ -68,7 +68,7 @@
 | FR-CLI-05 listfile/管道 | P0/P1 | 02 §4 | tar/gz 组合 |
 | FR-CLI-06 --json | P1 | 02 §4（schema 版本化） | schema 校验 |
 | FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染 |
-| FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证，双路径 SHA-256 对比回归属 T4.9 |
+| FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证，双路径 SHA-256 对比回归属 T4.9。`az.jobspec.v1` 已冻结（31 键，`codespec/schemas/az.jobspec.v1.schema.json` + `specification/07-jobspec.md`）：`to_json()` 规范形、`jobspec_from_json()` 严格类型/必填/未知/重复/尾随，`utest_jobspec` 往返与拒绝用例，`check_jobspec_schema` 门禁核对三处键集 |
 | FR-CLI-09 Unicode 输出 | P0 | 02 §4 | 中文回显 |
 | FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则 |
 | FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖 |
