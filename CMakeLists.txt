@@ -171,7 +171,7 @@ target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 # The CLI declaration table lives in its own target so the table itself can be
 # validated/tested without launching the process (TASK.md T4.1).
 add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp src/cli/credentials.cpp src/cli/listfiles.cpp
-                          src/cli/progress.cpp src/cli/stdin_stage.cpp)
+                          src/cli/progress.cpp src/cli/stdin_stage.cpp src/cli/env_options.cpp)
 target_include_directories(az_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/cli")
 target_link_libraries(az_cli PUBLIC az_core az_aurora_interface)
 az_setup_aurora_consumer(az_cli)
@@ -482,6 +482,11 @@ if (AZ_BUILD_TESTS)
         add_test(NAME check_cli_reserved
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_reserved.py")
         set_tests_properties(check_cli_reserved PROPERTIES DEPENDS "utest_cli")
+        # FR-CLI-10: AURORAZIP_OPTIONS is a policy-default prefix; explicit argv wins.
+        add_test(NAME check_cli_env
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_cli_env.py"
+                         "$<TARGET_FILE:azcli>")
+        set_tests_properties(check_cli_env PROPERTIES DEPENDS "utest_cli;azcli")
     endif ()
 
     add_executable(utest_exit tests/utest_exit.cpp)

@@ -76,7 +76,9 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 ## 7 AURORAZIP_OPTIONS（FR-CLI-10，P2）
 
-解析前置注入：环境值按 shell 式分词后**拼接在真实 argv 之后**（用户显式参数靠后 → 天然 last-wins，满足「不与用户显式参数冲突」），动作类指令在环境值中出现则拒绝（`cli-option-conflict`）。取值须符合 §6.1 语法，违规报 7。
+解析前置注入：环境值按 shell 式分词后**插入在 argv[0] 与真实用户参数之间**（用户显式参数始终靠后 → last-wins，满足「不与用户显式参数冲突」）；动作类、位置参数、`--`、`--help/--version` 在环境值中出现则拒绝（`cli-option-conflict`→7），取值须符合 §6.1 语法，引号未闭合或尾反斜杠同样报 7。
+
+**落地形态（T4.8）**：`src/cli/env_options.{h,cpp}` 提供词法切分（空白分隔、单引号字面、双引号内 `\"`/`\\`、引号外反斜杠转义、保留空引号 token）与策略护栏（按 `src/cli/spec.cpp` 的 OptionSchema 识别动作短/长名并拒绝，按 arity 跳过选项值以免把值误判为位置参数）。`src/cli/main.cpp` 在规则二层之前读取 `AURORAZIP_OPTIONS`，把 token 插入 `argv[0]` 之后、用户参数之前；因此 `--level 1` 显式值压过策略 `--level 9`，而未显式给出的策略项（如 `--json`）生效。`tools/check_cli_env.py` 验证“策略默认生效 / 显式覆盖字节一致 / 动作/位置/`--`/坏引号一律 7”，并接入 ctest。
 
 ## 8 GUI 一致性（FR-CLI-08）
 

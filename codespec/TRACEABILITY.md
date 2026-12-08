@@ -70,7 +70,7 @@
 | FR-CLI-07 progress/log | P1 | 02 §4、../ARCHITECTURE.md §6 | CI 无污染。`src/cli/progress.{h,cpp}` 按 stderr tty 自动 none，`bar` 100 ms 节流写 stderr；`--log` 经同一 `az_event_cb` 逐事件落 logger；`az_task_start` 已桥接引擎 `EventStream`，`utest_api` 断言 progress 到达回调且 terminal 只一次 |
 | FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证，双路径 SHA-256 对比回归属 T4.9。`az.jobspec.v1` 已冻结（31 键，`codespec/schemas/az.jobspec.v1.schema.json` + `specification/07-jobspec.md`）：`to_json()` 规范形、`jobspec_from_json()` 严格类型/必填/未知/重复/尾随，`utest_jobspec` 往返与拒绝用例，`check_jobspec_schema` 门禁核对三处键集 |
 | FR-CLI-09 Unicode 输出 | P0 | 02 §4 | 中文回显。Windows 入口 `SetConsole{Output,Input}CP(CP_UTF8)` 并用 `GetCommandLineW`/`CommandLineToArgvW` 重取 UTF-8 argv；`io::fopen_utf8` 统一所有容器/日志/列表文件的 UTF-8 打开，7z SDK 读侧用 `InFile_OpenW`，`fs::enumerate` 的根与条目名走 `io::to_path`/`io::to_utf8`。`tools/check_cli_unicode.py` 用 CP936 不可表示的 emoji+CJK 名对 zip/7z/tar 做建包、JSON 列名、文本回显与 `-e` 解包往返 |
-| FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则 |
+| FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则。`src/cli/env_options.cpp` shell 式切分 + 策略护栏：动作/位置/`--`/help/version 拒绝，按 arity 跳过选项值；token 插在 `argv[0]` 与用户参数之间，显式参数 last-wins。`utest_cli` 覆盖切分与拒绝矩阵，`tools/check_cli_env.py` 断言策略 `--json` 生效、显式 `--level 1` 覆盖策略 `--level 9` 后档案哈希一致、违规均 7 |
 | FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖 |
 | FR-SHL-02 新式菜单 | P0 | 04 §3 | 24H2 抽样+回退 |
 | FR-SHL-03 多选批量 | P0 | 04 §1/§2、../ARCHITECTURE.md §3.2 | 500 项无超时。`include/az/shell/host.h` 的 `build_job` 纯函数按选中路径直接填 `JobSpec.inputs`（不复制路径内容、不做 I/O），`utest_shell` 用 500 项断言数量与 O(n) 组装；COM 接口与真实菜单枚举属 T6.1/T6.2 |

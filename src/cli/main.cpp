@@ -38,6 +38,7 @@
 #include "spec.h"
 #include "rules.h"
 #include "credentials.h"
+#include "env_options.h"
 #include "listfiles.h"
 #include "progress.h"
 #include "stdin_stage.h"
@@ -220,6 +221,40 @@ auto acquire_password(const aurora::cli::Arguments &args, const az::JobSpec &job
 }
 
 auto real_main(int argc, char **argv) -> int {
+    // FR-CLI-10: policy options are defaults, so they are inserted *before* the real
+    // argv. Explicit user tokens stay last and win through last-wins (02 §7).
+    std::vector<std::string> env_owned;
+    std::vector<char *> env_argv;
+    if (const char *raw = std::getenv("AURORAZIP_OPTIONS"); raw != nullptr && *raw != '\0') {
+        std::vector<std::string> env_tokens;
+        if (const std::string error = az::cli::parse_environment_options(raw, env_tokens); !error.empty()) {
+            std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, error.c_str(),
+                         az::to_slug(az::AzErrorCode::CliOptionInvalid));
+            return static_cast<int>(az::AzExit::CommandLine);
+        }
+        if (const std::string error = az::cli::environment_option_error(env_tokens); !error.empty()) {
+            std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, error.c_str(),
+                         az::to_slug(az::AzErrorCode::CliOptionInvalid));
+            return static_cast<int>(az::AzExit::CommandLine);
+        }
+        if (!env_tokens.empty() && argc > 0 && argv[0] != nullptr) {
+            env_owned.reserve(env_tokens.size());
+            for (const std::string &token : env_tokens) {
+                env_owned.push_back(token);
+            }
+            env_argv.reserve(static_cast<std::size_t>(argc) + env_owned.size());
+            env_argv.push_back(argv[0]);
+            for (std::string &token : env_owned) {
+                env_argv.push_back(token.data());
+            }
+            for (int i = 1; i < argc; ++i) {
+                env_argv.push_back(argv[i]);
+            }
+            argc = static_cast<int>(env_argv.size());
+            argv = env_argv.data();
+        }
+    }
+
     // Framework contract: validate the declaration table once before parsing.
     if (auto checked = aurora::cli::validate(az::cli::command_spec()); !checked.ok()) {
         std::fprintf(stderr, "%s: command table invalid: %s\n", az::kCliCommand, checked.error().message.c_str());

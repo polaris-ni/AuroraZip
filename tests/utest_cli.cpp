@@ -13,6 +13,7 @@
 #include "aurora/cli/command.h"
 
 #include "credentials.h"
+#include "env_options.h"
 #include "listfiles.h"
 #include "rules.h"
 #include "spec.h"
@@ -295,6 +296,43 @@ void test_listfiles() {
     expect(missing_result.error().code == az::AzErrorCode::IoDiskFull, "a missing list file is an I/O error");
 }
 
+void test_environment_options() {
+    {
+        std::vector<std::string> tokens;
+        expect(az::cli::parse_environment_options("--progress=none --log \"a b.log\" --threads 2", tokens).empty(),
+               "shell-like policy string tokenizes");
+        expect(tokens.size() == 5 && tokens[1] == "--log" && tokens[2] == "a b.log", "quoted values keep spaces");
+    }
+    {
+        std::vector<std::string> tokens;
+        expect(az::cli::parse_environment_options("--log ''", tokens).empty(), "empty quoted value is allowed");
+        expect(tokens.size() == 2 && tokens[1].empty(), "empty quoted value survives");
+    }
+    {
+        std::vector<std::string> tokens;
+        expect(!az::cli::parse_environment_options("--log \"unterminated", tokens).empty(),
+               "unterminated double quote is rejected");
+        expect(!az::cli::parse_environment_options("--log trailing\\", tokens).empty(),
+               "trailing backslash is rejected");
+    }
+
+    const auto reject = [](std::string_view value) {
+        std::vector<std::string> tokens;
+        if (!az::cli::parse_environment_options(value, tokens).empty()) {
+            return true;
+        }
+        return !az::cli::environment_option_error(tokens).empty();
+    };
+    expect(reject("-a out.zip"), "policy cannot select an action");
+    expect(reject("--add out.zip"), "policy cannot select a long action");
+    expect(reject("-? "), "policy cannot request help");
+    expect(reject("--version"), "policy cannot request version");
+    expect(reject("out.zip"), "policy cannot add a positional");
+    expect(reject("-- --stdin"), "policy cannot end option parsing");
+    expect(!reject("--progress=none -z5 --threads 2"), "ordinary policy options pass");
+    expect(!reject("--log 'C:\\logs\\a b.log'"), "quoted Windows path passes");
+}
+
 }  // namespace
 
 /// @brief Test entry.
@@ -309,6 +347,7 @@ auto main() -> int {
     test_last_wins();
     test_password_file();
     test_listfiles();
+    test_environment_options();
 
     if (g_failures == 0) {
         std::printf("utest_cli: all checks passed\n");
