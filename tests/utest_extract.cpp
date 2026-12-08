@@ -481,7 +481,18 @@ void test_recovery(const fs::path &dir) {
 }
 
 void test_safety(const fs::path &dir) {
-    build_archive(dir / "escape.zip", Format::Zip, {file_entry("../evil.txt", "boom")});
+    // The writer now sanitises names (T2.2), so build a legal same-length name and patch
+    // its bytes in both the local header and the central directory to "../evil.txt".
+    build_archive(dir / "escape.zip", Format::Zip, {file_entry("aa/evil.txt", "boom")});
+    {
+        std::string bytes = slurp(dir / "escape.zip");
+        std::size_t at = bytes.find("aa/evil.txt");
+        while (at != std::string::npos) {
+            bytes.replace(at, 11, "../evil.txt");
+            at = bytes.find("aa/evil.txt", at + 1);
+        }
+        spit(dir / "escape.zip", bytes);
+    }
     // The writer refuses a leading '/', so build a legal name and patch its first byte:
     // both the local header and the central-directory copy must say "/abs.txt".
     build_archive(dir / "absolute.zip", Format::Zip, {file_entry("xabs.txt", "boom")});

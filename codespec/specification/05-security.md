@@ -37,12 +37,18 @@
 
 ## 3 路径穿越防护（FR-SEC-03 / I-5）
 
-`fs::sanitize_path(dest_root, entry_name) -> Result<std::wstring>` 单点函数，规则：
+`fs::sanitize_path(dest_root, entry_name) -> Result<fs::SafePath>` 单点函数（`SafePath{name, full}`，全程 UTF-8 名 + 原生完整路径），规则：
 
-1. 拒绝 `..` 段、绝对路径（`/`、`C:`、UNC `\\`）、盘符前缀、NTFS 备选数据流（`:` 分列名段，流名非 `::$DATA` 归一）、符号链接/硬链接逃逸（写盘前 `GetFinalPathNameByHandle` 复核目标仍在 root 内，TOCTOU 用句柄级写入：`CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)`）。
+1. 拒绝 `..` 段、绝对路径（`/`、`C:`、UNC `\\`）、盘符前缀、NTFS 备选数据流（`:` 分列名段，仅未命名 `::$DATA` 归一，其余拒绝）、符号链接/硬链接逃逸（`weakly_canonical` 解析完整目标并与解析后的 root 比较；既有符号链接目标与多硬链接普通文件直接拒绝；句柄级 TOCTOU 开口（`CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)` / POSIX `O_NOFOLLOW`）列入 T2.2 后续加固）。
 2. 违例**逐条**产出 `path-escape-detected` 错误事件（含原始名+裁决），汇入错误清单面板（FR-EXT-10），不中断整任务。
 3. 安全样本集（8.4 节：../、绝对、UNC、ADS、链接逃逸各 ≥ 50 例）100% 拦截为 CI 门禁。
 4. 写侧同样过 sanitize（FR-CMP-10 存储相对路径 + 去盘符）。
+
+**已落地形态（TASK.md T2.2）**：`include/az/fs/sanitize.h` + `src/core/fs/sanitize.cpp`。
+
+- 规则：先做词法判定（NUL、空名、前导 `/`（含 `//server`/`\\?\`/`\\.\`）、盘符 `X:`、任何 `..` 段、ADS 仅接受 `::$DATA` 归一），再构造 `root / name` 并用 `weakly_canonical` 复核在 root 内；目标已存在且为符号链接、或多硬链接普通文件时拒绝。`link_target_escapes()` 同时集中符号链接目标的绝对/上跳判定。返回 `SafePath{name, full}`，调用方直接消费完整路径，避免各自拼路径。
+- 调用点：读侧 `src/core/extract/extract.cpp`（每个条目、重命名后的新名、符号链接目标同判据）；写侧 `src/core/update/update.cpp`（update/add/delete 的名称归一）与 `zip_writer.cpp`/`sevenz_writer.cpp`/`tar_writer.cpp` 的 `add()`，统一在写档前拒绝非法名。
+- 样本与门禁：`tests/corpus/path_escape_cases.tsv` 由 `tools/make_path_escape_corpus.py` 生成，现有 334 条拒绝样本（traversal 70 / absolute 53 / UNC 51 / drive 50 / ADS 55 / link-target 55，每类 ≥50）+ 22 条正样本；`utest_pathsafe` 逐条断言 100% 拒绝，并实测指向 root 外的既有符号链接与多硬链接目标；`tools/check_path_security.py`（ctest `check_path_security`，DEPENDS `utest_pathsafe`）复核分类计数、去重与正样本存在。违例在解压侧逐条进 `Report::failures`（`PathEscapeDetected`），不中断整任务。
 
 ## 4 密码生命周期（FR-SEC-05 / I-4）
 

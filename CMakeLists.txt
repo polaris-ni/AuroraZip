@@ -93,6 +93,7 @@ add_library(az_core STATIC
         src/core/io/tempdir.cpp
         src/core/fs/listfile.cpp
         src/core/fs/enumerate.cpp
+        src/core/fs/sanitize.cpp
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/cab.cpp
@@ -237,6 +238,13 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_fs PRIVATE az_core)
     target_compile_definitions(utest_fs PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
     add_test(NAME utest_fs COMMAND utest_fs)
+
+    add_executable(utest_pathsafe tests/utest_pathsafe.cpp)
+    target_link_libraries(utest_pathsafe PRIVATE az_core)
+    target_compile_definitions(utest_pathsafe PRIVATE
+                               AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+                               AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/pathsafe")
+    add_test(NAME utest_pathsafe COMMAND utest_pathsafe)
 
     add_executable(utest_extract tests/utest_extract.cpp)
     target_link_libraries(utest_extract PRIVATE az_core)
@@ -403,6 +411,10 @@ if (AZ_BUILD_TESTS)
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_7z_crypto.py"
                          "${CMAKE_BINARY_DIR}/interop/z7crypto")
         set_tests_properties(check_7z_crypto PROPERTIES DEPENDS utest_z7crypto)
+        add_test(NAME check_path_security
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_path_security.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/path_escape_cases.tsv")
+        set_tests_properties(check_path_security PROPERTIES DEPENDS utest_pathsafe)
         add_test(NAME check_tar_interop
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_tar_interop.py"
                          "${CMAKE_BINARY_DIR}/interop/tar")

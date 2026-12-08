@@ -39,6 +39,7 @@
 #include "az/crypto/cipher.h"
 #include "az/crypto/password.h"
 #include "az/format/registry.h"
+#include "az/fs/sanitize.h"
 #include "az/logger.h"
 #include "az/pipeline.h"
 
@@ -217,12 +218,11 @@ class ZipWriter final : public IArchiveWriter {
                 make_error(AzErrorCode::JobspecInvalid, "zip writer already finished", "create a new writer per archive"));
         }
 
-        std::string name = info.path;
-        std::replace(name.begin(), name.end(), '\\', '/');
-        if (name.empty() || name.front() == '/') {
-            return Result<void>::failure(make_error(AzErrorCode::PathEscapeDetected, "zip writer: entry name \"" + name + "\" is invalid",
-                                                     "entry names must be relative and non-empty"));
+        auto safe = az::fs::sanitize_path({}, info.path);
+        if (!safe) {
+            return Result<void>::failure(safe.error());
         }
+        std::string name = std::move(safe.value().name);
 
         std::vector<uint8_t> payload;
         uint32_t external = 0;

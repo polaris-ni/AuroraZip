@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "az/format/registry.h"
+#include "az/fs/sanitize.h"
 #include "az/logger.h"
 
 namespace az::format::tar {
@@ -97,13 +98,11 @@ class TarWriter final : public IArchiveWriter {
             return Result<void>::failure(
                 make_error(AzErrorCode::JobspecInvalid, "tar writer already finished", "create a new writer per archive"));
         }
-        std::string name = info.path;
-        std::replace(name.begin(), name.end(), '\\', '/');
-        if (name.empty() || name.front() == '/') {
-            return Result<void>::failure(make_error(AzErrorCode::PathEscapeDetected,
-                                                     "tar writer: entry name \"" + name + "\" is invalid",
-                                                     "entry names must be relative and non-empty"));
+        auto safe = az::fs::sanitize_path({}, info.path);
+        if (!safe) {
+            return Result<void>::failure(safe.error());
         }
+        std::string name = std::move(safe.value().name);
 
         TarRecord record;
         record.name = std::move(name);

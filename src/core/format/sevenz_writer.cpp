@@ -30,6 +30,7 @@
 #include "az/codec/codec.h"
 #include "az/crypto/cipher.h"
 #include "az/format/registry.h"
+#include "az/fs/sanitize.h"
 #include "az/logger.h"
 #include "az/pipeline.h"
 
@@ -922,8 +923,12 @@ class SevenZipWriter final : public IArchiveWriter {
             return Result<void>::failure(
                 make_error(AzErrorCode::IoDiskFull, "7z writer target not open", "check the output path"));
         }
+        auto safe = az::fs::sanitize_path({}, info.path);
+        if (!safe) {
+            return Result<void>::failure(safe.error());
+        }
         FileRecord record;
-        record.path = info.path;
+        record.path = std::move(safe.value().name);
         record.kind = info.kind;
         record.attributes = info.kind == EntryKind::Directory ? 0x10U : 0x20U;
         // EntryInfo.mtime is Unix seconds; 7z stores FILETIME ticks since 1601.

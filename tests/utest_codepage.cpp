@@ -69,12 +69,13 @@ auto to_path(std::string_view utf8) -> fs::path {
 void write_bytes(const fs::path &path, std::string_view bytes) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::FILE *file = std::fopen(path.string().c_str(), "wb");
-    if (file == nullptr) {
+    // Open through the native path, not path.string(): the latter narrows via the system
+    // ANSI code page and throws for names that page cannot represent.
+    std::ofstream stream(path, std::ios::binary);
+    if (!stream) {
         return;
     }
-    std::fwrite(bytes.data(), 1, bytes.size(), file);
-    std::fclose(file);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 /// @brief "dir" + "/" + "leaf" without temporary-heavy concatenation chains.

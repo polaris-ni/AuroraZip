@@ -30,6 +30,7 @@
 #endif
 
 #include "az/format/registry.h"
+#include "az/fs/sanitize.h"
 #include "az/io/path.h"
 #include "az/io/stream.h"
 
@@ -65,56 +66,6 @@ auto read_header(const std::string &path) -> std::vector<std::uint8_t> {
     std::fclose(file);
     header.resize(got);
     return header;
-}
-
-/// @brief Canonical entry name: '/', relative, no "." / ".." components.
-///
-/// T2.2 will centralise path sanitising; until then an update must not be able to inject
-/// an absolute or escaping name into an archive it rewrites.
-auto normalize_name(const std::string &raw) -> Result<std::string> {
-    if (raw.empty()) {
-        return Result<std::string>::failure(
-            make_error(AzErrorCode::PathEscapeDetected, "update: empty entry name", "give a relative entry name"));
-    }
-    std::string text = raw;
-    std::replace(text.begin(), text.end(), '\\', '/');
-    if (text.front() == '/') {
-        return Result<std::string>::failure(
-            make_error(AzErrorCode::PathEscapeDetected, "update: absolute entry name \"" + raw + "\"",
-                       "entry names are stored relative to the archive root"));
-    }
-    if (text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0])) != 0) {
-        return Result<std::string>::failure(
-            make_error(AzErrorCode::PathEscapeDetected, "update: drive-letter entry name \"" + raw + "\"",
-                       "strip the drive prefix before adding (FR-CMP-10)"));
-    }
-    std::string normalized;
-    std::size_t start = 0;
-    for (;;) {
-        const std::size_t slash = text.find('/', start);
-        const std::size_t end = slash == std::string::npos ? text.size() : slash;
-        const std::string component = text.substr(start, end - start);
-        if (component == "..") {
-            return Result<std::string>::failure(
-                make_error(AzErrorCode::PathEscapeDetected, "update: entry name \"" + raw + "\" escapes the archive root",
-                           "remove the \"..\" component"));
-        }
-        if (!component.empty() && component != ".") {
-            if (!normalized.empty()) {
-                normalized.push_back('/');
-            }
-            normalized += component;
-        }
-        if (slash == std::string::npos) {
-            break;
-        }
-        start = slash + 1;
-    }
-    if (normalized.empty()) {
-        return Result<std::string>::failure(
-            make_error(AzErrorCode::PathEscapeDetected, "update: entry name \"" + raw + "\" reduces to nothing"));
-    }
-    return Result<std::string>::success(std::move(normalized));
 }
 
 /// @brief Delete matching: the exact name, or anything under a named directory.
@@ -454,20 +405,20 @@ auto apply(const Request &request) -> Result<Report> {
         if (input.name.empty() && !input.from_name.empty()) {
             input.name = input.from_name;
         }
-        auto normalized = normalize_name(input.name);
+        auto normalized = fs::sanitize_path({}, input.name);
         if (!normalized) {
             return Result<Report>::failure(normalized.error());
         }
-        input.name = std::move(normalized.value());
+        input.name = std::move(normalized.value().name);
     }
     std::vector<std::string> names;
     names.reserve(request.names.size());
     for (const std::string &name : request.names) {
-        auto normalized = normalize_name(name);
+        auto normalized = fs::sanitize_path({}, name);
         if (!normalized) {
             return Result<Report>::failure(normalized.error());
         }
-        names.push_back(std::move(normalized.value()));
+        names.push_back(std::move(normalized.value().name));
     }
     if (request.mode == Mode::Delete && names.empty()) {
         return Result<Report>::failure(

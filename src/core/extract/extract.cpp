@@ -31,6 +31,7 @@
 
 #include "az/codepage.h"
 #include "az/format/registry.h"
+#include "az/fs/sanitize.h"
 #include "az/io/archive.h"
 #include "az/io/path.h"
 #include "az/io/tempdir.h"
@@ -78,92 +79,6 @@ auto open_output(const fs::path &path) -> std::FILE * {
 #else
     return std::fopen(path.c_str(), "wb");
 #endif
-}
-
-/// @brief Canonical entry name: '/', relative, no "." / ".." components.
-///
-/// Local guard until TASK.md T2.2 centralises path sanitising (invariant I-5): extraction
-/// is the place where archive content turns into writes, so it must not rely on the
-/// writer having been well behaved.
-auto sanitize_entry(const std::string &raw) -> Result<std::string> {
-    std::string text = raw;
-    std::replace(text.begin(), text.end(), '\\', '/');
-    while (!text.empty() && text.back() == '/') {
-        text.pop_back();
-    }
-    if (text.empty()) {
-        return Result<std::string>::failure(
-            make_error(AzErrorCode::PathEscapeDetected, "extract: empty entry name", "the archive carries a nameless entry"));
-    }
-    if (text.front() == '/') {
-        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
-                                                      "extract: absolute entry name \"" + raw + "\"",
-                                                      "entry names are relative to the archive root"));
-    }
-    if (text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0])) != 0) {
-        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
-                                                       "extract: drive-letter entry name \"" + raw + "\"",
-                                                       "entry names never carry a volume prefix"));
-    }
-    std::string normalized;
-    std::size_t start = 0;
-    for (;;) {
-        const std::size_t slash = text.find('/', start);
-        const std::size_t end = slash == std::string::npos ? text.size() : slash;
-        const std::string component = text.substr(start, end - start);
-        if (component == "..") {
-            return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
-                                                           "extract: entry name \"" + raw + "\" escapes the target",
-                                                           "refuse the archive or report it to its author"));
-        }
-        if (!component.empty() && component != ".") {
-            if (!normalized.empty()) {
-                normalized.push_back('/');
-            }
-            normalized += component;
-        }
-        if (slash == std::string::npos) {
-            break;
-        }
-        start = slash + 1;
-    }
-    if (normalized.empty()) {
-        return Result<std::string>::failure(make_error(AzErrorCode::PathEscapeDetected,
-                                                       "extract: entry name \"" + raw + "\" reduces to nothing",
-                                                       "refuse the archive or report it to its author"));
-    }
-    return Result<std::string>::success(std::move(normalized));
-}
-
-/// @brief Whether a symlink target would leave the extraction root.
-auto link_escapes(const std::string &link) -> bool {
-    std::string text = link;
-    std::replace(text.begin(), text.end(), '\\', '/');
-    if (text.empty() || text.front() == '/') {
-        return true;
-    }
-    if (text.size() >= 2 && text[1] == ':') {
-        return true;
-    }
-    int depth = 0;
-    std::size_t start = 0;
-    for (;;) {
-        const std::size_t slash = text.find('/', start);
-        const std::size_t end = slash == std::string::npos ? text.size() : slash;
-        const std::string component = text.substr(start, end - start);
-        if (component == "..") {
-            --depth;
-            if (depth < 0) {
-                return true;
-            }
-        } else if (!component.empty() && component != ".") {
-            ++depth;
-        }
-        if (slash == std::string::npos) {
-            return false;
-        }
-        start = slash + 1;
-    }
 }
 
 /// @brief File name of an archive without its last extension ("a.tar.gz" -> "a.tar").
@@ -547,7 +462,7 @@ class Extractor {
             ++report_.skipped;
             return;
         }
-        auto safe = sanitize_entry(relative_name(entry));
+        auto safe = az::fs::sanitize_path(io::to_utf8(root_), relative_name(entry));
         if (!safe) {
             fail(entry.path, safe.error().code, safe.error().message);
             return;
@@ -557,7 +472,7 @@ class Extractor {
             ++report_.skipped;
             return;
         }
-        fs::path target = root_ / to_path(safe.value());
+        fs::path target = safe.value().full;
         const bool exists = occupied(target);
         Choice choice = Choice::Write;
         if (exists) {
@@ -584,13 +499,18 @@ class Extractor {
         }
         std::string renamed_from;
         if (choice == Choice::Rename) {
-            auto fresh = free_name(safe.value());
+            auto fresh = free_name(safe.value().name);
             if (!fresh) {
                 fail(entry.path, fresh.error().code, fresh.error().message);
                 return;
             }
-            renamed_from = safe.value();
-            target = root_ / to_path(fresh.value());
+            renamed_from = safe.value().name;
+            auto renamed = az::fs::sanitize_path(io::to_utf8(root_), fresh.value());
+            if (!renamed) {
+                fail(entry.path, renamed.error().code, renamed.error().message);
+                return;
+            }
+            target = renamed.value().full;
         }
         auto written = materialize(index, entry, target);
         if (!written) {
@@ -751,7 +671,7 @@ class Extractor {
             return Result<void>::failure(resolved.error());
         }
         const std::string &link = resolved.value();
-        if (link_escapes(link)) {
+        if (az::fs::link_target_escapes(link)) {
             return Result<void>::failure(make_error(AzErrorCode::PathEscapeDetected,
                                                     "extract: symlink \"" + entry.path + "\" points outside the target",
                                                     "refuse the archive or report it to its author"));
