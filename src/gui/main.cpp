@@ -1721,12 +1721,6 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
   auto source = state.entries;
   const int count = static_cast<int>(order.size());
   state.visible_entries.set(count);
-  // AI-011 临时绕行：状态栏 Text 的布局脏让 Window 选“整树重排”分支，但嵌套
-  // relayout boundary（条目区 Column）缓存仍有效，整树入口直接短路，已登记的
-  // LazyList 边界在 run_layout 里被 clear 掉，列表不刷新。框架侧修好前先整树失效。
-  if (state.scene_root != nullptr) {
-    state.scene_root->invalidate_subtree_caches();
-  }
   if (!state.entry_list) {
     return;
   }
