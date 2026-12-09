@@ -36,6 +36,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "aurora/app/file_dialog.h"
 #include "aurora/app/scheduler.h"
 #include "aurora/aurora.h"
+#include "aurora/preferences/preferences.h"
 #include "aurora/state/async.h"
 
 #include "az/az_api.h"
@@ -47,6 +48,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "gui/entry_index.h"
 #include "gui/i18n.h"
 #include "gui/icons.h"
+#include "gui/settings_model.h"
 #include "gui/task_model.h"
 #include "gui/wizard_model.h"
 #include "messages_en.hpp" // 生成件（勿手改）：`az::msg::ui::*` 强类型词条构造函数
@@ -596,6 +598,36 @@ struct ErrorReportState {
   std::string title;
 };
 
+/// @brief Settings-center UI state (T5.9, UI_DESIGN #s-settings).
+struct SettingsState {
+  au::Dialog *dialog = nullptr;
+  au::State<int> tab{0};
+  std::vector<NavItem *> tabs; ///< non-owning, rebuilt with the dialog content
+
+  au::State<bool> reopen_last{true};
+  au::State<bool> confirm_close{true};
+  au::State<int> theme{0};
+  au::State<int> locale{0};
+  au::State<std::string> accent{std::string{"#3B82F6"}};
+  au::State<bool> reduce_motion{false};
+  au::State<bool> dense_rows{false};
+  au::State<int> level{5};
+  au::State<int> format{0};
+  au::State<bool> solid{false};
+  au::State<int> threads_index{0};
+  au::State<bool> utf8_names{true};
+  au::State<int> extract_mode{0};
+  au::State<int> conflict{0};
+  au::State<bool> preserve_timestamps{true};
+  au::State<bool> open_folder{false};
+  au::State<int> assoc_mask{0x3F};
+  au::State<int> context_mask{0x0F};
+  au::State<std::string> temp_dir{std::string{}};
+  au::State<int> complete{0};
+  au::State<bool> telemetry{false};
+  bool loaded = false;
+};
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
@@ -638,6 +670,12 @@ struct AppState {
   PromptState prompts;
   /// @brief 错误汇总面板（T5.8）。
   ErrorReportState report;
+  /// @brief 设置中心（T5.9）。
+  SettingsState settings_ui;
+  /// @brief 已加载的用户设置；UI 控件的持久化副本。
+  AppSettings settings;
+  /// @brief 设置存储（Preferences）；启动时构造一次，每次改动立即 flush。
+  au::preferences::Preferences *prefs = nullptr;
   /// @brief 关窗三选一确认浮层（非拥有）。
   au::Dialog *close_dialog = nullptr;
   bool close_when_idle = false;
@@ -898,6 +936,18 @@ void refresh_prompts(AppState &state);
 /// @param log Failure snapshot (moved into the panel).
 void open_error_report(AppState &state, std::string title,
                        azgui::FailureAggregator log);
+
+/// @brief Load settings from Preferences into `state.settings` and the UI states.
+/// @param state Root state (`prefs` must already point at the store).
+void load_settings(AppState &state);
+
+/// @brief Copy every UI state back into `state.settings`, clamp, and flush.
+/// @param state Root state.
+void persist_settings(AppState &state);
+
+/// @brief Show the settings dialog with freshly loaded control states.
+/// @param state Root state.
+void open_settings(AppState &state);
 
 /// @brief 点击表头：同列切方向，异列换键并回到升序。
 void toggle_entry_sort(AppState &state, EntryColumn column);
@@ -1732,7 +1782,7 @@ private:
       wizard_row(az::msg::ui::wizard::field_output(),
                  au::Node{std::move(output_row)}),
       [&wizard] { return wizard.archive.get(); },
-      [&wizard](const std::string &value) -> std::string {
+      au::Validator{[&wizard](const std::string &value) -> std::string {
         if (value.empty()) {
           // aurora-issue: AI-017 —— `FormField` 的校验回调只回 `std::string`，
           // 这里就地解析成当前区域文案。
@@ -1746,10 +1796,11 @@ private:
           return tr_text(az::msg::ui::wizard::error_output_extension(expected));
         }
         return {};
-      });
+      }});
 
   auto format =
-      au::SegmentedControl({"zip", "7z", "tar", "zstd"}, wizard.format.get());
+      au::SegmentedControl(std::vector<std::string>{"zip", "7z", "tar", "zstd"},
+                           wizard.format.get());
   format.set_font_size(12.0F);
   format.set_corner_radius(8.0F);
   format.set_on_change([&wizard](int index) {
@@ -1760,7 +1811,7 @@ private:
   auto format_field = au::FormField(
       wizard_row(az::msg::ui::wizard::field_format(), au::Node{std::move(format)}),
       [] { return std::string{}; },
-      [](const std::string &) { return std::string{}; });
+      au::Validator{[](const std::string &) { return std::string{}; }});
 
   auto form = std::make_shared<au::Form>(std::vector<au::Node>{
       au::Node{std::move(archive_field)}, au::Node{std::move(format_field)}});
@@ -1896,7 +1947,9 @@ private:
   (void)state;
   // ZipCrypto 只是品牌名不进词表；其余档位走词条（AI-018）。
   auto format = au::SegmentedControl(
-      {tr_text(az::msg::ui::wizard::crypto_aes()), std::string{"ZipCrypto"}}, 0);
+      std::vector<std::string>{tr_text(az::msg::ui::wizard::crypto_aes()),
+                               std::string{"ZipCrypto"}},
+      0);
   format.set_enabled(false);
   format.set_font_size(12.0F);
   format.set_corner_radius(8.0F);
@@ -1918,17 +1971,17 @@ private:
   auto password_field = au::FormField(
       au::Node{std::move(password)},
       [&wizard] { return wizard.password.get(); },
-      [&wizard](const std::string &value) -> std::string {
+      au::Validator{[&wizard](const std::string &value) -> std::string {
         if (wizard.password.get().empty() && wizard.confirm.get().empty()) {
           return {};
         }
         return value.empty()
                    ? tr_text(az::msg::ui::wizard::error_password_required())
                    : std::string{};
-      });
+      }});
   auto confirm_field = au::FormField(
       au::Node{std::move(confirm)}, [&wizard] { return wizard.confirm.get(); },
-      [&wizard](const std::string &value) -> std::string {
+      au::Validator{[&wizard](const std::string &value) -> std::string {
         if (wizard.password.get().empty() && wizard.confirm.get().empty()) {
           return {};
         }
@@ -1938,7 +1991,7 @@ private:
         return value == wizard.password.get()
                    ? std::string{}
                    : tr_text(az::msg::ui::wizard::error_password_mismatch());
-      });
+      }});
   auto form = std::make_shared<au::Form>(std::vector<au::Node>{
       wizard_row(az::msg::ui::wizard::field_password(),
                  au::Node{std::move(password_field)}),
@@ -1969,10 +2022,10 @@ private:
                                             AppState &state) -> au::Node {
   (void)state;
   auto volume = au::SegmentedControl(
-      {tr_text(az::msg::ui::wizard::volume_none()),
-       tr_text(az::msg::ui::wizard::volume_700()),
-       tr_text(az::msg::ui::wizard::volume_4g()),
-       tr_text(az::msg::ui::wizard::volume_custom())},
+      std::vector<std::string>{tr_text(az::msg::ui::wizard::volume_none()),
+                               tr_text(az::msg::ui::wizard::volume_700()),
+                               tr_text(az::msg::ui::wizard::volume_4g()),
+                               tr_text(az::msg::ui::wizard::volume_custom())},
       wizard.volume.get());
   volume.set_font_size(12.0F);
   volume.set_corner_radius(8.0F);
@@ -1988,10 +2041,10 @@ private:
   custom.set_modifier(au::Modifier{}.expand().height(32.0F));
 
   auto action = au::SegmentedControl(
-      {tr_text(az::msg::ui::wizard::action_none()),
-       tr_text(az::msg::ui::wizard::action_sleep()),
-       tr_text(az::msg::ui::wizard::action_shutdown()),
-       tr_text(az::msg::ui::wizard::action_exit())},
+      std::vector<std::string>{tr_text(az::msg::ui::wizard::action_none()),
+                               tr_text(az::msg::ui::wizard::action_sleep()),
+                               tr_text(az::msg::ui::wizard::action_shutdown()),
+                               tr_text(az::msg::ui::wizard::action_exit())},
       wizard.post_action.get());
   action.set_font_size(12.0F);
   action.set_corner_radius(8.0F);
@@ -2248,6 +2301,11 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   }
   wizard.step.set(0);
   wizard.error.set(au::LocalizedString{});
+  // 设置中心的压缩默认值（即改即生效）：每次打开向导都重新灌一次。
+  wizard.format.set(state.settings.format);
+  wizard.level.set(state.settings.level);
+  wizard.solid.set(state.settings.solid);
+  wizard.threads.set(std::to_string(state.settings.threads));
   // Dialog 自行压宿主权威焦点作用域（AI-010 已由 aurora 0444f773 修复）。
   if (auto *dialog = wizard.dialog; dialog != nullptr) {
     dialog->show();
@@ -2269,6 +2327,26 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
         az::JobSpec job;
         job.action = az::AzAction::Extract;
         job.archive = state.archive.get();
+        job.overwrite = static_cast<az::AzOverwrite>(
+            std::clamp(static_cast<int>(state.settings.conflict), 0, 4));
+        job.extract_mode = static_cast<az::AzExtractMode>(
+            std::clamp(static_cast<int>(state.settings.extract_mode), 0, 3));
+        switch (state.settings.complete) {
+          case azgui::CompleteAction::Exit:
+            job.post_action = "exit";
+            break;
+          case azgui::CompleteAction::Sleep:
+            job.post_action = "sleep";
+            break;
+          case azgui::CompleteAction::Shutdown:
+            job.post_action = "shutdown";
+            break;
+          case azgui::CompleteAction::None:
+          case azgui::CompleteAction::OpenFolder:
+          default:
+            job.post_action = "none";
+            break;
+        }
         submit(job, state);
       },
       true);
@@ -2301,7 +2379,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     state.status.set(tr_text(az::msg::ui::status::task_pinned()));
   });
   auto settings_button = icon_button("settings", az::msg::ui::toolbar::settings(), [&state] {
-    state.status.set(tr_text(az::msg::ui::status::settings_wip()));
+    open_settings(state);
   });
 
   auto bar = bar_node({std::move(extract), std::move(add), std::move(test),
@@ -3691,10 +3769,10 @@ void close_prompt_dialog(AppState &state);
     cards.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
     // `RadioGroup` 只收 `std::string`（AI-018），故先把四条词条解析成当前区域文本。
     auto choices = au::RadioGroup(
-        {tr_text(az::msg::ui::prompt::keep_newer()),
-         tr_text(az::msg::ui::prompt::replace_existing()),
-         tr_text(az::msg::ui::prompt::skip_existing()),
-         tr_text(az::msg::ui::prompt::rename_both())},
+        std::vector<std::string>{tr_text(az::msg::ui::prompt::keep_newer()),
+                                 tr_text(az::msg::ui::prompt::replace_existing()),
+                                 tr_text(az::msg::ui::prompt::skip_existing()),
+                                 tr_text(az::msg::ui::prompt::rename_both())},
         prompt.overwrite_choice.get(), false);
     choices.set_on_change(
         [&prompt](int index) { prompt.overwrite_choice.set(index); });
@@ -4093,6 +4171,518 @@ void open_error_report(AppState &state, std::string title,
   dialog->show();
 }
 
+/// @brief Selected worker-thread counts exposed by the settings dropdown.
+constexpr std::array<int, 9> kThreadOptions{0, 1, 2, 4, 8, 12, 16, 24, 32};
+
+/// @brief Map a stored thread count to its dropdown index.
+auto thread_index(int value) -> int {
+  for (std::size_t i = 0; i < kThreadOptions.size(); ++i) {
+    if (kThreadOptions[i] == value) {
+      return static_cast<int>(i);
+    }
+  }
+  return 0;
+}
+
+/// @brief Push the persisted theme mode into the live color scheme.
+void apply_theme_mode(AppState &state) {
+  switch (state.settings.theme) {
+    case azgui::ThemeMode::Light:
+      state.scheme.set(au::ColorScheme::Light);
+      break;
+    case azgui::ThemeMode::Dark:
+      state.scheme.set(au::ColorScheme::Dark);
+      break;
+    case azgui::ThemeMode::System:
+    default:
+      state.scheme.set(au::os_color_scheme());
+      break;
+  }
+}
+
+/// @brief Read the persisted settings snapshot from a store.
+auto read_settings(au::preferences::Preferences &prefs) -> azgui::AppSettings {
+  std::unordered_map<std::string, std::string> map;
+  for (const auto &[key, value] : azgui::settings_to_map(azgui::AppSettings{})) {
+    map[key] = prefs.get<std::string>(key, value);
+  }
+  return azgui::settings_from_map(map, azgui::AppSettings{});
+}
+
+/// @brief Load the persisted settings snapshot into `state` and UI states.
+void load_settings(AppState &state) {
+  if (state.prefs == nullptr) {
+    return;
+  }
+  state.settings = read_settings(*state.prefs);
+  auto &ui = state.settings_ui;
+  ui.reopen_last.set(state.settings.reopen_last);
+  ui.confirm_close.set(state.settings.confirm_close);
+  ui.theme.set(static_cast<int>(state.settings.theme));
+  ui.locale.set(static_cast<int>(state.settings.locale));
+  ui.accent.set(state.settings.accent);
+  ui.reduce_motion.set(state.settings.reduce_motion);
+  ui.dense_rows.set(state.settings.dense_rows);
+  ui.level.set(state.settings.level);
+  ui.format.set(state.settings.format);
+  ui.solid.set(state.settings.solid);
+  ui.threads_index.set(thread_index(state.settings.threads));
+  ui.utf8_names.set(state.settings.utf8_names);
+  ui.extract_mode.set(static_cast<int>(state.settings.extract_mode));
+  ui.conflict.set(static_cast<int>(state.settings.conflict));
+  ui.preserve_timestamps.set(state.settings.preserve_timestamps);
+  ui.open_folder.set(state.settings.open_folder);
+  ui.assoc_mask.set(state.settings.assoc_mask);
+  ui.context_mask.set(state.settings.context_mask);
+  ui.temp_dir.set(state.settings.temp_dir);
+  ui.complete.set(static_cast<int>(state.settings.complete));
+  ui.telemetry.set(state.settings.telemetry);
+}
+
+/// @brief Write UI states back into `state.settings`, clamp, and flush.
+void persist_settings(AppState &state) {
+  auto &ui = state.settings_ui;
+  azgui::AppSettings value = state.settings;
+  value.reopen_last = ui.reopen_last.get();
+  value.confirm_close = ui.confirm_close.get();
+  value.theme = static_cast<azgui::ThemeMode>(ui.theme.get());
+  value.locale = static_cast<azgui::LocaleMode>(ui.locale.get());
+  value.accent = ui.accent.get();
+  value.reduce_motion = ui.reduce_motion.get();
+  value.dense_rows = ui.dense_rows.get();
+  value.level = ui.level.get();
+  value.format = ui.format.get();
+  value.solid = ui.solid.get();
+  value.threads = kThreadOptions[static_cast<std::size_t>(
+      std::clamp(ui.threads_index.get(), 0,
+                 static_cast<int>(kThreadOptions.size()) - 1))];
+  value.utf8_names = ui.utf8_names.get();
+  value.extract_mode =
+      static_cast<azgui::ExtractMode>(ui.extract_mode.get());
+  value.conflict = static_cast<azgui::ConflictPolicy>(ui.conflict.get());
+  value.preserve_timestamps = ui.preserve_timestamps.get();
+  value.open_folder = ui.open_folder.get();
+  value.assoc_mask = ui.assoc_mask.get();
+  value.context_mask = ui.context_mask.get();
+  value.temp_dir = ui.temp_dir.get();
+  value.complete = static_cast<azgui::CompleteAction>(ui.complete.get());
+  value.telemetry = ui.telemetry.get();
+  state.settings = azgui::sanitize_settings(value);
+  apply_theme_mode(state);
+  if (state.prefs != nullptr) {
+    for (const auto &[key, text] :
+         azgui::settings_to_map(state.settings)) {
+      state.prefs->set(key, text);
+    }
+    (void)state.prefs->flush();
+  }
+}
+
+/// @brief One settings row: title + hint on the left, control on the right.
+auto settings_row(au::LocalizedString title, au::LocalizedString hint,
+                  au::Node control) -> au::Node {
+  auto title_text = au::Text(au::TextProps()
+                                 .set_content(std::move(title))
+                                 .set_font_size(13.0F));
+  auto hint_text = au::Text(au::TextProps()
+                                .set_content(std::move(hint))
+                                .set_font_size(11.0F)
+                                .set_color(au::Color{100, 104, 118}));
+  hint_text.set_max_lines(2);
+  auto labels = au::Column(
+      {au::Node{std::move(title_text)}, au::Node{std::move(hint_text)}});
+  labels.set_gap(2.0F);
+  labels.set_cross_axis_alignment(au::CrossAxisAlignment::Start);
+  labels.set_modifier(au::Modifier{}.expand());
+  auto row = au::Row({au::Node{std::move(labels)}, std::move(control)});
+  row.set_gap(24.0F);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.height(58.0F).padding(au::EdgeInsets{
+      .left = 4.0F, .top = 6.0F, .right = 4.0F, .bottom = 6.0F}));
+  return au::Node{std::move(row)};
+}
+
+/// @brief Build a reactive settings switch bound to one UI field.
+/// @param state Root state (used for persistence).
+/// @param value Bound state.
+/// @return Switch node.
+auto setting_switch(AppState &state, au::State<bool> value) -> au::Node {
+  auto control = au::Switch(value, [&state](bool) { persist_settings(state); });
+  control.set_modifier(au::Modifier{}.width(42.0F).height(24.0F));
+  return au::Node{std::move(control)};
+}
+
+/// @brief Build a reactive settings segmented control.
+auto setting_segments(AppState &state, std::vector<std::string> labels,
+                      int selected, std::function<void(int)> on_change)
+    -> au::Node {
+  auto control = au::SegmentedControl(std::move(labels), selected);
+  control.set_on_change([&state, on_change = std::move(on_change)](int index) {
+    on_change(index);
+    persist_settings(state);
+  });
+  control.set_modifier(au::Modifier{}.width(232.0F).height(30.0F));
+  return au::Node{std::move(control)};
+}
+
+/// @brief Build a reactive settings dropdown.
+auto setting_dropdown(AppState &state, std::vector<std::string> labels,
+                      int selected, std::function<void(int)> on_change)
+    -> au::Node {
+  auto control = au::Dropdown(std::move(labels), selected);
+  control.set_on_change(
+      [&state, on_change = std::move(on_change)](int index) {
+        on_change(index);
+        persist_settings(state);
+      });
+  control.set_box_height(30.0F);
+  control.set_modifier(au::Modifier{}.width(232.0F));
+  return au::Node{std::move(control)};
+}
+
+/// @brief Build one tab pill for the settings header.
+auto settings_tab(AppState &state, int index, au::LocalizedString label)
+    -> au::Node {
+  auto text = au::Text(au::TextProps()
+                           .set_content(std::move(label))
+                           .set_font_size(12.0F));
+  auto row = au::Row({au::Node{std::move(text)}});
+  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+  auto item = std::make_shared<NavItem>(au::Node{std::move(row)});
+  auto *raw = item.get();
+  item->set_selected(state.settings_ui.tab.get() == index);
+  item->set_on_click([&state, index, raw] {
+    state.settings_ui.tab.set(index);
+    for (NavItem *other : state.settings_ui.tabs) {
+      if (other != nullptr) {
+        other->set_selected(other == raw);
+      }
+    }
+  });
+  state.settings_ui.tabs.push_back(raw);
+  return au::Node{item};
+}
+
+/// @brief Build the settings dialog content (UI_DESIGN #s-settings).
+auto build_settings(AppState &state) -> au::Node {
+  auto &ui = state.settings_ui;
+  ui.tabs.clear();
+
+  auto title = au::Text(au::TextProps()
+                            .set_content(az::msg::ui::settings::title())
+                            .set_font_size(15.0F));
+  title.set_font_weight(au::FontWeight::Medium);
+  auto close = au::Button(std::string{"X"});
+  close.set_on_click([&state] {
+    if (auto *dialog = state.settings_ui.dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+  close.set_modifier(au::Modifier{}.width(28.0F).height(28.0F));
+  auto title_row = au::Row({au::Node{std::move(title)}, au::Node{au::Spacer()},
+                            au::Node{std::move(close)}});
+  title_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  title_row.set_modifier(au::Modifier{}.height(48.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+
+  auto tabs = au::Row(
+      {settings_tab(state, 0, az::msg::ui::settings::tab_general()),
+       settings_tab(state, 1, az::msg::ui::settings::tab_theme()),
+       settings_tab(state, 2, az::msg::ui::settings::tab_compress()),
+       settings_tab(state, 3, az::msg::ui::settings::tab_extract()),
+       settings_tab(state, 4, az::msg::ui::settings::tab_shell()),
+       settings_tab(state, 5, az::msg::ui::settings::tab_advanced())});
+  tabs.set_gap(4.0F);
+  tabs.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  tabs.set_modifier(au::Modifier{}.height(44.0F).padding(au::EdgeInsets{
+      .left = 20.0F, .top = 0.0F, .right = 20.0F, .bottom = 6.0F}));
+
+  // ----- General -----
+  auto general = au::Column(
+      {settings_row(
+           az::msg::ui::settings::reopen_last(),
+           az::msg::ui::settings::reopen_last_hint(),
+           setting_switch(state, ui.reopen_last)),
+       settings_row(
+           az::msg::ui::settings::confirm_close(),
+           az::msg::ui::settings::confirm_close_hint(),
+           setting_switch(state, ui.confirm_close))});
+  general.set_gap(2.0F);
+  general.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  general.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  // ----- Theme & language -----
+  auto theme_labels =
+      std::vector<std::string>{tr_text(az::msg::ui::settings::theme_system()),
+                               tr_text(az::msg::ui::settings::theme_light()),
+                               tr_text(az::msg::ui::settings::theme_dark())};
+  auto theme_page = au::Column(
+      {settings_row(
+           az::msg::ui::settings::theme(),
+           az::msg::ui::settings::theme_hint(),
+           setting_segments(state, theme_labels, ui.theme.get(),
+                            [&ui](int index) { ui.theme.set(index); })),
+       settings_row(
+           az::msg::ui::settings::locale(),
+           az::msg::ui::settings::locale_hint(),
+           setting_segments(
+               state,
+               {tr_text(az::msg::ui::settings::locale_system()),
+                tr_text(az::msg::ui::settings::locale_english()),
+                tr_text(az::msg::ui::settings::locale_chinese())},
+               ui.locale.get(),
+               [&ui](int index) { ui.locale.set(index); })),
+       settings_row(
+           az::msg::ui::settings::accent(),
+           az::msg::ui::settings::accent_hint(),
+           [&ui] {
+             auto text = au::Text(
+                 au::TextProps().set_content(ui.accent.get()).set_font_size(12.0F));
+             text.set_modifier(au::Modifier{}.width(232.0F));
+             return au::Node{std::move(text)};
+           }()),
+       settings_row(
+           az::msg::ui::settings::reduce_motion(),
+           az::msg::ui::settings::reduce_motion_hint(),
+           setting_switch(state, ui.reduce_motion)),
+       settings_row(
+           az::msg::ui::settings::dense_rows(),
+           az::msg::ui::settings::dense_rows_hint(),
+           setting_switch(state, ui.dense_rows))});
+  theme_page.set_gap(2.0F);
+  theme_page.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  theme_page.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  // ----- Compression -----
+  std::vector<std::string> levels;
+  levels.reserve(10);
+  for (int i = 0; i <= 9; ++i) {
+    levels.push_back(std::to_string(i));
+  }
+  auto format_labels = std::vector<std::string>{
+      tr_text(az::msg::ui::settings::format_zip()),
+      tr_text(az::msg::ui::settings::format_7z()),
+      tr_text(az::msg::ui::settings::format_tar()),
+      tr_text(az::msg::ui::settings::format_zstd())};
+  std::vector<std::string> threads;
+  for (const int value : kThreadOptions) {
+    threads.push_back(value == 0
+                          ? tr_text(az::msg::ui::settings::threads_auto())
+                          : std::to_string(value));
+  }
+  auto compress_page = au::Column(
+      {settings_row(
+           az::msg::ui::settings::level(),
+           az::msg::ui::settings::level_hint(),
+           setting_dropdown(state, levels, ui.level.get(),
+                            [&ui](int index) { ui.level.set(index); })),
+       settings_row(
+           az::msg::ui::settings::format(),
+           az::msg::ui::settings::format_hint(),
+           setting_dropdown(state, format_labels, ui.format.get(),
+                            [&ui](int index) { ui.format.set(index); })),
+       settings_row(
+           az::msg::ui::settings::solid(),
+           az::msg::ui::settings::solid_hint(),
+           setting_switch(state, ui.solid)),
+       settings_row(
+           az::msg::ui::settings::threads(),
+           az::msg::ui::settings::threads_hint(),
+           setting_dropdown(state, threads, ui.threads_index.get(),
+                            [&ui](int index) { ui.threads_index.set(index); })),
+       settings_row(
+           az::msg::ui::settings::utf8_names(),
+           az::msg::ui::settings::utf8_names_hint(),
+           setting_switch(state, ui.utf8_names))});
+  compress_page.set_gap(2.0F);
+  compress_page.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  compress_page.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  // ----- Extraction -----
+  auto extract_page = au::Column(
+      {settings_row(
+           az::msg::ui::settings::extract_mode(),
+           az::msg::ui::settings::extract_mode_hint(),
+           setting_dropdown(
+               state,
+               {tr_text(az::msg::ui::settings::extract_smart()),
+                tr_text(az::msg::ui::settings::extract_here()),
+                tr_text(az::msg::ui::settings::extract_named()),
+                tr_text(az::msg::ui::settings::extract_flat())},
+               ui.extract_mode.get(),
+               [&ui](int index) { ui.extract_mode.set(index); })),
+       settings_row(
+           az::msg::ui::settings::conflict(),
+           az::msg::ui::settings::conflict_hint(),
+           setting_dropdown(
+               state,
+               {tr_text(az::msg::ui::settings::conflict_ask()),
+                tr_text(az::msg::ui::settings::conflict_skip()),
+                tr_text(az::msg::ui::settings::conflict_overwrite()),
+                tr_text(az::msg::ui::settings::conflict_keep_both()),
+                tr_text(az::msg::ui::settings::conflict_keep_newer())},
+               ui.conflict.get(),
+               [&ui](int index) { ui.conflict.set(index); })),
+       settings_row(
+           az::msg::ui::settings::preserve_timestamps(),
+           az::msg::ui::settings::preserve_timestamps_hint(),
+           setting_switch(state, ui.preserve_timestamps)),
+       settings_row(
+           az::msg::ui::settings::open_folder(),
+           az::msg::ui::settings::open_folder_hint(),
+           setting_switch(state, ui.open_folder))});
+  extract_page.set_gap(2.0F);
+  extract_page.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  extract_page.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  // ----- Associations / context menu -----
+  auto bit_switch = [&state](au::State<int> &mask, int bit) {
+    auto value = au::State<bool>{(mask.get() & bit) != 0};
+    auto control = au::Switch(value, [&state, &mask, bit](bool on) {
+      const int current = mask.get();
+      mask.set(on ? (current | bit) : (current & ~bit));
+      persist_settings(state);
+    });
+    control.set_modifier(au::Modifier{}.width(42.0F).height(24.0F));
+    return au::Node{std::move(control)};
+  };
+  auto shell_page = au::Column(
+      {settings_row(
+           az::msg::ui::settings::assoc_formats(),
+           az::msg::ui::settings::assoc_hint(),
+           [] {
+             auto text = au::Text(
+                 au::TextProps().set_content("ZIP / 7Z / TAR / GZ / XZ / ZSTD")
+                                    .set_font_size(11.0F));
+             return au::Node{std::move(text)};
+           }()),
+       settings_row(az::msg::ui::settings::assoc_zip(),
+                    az::msg::ui::settings::assoc_hint(),
+                    bit_switch(ui.assoc_mask, 0)),
+       settings_row(az::msg::ui::settings::assoc_7z(),
+                    az::msg::ui::settings::assoc_hint(),
+                    bit_switch(ui.assoc_mask, 1)),
+       settings_row(az::msg::ui::settings::assoc_tar(),
+                    az::msg::ui::settings::assoc_hint(),
+                    bit_switch(ui.assoc_mask, 2)),
+       settings_row(az::msg::ui::settings::assoc_gz(),
+                    az::msg::ui::settings::assoc_hint(),
+                    bit_switch(ui.assoc_mask, 3))});
+  shell_page.set_gap(2.0F);
+  shell_page.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  shell_page.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  // ----- Advanced -----
+  auto advanced_page = au::Column(
+      {settings_row(
+           az::msg::ui::settings::temp_dir(),
+           az::msg::ui::settings::temp_dir_hint(),
+           [&ui, &state]() -> au::Node {
+             auto input =
+                 au::TextInput(au::TextInputProps().set_value(ui.temp_dir.get()));
+             input.set_on_changed([&ui, &state](const std::string &text) {
+               ui.temp_dir.set(text);
+               persist_settings(state);
+             });
+             input.set_modifier(au::Modifier{}.width(232.0F).height(30.0F));
+             return au::Node{std::move(input)};
+           }()),
+       settings_row(
+           az::msg::ui::settings::complete(),
+           az::msg::ui::settings::complete_hint(),
+           setting_dropdown(
+               state,
+               {tr_text(az::msg::ui::settings::complete_none()),
+                tr_text(az::msg::ui::settings::complete_folder()),
+                tr_text(az::msg::ui::settings::complete_exit()),
+                tr_text(az::msg::ui::settings::complete_sleep()),
+                tr_text(az::msg::ui::settings::complete_shutdown())},
+               ui.complete.get(),
+               [&ui](int index) { ui.complete.set(index); })),
+       settings_row(
+           az::msg::ui::settings::telemetry(),
+           az::msg::ui::settings::telemetry_hint(),
+           setting_switch(state, ui.telemetry)),
+       settings_row(
+           az::msg::ui::settings::shell_restart(),
+           az::msg::ui::settings::shell_restart_hint(),
+           [&state] {
+             auto reset = text_button(az::msg::ui::settings::restore());
+             reset.set_on_click([&state] {
+               state.settings = azgui::AppSettings{};
+               load_settings(state);
+               persist_settings(state);
+               if (auto *dialog = state.settings_ui.dialog;
+                   dialog != nullptr) {
+                 dialog->set_content(build_settings(state));
+               }
+             });
+             return au::Node{std::move(reset)};
+           }())});
+  advanced_page.set_gap(2.0F);
+  advanced_page.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  advanced_page.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 22.0F, .top = 4.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  auto pages = au::Column(
+      {au::Show(au::computed([tab = ui.tab] { return tab.get() == 0; }),
+                au::Node{std::move(general)}),
+       au::Show(au::computed([tab = ui.tab] { return tab.get() == 1; }),
+                au::Node{std::move(theme_page)}),
+       au::Show(au::computed([tab = ui.tab] { return tab.get() == 2; }),
+                au::Node{std::move(compress_page)}),
+       au::Show(au::computed([tab = ui.tab] { return tab.get() == 3; }),
+                au::Node{std::move(extract_page)}),
+       au::Show(au::computed([tab = ui.tab] { return tab.get() == 4; }),
+                au::Node{std::move(shell_page)}),
+       au::Show(au::computed([tab = ui.tab] { return tab.get() == 5; }),
+                au::Node{std::move(advanced_page)})});
+  pages.set_main_axis_size(au::MainAxisSize::Max);
+  pages.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  pages.set_modifier(au::Modifier{}.height(430.0F));
+
+  auto saved = au::Text(au::TextProps()
+                            .set_content(az::msg::ui::settings::saved())
+                            .set_font_size(11.0F)
+                            .set_color(au::Color{100, 104, 118}));
+  auto portable =
+      au::Text(au::TextProps()
+                   .set_content(az::msg::ui::settings::portable())
+                   .set_font_size(11.0F)
+                   .set_color(au::Color{100, 104, 118}));
+  auto status = au::Row({au::Node{std::move(saved)}, au::Node{au::Spacer()},
+                         au::Node{std::move(portable)}});
+  status.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  status.set_modifier(au::Modifier{}.height(34.0F).padding(au::EdgeInsets{
+      .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 0.0F}));
+
+  auto root = au::Column({au::Node{std::move(title_row)}, au::Node{std::move(tabs)},
+                          au::Node{std::move(pages)}, au::Node{std::move(status)}});
+  root.set_main_axis_size(au::MainAxisSize::Max);
+  root.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  root.set_modifier(au::Modifier{}.width(860.0F).height(560.0F));
+  ThemedPanel panel(au::Node{std::move(root)}, ThemedPanel::Role::Surface);
+  return au::Node{std::move(panel)};
+}
+
+/// @brief Show the settings dialog and refresh its content from the store.
+void open_settings(AppState &state) {
+  auto *dialog = state.settings_ui.dialog;
+  if (dialog == nullptr) {
+    return;
+  }
+  load_settings(state);
+  state.settings_ui.tab.set(0);
+  dialog->set_content(build_settings(state));
+  dialog->show();
+}
+
 /// @brief Drain Needs* events and drive the single prompt dialog.
 void refresh_prompts(AppState &state) {
   auto &prompt = state.prompts;
@@ -4208,6 +4798,11 @@ void refresh_prompts(AppState &state) {
   state.report.dialog = report_dialog.get();
   report_dialog->set_content(au::Node{au::Text(std::string{})});
   (void)host->add_overlay(au::Node{report_dialog});
+  auto settings_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.settings_ui.dialog = settings_dialog.get();
+  settings_dialog->set_content(au::Node{au::Text(std::string{})});
+  (void)host->add_overlay(au::Node{settings_dialog});
   au::NotificationCenter::set_on_notification_activated(
       [&state](std::string tag) {
         constexpr const char *prefix = "aztask/";
@@ -4334,12 +4929,30 @@ auto main(int argc, char **argv) -> int {
     return 0;
   }
 
-  // 本地化：先钉区域（OS 语言 → 支持档，`AURORAZIP_GUI_LOCALE` 可覆盖），
+  // 本地化：先钉区域（设置 → OS 语言 → 支持档，`AURORAZIP_GUI_LOCALE` 可覆盖），
   // 再载入 AUM1 词表；状态栏初值等启动期文案依赖它，故必须早于 `AppState`。
+  auto &boot_prefs = au::preferences::Preferences::instance("aurorazip");
+  auto boot_settings = azgui::read_settings(boot_prefs);
   azgui::g_ui_locale = azgui::app_locale();
+  switch (boot_settings.locale) {
+    case azgui::LocaleMode::English:
+      azgui::g_ui_locale = au::Locale{.language = "en"};
+      break;
+    case azgui::LocaleMode::Chinese:
+      azgui::g_ui_locale =
+          au::Locale{.language = "zh", .script = "Hans", .region = "CN"};
+      break;
+    case azgui::LocaleMode::System:
+    default:
+      break;
+  }
   (void)azgui::initialize_i18n();
 
   azgui::AppState state;
+  state.prefs = &boot_prefs;
+  state.settings = boot_settings;
+  load_settings(state);
+  apply_theme_mode(state);
 
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，
@@ -4402,7 +5015,7 @@ auto main(int argc, char **argv) -> int {
   // （取消任务并退出 / 留在窗口）。Dialog 自行解析宿主权威焦点作用域（AI-010）。
   app.set_on_close_requested(
       [&state](au::WindowId id, au::CloseRequestSource) -> bool {
-        if (!state.task_running) {
+        if (!state.task_running || !state.settings.confirm_close) {
           return true;
         }
         state.close_window_id = id;
@@ -4413,9 +5026,13 @@ auto main(int argc, char **argv) -> int {
         return false;
       });
 
-  // OS 明暗切换：应用级状态是唯一去重源，主题 State 由它推进。
+  // OS 明暗切换：只有「跟随系统」时接管；显式浅/深色不被系统偏好覆盖。
   app.set_on_os_color_scheme(
-      [&state](au::ColorScheme next) { state.scheme.set(next); });
+      [&state](au::ColorScheme next) {
+        if (state.settings.theme == azgui::ThemeMode::System) {
+          state.scheme.set(next);
+        }
+      });
   app.refresh_os_color_scheme();
   state.scheme.set(app.os_color_scheme_state().get());
 
