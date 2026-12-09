@@ -43,6 +43,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/version.h"
 #include "gui/archive_io.h"
 #include "gui/entry_index.h"
+#include "gui/icons.h"
 #include "gui/task_model.h"
 #include "gui/wizard_model.h"
 
@@ -116,6 +117,243 @@ constexpr const char *kInstanceKey = "aurorazip.gui";
   r.pressed = dark ? au::Color{255, 255, 255, 26} : au::Color{23, 24, 28, 23};
   return theme;
 }
+
+/// @brief 语义扩展色：`success` / `warning` 不在 `ColorRoles` 里（06-visual 记为外部令牌）。
+/// @param ctx 构建上下文（读明暗归属）。
+/// @param warning 取 warning 档；false 取 success 档。
+/// @return 当前明暗档下的扩展色。
+[[nodiscard]] auto semantic_color(const au::BuildContext &ctx, bool warning)
+    -> au::Color {
+  const bool dark = au::inherit_theme(ctx).scheme == au::ColorScheme::Dark;
+  if (warning) {
+    return dark ? au::Color{251, 191, 36} : au::Color{217, 119, 6};
+  }
+  return dark ? au::Color{74, 222, 128} : au::Color{22, 163, 74};
+}
+
+/// @brief 图标结点（语义名已注册；未设色时跟随主题 `on_surface_variant`）。
+///
+/// aurora-issue: AI-015 —— 链式 setter 返回左值引用，`au::Node{au::Icon(...).set_size(n)}`
+/// 会命中已删除的拷贝构造（C2280），故一律「具名局部变量 → 设属性 → std::move 入 Node」。
+/// @param name 语义名。
+/// @param size 盒边长（dp）。
+/// @return 图标节点。
+[[nodiscard]] auto icon_node(std::string name, float size) -> au::Node {
+  au::Icon glyph(std::move(name));
+  glyph.set_size(size);
+  // Icon 只表态固有尺寸；父级给紧约束（如 Column 拉伸）时会被撑开，故补固定盒。
+  glyph.set_modifier(au::Modifier{}.width(size).height(size));
+  return au::Node{std::move(glyph)};
+}
+
+/// @brief 图标结点（显式着色）。
+/// @param name 语义名。
+/// @param size 盒边长（dp）。
+/// @param color 着色。
+/// @return 图标节点。
+[[nodiscard]] auto icon_node(std::string name, float size, au::Color color)
+    -> au::Node {
+  au::Icon glyph(std::move(name));
+  glyph.set_size(size);
+  glyph.set_color(std::optional<au::Color>{color});
+  glyph.set_modifier(au::Modifier{}.width(size).height(size));
+  return au::Node{std::move(glyph)};
+}
+
+/// @brief 弹性留白（Row 里把后续子项推到右端）。
+/// @return 吃满剩余宽度的空节点。
+[[nodiscard]] auto flexible_gap() -> au::Node {
+  au::Row gap({});
+  gap.set_modifier(au::Modifier{}.expand());
+  return au::Node{std::move(gap)};
+}
+
+/// @brief 两端布局的栏（工具栏 / 状态栏同款）：等距横排 + 表面底 + 固定栏高。
+///
+/// aurora-issue: AI-014 —— aurora 的 `ToolBar` / `StatusBar` 子项一律无界宽测量、不支持
+/// 弹性空白，右端分组会被推出可视区；这两栏因此改用 `Row`（flex 生效）自绘，观感按 03-gui.md §2。
+/// @param kids 子节点（可含 `flexible_gap()`）。
+/// @param height 栏高（dp）。
+/// @param horizontal 左右内边距（dp）。
+/// @param gap 项间距（dp）。
+/// @return 栏节点。
+[[nodiscard]] auto bar_node(std::vector<au::Node> kids, float height,
+                            float horizontal, float gap) -> au::Node {
+  au::Row row(std::move(kids));
+  row.set_gap(gap);
+  row.set_main_axis_size(au::MainAxisSize::Max);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.height(height).padding(au::EdgeInsets{
+      .left = horizontal, .top = 0.0F, .right = horizontal, .bottom = 0.0F}));
+  return au::Node{std::move(row)};
+}
+
+/// @brief 单行文本结点。
+/// @param text 文案（ASCII 字面量，i18n 词表落地后换成查表）。
+/// @param size 字号（pt）。
+/// @return 文本节点。
+[[nodiscard]] auto label_node(std::string text, float size) -> au::Node {
+  return au::Node{
+      au::Text(au::TextProps().set_content(std::move(text)).set_font_size(size))};
+}
+
+/// @brief 设计稿 v2 的填充式按钮：图标 + 文字（可带尾部 chevron），无描边、圆角 8。
+///
+/// 三档底色：`Primary`（主按钮，primary 底）/ `Tonal`（次级，container_high 底）/
+/// `Ghost`（无底，仅 hover 叠色）。悬停与按下的叠色都走主题 `roles.hover` / `roles.pressed`，
+/// 明暗切换随 ctx 解析，不需要重建树。
+/// @note Thread: main-thread only
+class ActionButton : public au::Container {
+ public:
+  /// @brief 底色档。
+  enum class Tone : std::uint8_t {
+    Primary,  ///< 主按钮（primary 底 + on_primary 文字）。
+    Tonal,    ///< 次级按钮（container_high 底）。
+    Ghost     ///< 无底（仅悬停/按下叠色）。
+  };
+
+  /// @brief 构造。
+  /// @param child 唯一子节点（通常是带内边距的 Row）。
+  /// @param tone 底色档。
+  /// @param height 控件高（dp）。
+  /// @param radius 圆角（dp）。
+  ActionButton(au::Node child, Tone tone, float height = 32.0F,
+               float radius = 8.0F)
+      : tone_(tone), radius_(radius), height_(height) {
+    children_.push_back(std::move(child));
+    set_modifier(au::Modifier{}.height(height));
+  }
+
+  /// @brief 控件类型名。
+  /// @return 字符串字面量。
+  [[nodiscard]] auto type_name() const -> const char * override {
+    return "ActionButton";
+  }
+
+  /// @brief 点击回调：装 Clickable 修饰，命中链按「自身可点击」收口到本控件。
+  /// @param fn 回调（空即撤销）。
+  auto set_on_click(std::function<void()> fn) -> void {
+    click_ = std::move(fn);
+    auto modifier = au::Modifier{}.height(height_of_modifier());
+    modifier = modifier.clickable([this] {
+      if (click_) {
+        click_();
+      }
+    });
+    set_modifier(std::move(modifier));
+  }
+
+  /// @brief 强制底色（`NavItem` 用选中色覆盖档位底色）。
+  /// @param color 底色；空 = 回到档位默认。
+  auto set_override_background(std::optional<au::Color> color) -> void {
+    override_bg_ = color;
+    mark_needs_paint();
+  }
+
+  /// @brief 悬停/按下要重绘（基类只记录状态位）。
+  auto on_hover_change(bool entered) -> void override {
+    au::Container::on_hover_change(entered);
+    mark_needs_paint();
+  }
+
+  /// @brief 指针：交基类处理 Clickable，同时维护按下态用于绘制。
+  auto on_pointer_event(au::MouseEvent &e) -> void override {
+    au::Container::on_pointer_event(e);
+    if (e.action == au::MouseAction::Press) {
+      held_ = true;
+      mark_needs_paint();
+    } else if (e.action == au::MouseAction::Release && held_) {
+      held_ = false;
+      mark_needs_paint();
+    }
+  }
+
+ protected:
+  auto on_layout(const au::Constraints &c, const au::BuildContext &ctx)
+      -> au::Size override {
+    if (children_.empty()) {
+      return c.constrain(au::Size{});
+    }
+    const au::Size size = children_[0].widget().layout(c, ctx);
+    children_[0].set_bounds(au::Rect{.origin = au::Point{}, .size = size});
+    return c.constrain(size);
+  }
+
+  auto on_paint(au::Painter &p, const au::Rect &bounds,
+                const au::BuildContext &ctx) -> void override {
+    const auto &roles = au::inherit_theme(ctx).roles;
+    std::optional<au::Color> fill = override_bg_;
+    if (!fill.has_value()) {
+      if (tone_ == Tone::Primary) {
+        fill = roles.primary;
+      } else if (tone_ == Tone::Tonal) {
+        fill = roles.surface_container_high;
+      }
+    }
+    if (fill.has_value()) {
+      p.fill_rounded_rect(bounds, radius_, *fill);
+    }
+    if (held_) {
+      p.fill_rounded_rect(bounds, radius_, roles.pressed);
+    } else if (hovered()) {
+      p.fill_rounded_rect(bounds, radius_, roles.hover);
+    }
+    au::Container::on_paint(p, bounds, ctx);
+  }
+
+ private:
+  [[nodiscard]] auto height_of_modifier() const -> float {
+    return height_ > 0.0F ? height_ : 32.0F;
+  }
+
+  Tone tone_;
+  float radius_;
+  float height_ = 32.0F;
+  bool held_ = false;
+  std::optional<au::Color> override_bg_;
+  std::function<void()> click_;
+};
+
+/// @brief 侧栏导航项：无底容器，选中时铺 `primary_container`，悬停铺 `roles.hover`。
+class NavItem : public ActionButton {
+ public:
+  /// @brief 构造（30dp 高、圆角 8、Ghost 底）。
+  /// @param child 唯一子节点。
+  explicit NavItem(au::Node child)
+      : ActionButton(std::move(child), Tone::Ghost, 30.0F, 8.0F) {}
+
+  /// @brief 控件类型名。
+  /// @return 字符串字面量。
+  [[nodiscard]] auto type_name() const -> const char * override {
+    return "NavItem";
+  }
+
+  /// @brief 选中态：铺主色容器底并重绘（文字色在构建期已定，切换由点击路径负责）。
+  /// @param selected 选中为 true。
+  auto set_selected(bool selected) -> void {
+    selected_ = selected;
+    mark_needs_paint();
+  }
+
+  /// @brief 当前是否选中。
+  /// @return 选中位。
+  [[nodiscard]] auto selected() const -> bool { return selected_; }
+
+ protected:
+  auto on_paint(au::Painter &p, const au::Rect &bounds,
+                const au::BuildContext &ctx) -> void override {
+    if (selected_) {
+      const auto &roles = au::inherit_theme(ctx).roles;
+      p.fill_rounded_rect(bounds, 8.0F, roles.primary_container);
+      au::Container::on_paint(p, bounds, ctx);
+      return;
+    }
+    ActionButton::on_paint(p, bounds, ctx);
+  }
+
+ private:
+  bool selected_ = false;
+};
 
 /// @brief 压缩向导的 UI 状态（03-gui.md §4 FR-GUI-04）。
 ///
@@ -262,6 +500,8 @@ struct TaskCenterState {
   au::State<int> queued{0};
   au::State<int> submitted{0};
   au::State<bool> expanded{false};
+  /// @brief 是否有任务可展示（无任务时整条 dock 收起，按 UI_DESIGN 常态）。
+  au::State<bool> dock_visible{false};
   std::array<TaskRowView, kMaxRows> rows;
   std::array<TaskRowView, kFullRows> full_rows;
   au::Widget *dock_card = nullptr;
@@ -291,6 +531,9 @@ struct PromptState {
   std::uint64_t remembered_task = 0;
 };
 
+/// @brief 侧栏项（先声明：`AppState` 持有它们的非拥有指针用于高亮切换）。
+class NavItem;
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{std::string{"No archive selected."}};
@@ -298,8 +541,20 @@ struct AppState {
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
+  /// @brief 最近打开的档案（侧栏 Recent 段数据源；最多 6 条）。
+  std::vector<std::string> recent;
+  /// @brief 当前高亮的侧栏项下标（0 = 第一项）；点击换高亮，不重建树。
+  au::State<int> nav_index{0};
+  /// @brief 本次构建出的侧栏项（非拥有；每次 `build_side_nav` 重置）。
+  std::vector<NavItem *> nav_items;
+  /// @brief 选中集合版本号：选择/换档案时自增，驱动详情面板重算。
+  au::State<int> selection_version{0};
+  /// @brief 明暗档（跟随 OS；主题与显式取色的唯一来源）。
+  au::State<au::ColorScheme> scheme{au::os_color_scheme()};
   /// @brief 过滤后的可见条目数（状态栏计数）。
   au::State<int> visible_entries{0};
+  /// @brief 过滤后可见条目的原始字节总量（列表页脚）。
+  au::State<std::uint64_t> visible_bytes{0};
 
   /// @brief 档案条目快照；加载后不变，后台搜索只读它。
   std::shared_ptr<const std::vector<EntryInfo>> entries;
@@ -345,6 +600,192 @@ struct AppState {
   /// @brief 当前列表是否代表已加载的真实档案（否则为空表 / 压测合成表）。
   bool archive_loaded = false;
 };
+
+/// @brief 主题角色取色（响应明暗切换）。
+/// @param state Root state（明暗档来源）。
+/// @param member `ColorRoles` 的数据成员指针。
+/// @return 随明暗档变化的只读颜色。
+[[nodiscard]] auto role_color(AppState &state, au::Color au::ColorRoles::*member)
+    -> au::ReadOnlyState<au::Color> {
+  return au::computed([scheme = state.scheme, member] {
+    auto roles = design_theme(scheme.get()).roles;
+    return (roles.*member);
+  });
+}
+
+/// @brief 次色（`on_surface_variant`）的响应式取色，供表格次列使用。
+/// @param state Root state。
+/// @return 随明暗档变化的只读颜色。
+[[nodiscard]] auto variant_color(AppState &state) -> au::ReadOnlyState<au::Color> {
+  return role_color(state, &au::ColorRoles::on_surface_variant);
+}
+
+/// @brief 警示色（锁标记等）的响应式取色；`warning` 不在 `ColorRoles` 里。
+/// @param state Root state。
+/// @return 随明暗档变化的只读颜色。
+[[nodiscard]] auto warning_color(AppState &state) -> au::ReadOnlyState<au::Color> {
+  return au::computed([scheme = state.scheme] {
+    const bool dark = scheme.get() == au::ColorScheme::Dark;
+    return dark ? au::Color{251, 191, 36} : au::Color{217, 119, 6};
+  });
+}
+
+/// @brief 设计稿 v2 的动作按钮：图标 + 文字（可带尾部 chevron）。
+/// @param state Root state（取色与回调）。
+/// @param icon 语义图标名。
+/// @param text 文案。
+/// @param tone 底色档。
+/// @param on_click 点击回调。
+/// @param chevron 是否在文字后画一个下拉箭头（「解压 ▾」）。
+/// @return 按钮节点。
+[[nodiscard]] auto action_button(AppState &state, std::string icon,
+                                  std::string text, ActionButton::Tone tone,
+                                  std::function<void()> on_click,
+                                  bool chevron = false) -> au::Node {
+  const bool primary = tone == ActionButton::Tone::Primary;
+  auto text_color = primary ? std::optional<au::ReadOnlyState<au::Color>>(
+                                  role_color(state, &au::ColorRoles::on_primary))
+                            : std::nullopt;
+  au::Text label(au::TextProps().set_content(std::move(text)).set_font_size(13.0F));
+  if (text_color.has_value()) {
+    label.set_color(*text_color);
+  }
+  std::vector<au::Node> kids;
+  kids.push_back(icon_node(std::move(icon), 16.0F,
+                           primary ? au::Color{255, 255, 255}
+                                   : au::Color{100, 104, 117}));
+  kids.push_back(au::Node{std::move(label)});
+  if (chevron) {
+    kids.push_back(icon_node("chevron_down", 12.0F,
+                             primary ? au::Color{255, 255, 255}
+                                     : au::Color{100, 104, 117}));
+  }
+  au::Row row(std::move(kids));
+  row.set_gap(6.0F);
+  row.set_main_axis_size(au::MainAxisSize::Min);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
+  ActionButton button(au::Node{std::move(row)}, tone);
+  button.set_on_click(std::move(on_click));
+  return au::Node{std::move(button)};
+}
+
+/// @brief 仅图标的工具按钮（32×32，圆角 8，hover 叠色由 `au::IconButton` 自带）。
+/// @param icon 语义图标名。
+/// @param tooltip 语义标签（无障碍）。
+/// @param on_click 点击回调。
+/// @return 按钮节点。
+[[nodiscard]] auto icon_button(std::string icon, std::string tooltip,
+                               std::function<void()> on_click) -> au::Node {
+  au::IconButton button(std::move(icon));
+  button.set_size(16.0F);
+  button.set_padding(8.0F);
+  button.set_semantic_label(std::move(tooltip));
+  button.set_on_click(std::move(on_click));
+  return au::Node{std::move(button)};
+}
+
+/// @brief 侧栏分节标题（11pt、中等字重、12/8/5 内边距）。
+/// @param text 标题文案。
+/// @return 标题节点。
+[[nodiscard]] auto nav_heading(std::string text) -> au::Node {
+  au::Text heading(
+      au::TextProps().set_content(std::move(text)).set_font_size(11.0F));
+  heading.set_font_weight(au::FontWeight::Medium);
+  heading.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 9.0F, .top = 12.0F, .right = 9.0F, .bottom = 5.0F}));
+  return au::Node{std::move(heading)};
+}
+
+/// @brief 侧栏项：图标 + 文案 + 可选右侧计数；点击切换高亮并写 `selected_nav`。
+/// @param state Root state（高亮集合）。
+/// @param index 该项在高亮集合里的下标。
+/// @param icon 语义图标名。
+/// @param text 文案（通常是档案名或盘符）。
+/// @param trailing 右侧小字（可为空）。
+/// @param on_click 点击回调（打开档案 / 切目录）。
+/// @return 侧栏项节点。
+[[nodiscard]] auto nav_item(AppState &state, int index, std::string icon,
+                            std::string text, std::string trailing,
+                            std::function<void()> on_click) -> au::Node {
+  std::vector<au::Node> kids;
+  kids.push_back(icon_node(std::move(icon), 16.0F));
+  au::Text label(au::TextProps().set_content(std::move(text)).set_font_size(13.0F).set_max_lines(1));
+  label.set_overflow(au::TextOverflow::Ellipsis);
+  label.set_modifier(au::Modifier{}.expand());
+  kids.push_back(au::Node{std::move(label)});
+  if (!trailing.empty()) {
+    au::Text tail(au::TextProps().set_content(std::move(trailing)).set_font_size(11.0F));
+    tail.set_modifier(au::Modifier{}.padding(au::EdgeInsets{.left = 4.0F}));
+    kids.push_back(au::Node{std::move(tail)});
+  }
+  au::Row row(std::move(kids));
+  row.set_gap(8.0F);
+  row.set_main_axis_size(au::MainAxisSize::Max);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 9.0F, .top = 0.0F, .right = 9.0F, .bottom = 0.0F}));
+  auto item = std::make_shared<NavItem>(au::Node{std::move(row)});
+  auto *raw = item.get();
+  item->set_on_click([&state, raw, index, on_click = std::move(on_click)] {
+    state.nav_index.set(index);
+    for (NavItem *other : state.nav_items) {
+      if (other != nullptr) {
+        other->set_selected(other == raw);
+      }
+    }
+    on_click();
+  });
+  state.nav_items.push_back(raw);
+  au::Node node{item};
+  if (state.nav_index.get() == index) {
+    raw->set_selected(true);
+  }
+  return node;
+}
+
+/// @brief 侧栏项（响应式文案版）：文案随状态变化重算，用于「最近打开的档案」。
+/// @param state Root state（高亮集合）。
+/// @param index 该项在下标集合里的位置。
+/// @param icon 语义图标名。
+/// @param text 响应式文案。
+/// @param on_click 点击回调。
+/// @return 侧栏项节点。
+[[nodiscard]] auto nav_item_live(AppState &state, int index, std::string icon,
+                                 au::ReadOnlyState<au::LocalizedString> text,
+                                 std::function<void()> on_click) -> au::Node {
+  std::vector<au::Node> kids;
+  kids.push_back(icon_node(std::move(icon), 16.0F));
+  au::Text label(au::TextProps().set_content(text).set_font_size(13.0F).set_max_lines(1));
+  label.set_overflow(au::TextOverflow::Ellipsis);
+  label.set_modifier(au::Modifier{}.expand());
+  kids.push_back(au::Node{std::move(label)});
+  au::Row row(std::move(kids));
+  row.set_gap(8.0F);
+  row.set_main_axis_size(au::MainAxisSize::Max);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 9.0F, .top = 0.0F, .right = 9.0F, .bottom = 0.0F}));
+  auto item = std::make_shared<NavItem>(au::Node{std::move(row)});
+  auto *raw = item.get();
+  item->set_on_click([&state, raw, index, on_click = std::move(on_click)] {
+    state.nav_index.set(index);
+    for (NavItem *other : state.nav_items) {
+      if (other != nullptr) {
+        other->set_selected(other == raw);
+      }
+    }
+    on_click();
+  });
+  state.nav_items.push_back(raw);
+  au::Node node{item};
+  if (state.nav_index.get() == index) {
+    raw->set_selected(true);
+  }
+  return node;
+}
+
 
 /// @brief 打开一份档案：后台读条目，回主线程换列表（03-gui.md §3）。
 void open_archive(AppState &state, const std::string &path);
@@ -571,6 +1012,7 @@ void bind_task_row(AppState &state, TaskRowView &row, const TaskEntry *entry) {
 /// @brief Reflow the two-row dock and the expanded task-centre window.
 void apply_task_dock_layout(AppState &state) {
   auto &center = state.tasks;
+  center.dock_visible.set(!center.entries.empty());
 
   // Dock: live work first, then the most recent terminal rows.
   std::vector<std::shared_ptr<TaskEntry>> dock_order;
@@ -848,6 +1290,8 @@ public:
   enum class Role {
     Surface,             ///< 主内容表面。
     SurfaceContainerLow, ///< 侧栏 / 详情 / 任务条的低层容器。
+    SurfaceContainer,    ///< 基准容器（列表页脚卡片）。
+    ContainerHigh,       ///< 次级块（预览卡、次级按钮底色）。
     PrimaryContainer     ///< 选中行的强调底（条目列表选择集）。
   };
 
@@ -880,9 +1324,11 @@ protected:
   auto on_paint(au::Painter &p, const au::Rect &bounds,
                 const au::BuildContext &ctx) -> void override {
     const auto &roles = au::inherit_theme(ctx).roles;
-    const au::Color color = role_ == Role::Surface           ? roles.surface
-                            : role_ == Role::PrimaryContainer ? roles.primary_container
-                                                              : roles.surface_container_low;
+    const au::Color color = role_ == Role::Surface             ? roles.surface
+                            : role_ == Role::PrimaryContainer  ? roles.primary_container
+                            : role_ == Role::ContainerHigh      ? roles.surface_container_high
+                            : role_ == Role::SurfaceContainer  ? roles.surface_container
+                                                                : roles.surface_container_low;
     if (radius_ > 0.0F) {
       p.fill_rounded_rect(bounds, radius_, color);
     } else {
@@ -1616,49 +2062,31 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   });
 }
 
-/// @brief 构建工具栏：动作入口 + 搜索框（03-gui.md §2 ToolBar）。
+/// @brief 构建工具栏：主动作 + 次级动作 + 图标动作 + 搜索（03-gui.md §2 ToolBar）。
 /// @param state Root state（按钮回调写状态）。
 /// @return 工具栏节点。
 [[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
-  auto open_button = au::Button(std::string{"Open"});
-  open_button.set_on_click([&state] {
-    au::file_dialog::Options options;
-    options.title = "Open archive";
-    auto picked = au::file_dialog::open_file(options);
-    if (picked && !picked.value().empty()) {
-      open_archive(state, picked.value().front());
-    }
-  });
-
-  auto add_button = au::Button(std::string{"Add"});
-  add_button.set_on_click([&state] { open_compress_wizard(state); });
-
-  auto extract_button = au::Button(std::string{"Extract"});
-  extract_button.set_on_click([&state] {
-    if (state.archive.get().empty()) {
-      state.status.set(std::string{"Open an archive first"});
-      return;
-    }
-    az::JobSpec job;
-    job.action = az::AzAction::Extract;
-    job.archive = state.archive.get();
-    submit(job, state);
-  });
-
-  auto test_button = au::Button(std::string{"Test"});
-  test_button.set_on_click([&state] {
-    state.status.set(std::string{"test archive -- task wiring lands in T5.5"});
-  });
-
-  auto view_button = au::Button(std::string{"View"});
-  view_button.set_on_click([&state] {
-    state.status.set(au::computed([archive = state.archive] {
-                       return "view: " + archive.get();
-                     }).get());
-  });
-
-  auto delete_button = au::Button(std::string{"Delete"});
-  delete_button.set_on_click([&state] {
+  auto extract = action_button(
+      state, "archive_extract", "Extract", ActionButton::Tone::Primary,
+      [&state] {
+        if (state.archive.get().empty()) {
+          state.status.set(std::string{"Open an archive first"});
+          return;
+        }
+        az::JobSpec job;
+        job.action = az::AzAction::Extract;
+        job.archive = state.archive.get();
+        submit(job, state);
+      },
+      true);
+  auto add = action_button(
+      state, "archive_add", "Add to archive", ActionButton::Tone::Tonal,
+      [&state] { open_compress_wizard(state); });
+  auto test = action_button(
+      state, "archive_test", "Test", ActionButton::Tone::Tonal, [&state] {
+        state.status.set(std::string{"test archive -- wiring lands in T5.5"});
+      });
+  auto remove = icon_button("trash", "Delete selected", [&state] {
     state.status.set(
         std::string{"delete selected -- enabled after the entry list lands"});
   });
@@ -1676,48 +2104,65 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     refresh_entries_async(state);
   });
 
-  auto bar = au::ToolBar(
-      {au::Node{std::move(open_button)}, au::Node{std::move(add_button)},
-       au::Node{std::move(extract_button)}, au::Node{std::move(test_button)},
-       au::Node{std::move(view_button)}, au::Node{std::move(delete_button)},
-       au::Node{std::move(search)}});
-  bar.set_bar_height(48.0F);
-  bar.set_gap(8.0F);
-  bar.set_padding(au::EdgeInsets{
-      .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 0.0F});
-  return au::Node{std::move(bar)};
+  auto tasks_button = icon_button("task_center", "Task center", [&state] {
+    state.status.set(std::string{"task center is pinned above the status bar"});
+  });
+  auto settings_button = icon_button("settings", "Settings", [&state] {
+    state.status.set(std::string{"settings lands in T6.3"});
+  });
+
+  auto bar = bar_node({std::move(extract), std::move(add), std::move(test),
+                       std::move(remove), flexible_gap(), au::Node{std::move(search)},
+                       std::move(tasks_button), std::move(settings_button)},
+                      48.0F, 12.0F, 8.0F);
+  return bar;
 }
 
-/// @brief 构建左侧导航：收藏 / 最近 / 文件系统树（03-gui.md §2 SideNav）。
-/// @param state Root state（选中节点回写）。
+/// @brief 构建左侧导航：最近用过的档案 + 本机盘符（03-gui.md §2 SideNav）。
+///
+/// 分节标题 + 30dp 导航项，选中项铺 `primary_container`；点击只换高亮，不重建树。
+/// @param state Root state（选中项下标与最近档案列表）。
 /// @return 侧栏节点。
 [[nodiscard]] auto build_side_nav(AppState &state) -> au::Node {
-  auto tree = std::make_shared<au::TreeView>(std::vector<au::TreeItem>{
-      au::TreeItem{.label = "Favorites",
-                   .children = {au::TreeItem{.label = "Documents"},
-                                au::TreeItem{.label = "Projects"}},
-                   .expanded = true},
-      au::TreeItem{.label = "Recent",
-                   .children = {au::TreeItem{.label = "budget-2026.xlsx"},
-                                au::TreeItem{.label = "aurora-build.zip"}},
-                   .expanded = true},
-      au::TreeItem{.label = "This PC",
-                   .children = {au::TreeItem{.label = "Local Disk (C:)"},
-                                au::TreeItem{.label = "Data (D:)"}},
-                   .expanded = true},
-  });
-  tree->set_on_select([&state, raw = tree.get()](int row) {
-    state.selected_nav.set(raw->visible_label(row));
-  });
-  tree->set_modifier(au::Modifier{}.expand());
+  state.nav_items.clear();
+  std::vector<au::Node> kids;
+  kids.push_back(nav_heading(std::string{"RECENT"}));
+  int index = 0;
+  // 最近区第一条绑定「当前档案」：没开档案时显示空态文案，打开后立即换成档案名。
+  kids.push_back(nav_item_live(
+      state, index++, "archive",
+      au::computed([archive = state.archive] {
+        if (archive.get().empty()) {
+          return au::LocalizedString{"No recent archives"};
+        }
+        return au::LocalizedString{path_name(archive.get())};
+      }),
+      [&state] {
+        if (!state.archive.get().empty()) {
+          open_archive(state, state.archive.get());
+        }
+      }));
+  kids.push_back(nav_heading(std::string{"THIS PC"}));
+  for (char drive = 'C'; drive <= 'Z'; ++drive) {
+    std::string root;
+    root.push_back(drive);
+    root.append(":\\");
+    std::error_code ec;
+    if (!fs::exists(root, ec)) {
+      continue;
+    }
+    std::string name;
+    name.push_back(drive);
+    name.append(":");
+    kids.push_back(nav_item(state, index++, "folder", name, std::string{},
+                            [root, name, &state] {
+                              state.status.set("This PC: " + root);
+                            }));
+  }
 
-  auto header = au::Text(au::TextProps()
-                             .set_content(std::string{"Navigation"})
-                             .set_font_size(13.0F));
-  auto column =
-      au::Column({au::Node{std::move(header)}, au::Node{std::move(tree)}});
+  au::Column column(std::move(kids));
   column.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
-      .left = 10.0F, .top = 14.0F, .right = 10.0F, .bottom = 14.0F}));
+      .left = 8.0F, .top = 10.0F, .right = 8.0F, .bottom = 10.0F}).expand());
 
   ThemedPanel panel(au::Node{std::move(column)},
                     ThemedPanel::Role::SurfaceContainerLow);
@@ -1725,37 +2170,101 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   return au::Node{std::move(panel)};
 }
 
-/// @brief 条目行（名称弹性 / 大小 92 / 压缩后 92 / 修改时间 104 / 标志 28）。
-/// @brief 条目行的列单元（名称弹性 / 大小 92 / 压缩后 92 / 修改时间 104 / 标志 28）。
-/// @param cells 五列文本。
+/// @brief 条目列宽（名称弹性 / 大小 92 / 压缩后 92 / 修改时间 104 / 锁 28）。
+constexpr std::array<float, 5> kEntryColumnWidths{0.0F, 92.0F, 92.0F, 104.0F, 28.0F};
+
+[[nodiscard]] auto format_size(const EntryInfo &entry) -> std::string;
+[[nodiscard]] auto format_packed(const EntryInfo &entry) -> std::string;
+[[nodiscard]] auto format_modified(std::int64_t epoch_seconds) -> std::string;
+
+/// @brief 条目行的列单元：类型图标 + 名称 + 大小 + 压缩后 + 时间 + 锁标记（06 §行规格）。
+/// @param entry 条目快照。
+/// @param variant 次色（压缩后/时间列用，随主题明暗切换）。
+/// @param warning 警示色（锁标记；`au::Icon` 只收静态色，故按当前明暗档取值）。
 /// @return 单元节点，交给 `EntryDragRow` 或 `entry_row` 组装。
-[[nodiscard]] auto entry_row_cells(const std::vector<std::string> &cells) -> std::vector<au::Node> {
-  const std::array<float, 5> widths{0.0F, 92.0F, 92.0F, 104.0F, 28.0F};
+[[nodiscard]] auto entry_row_cells(const EntryInfo &entry,
+                                   au::ReadOnlyState<au::Color> variant,
+                                   au::Color warning)
+    -> std::vector<au::Node> {
   std::vector<au::Node> children;
-  children.reserve(cells.size());
-  for (std::size_t i = 0; i < cells.size() && i < widths.size(); ++i) {
-    au::Text cell(au::TextProps().set_content(cells[i]).set_font_size(13.0F));
-    cell.set_modifier(i == 0 ? au::Modifier{}.expand()
-                             : au::Modifier{}.width(widths[i]));
+  children.reserve(kEntryColumnWidths.size() + 1);
+  auto glyph = au::Row({icon_node(entry.directory ? "folder" : "file", 16.0F)});
+  glyph.set_modifier(au::Modifier{}.width(24.0F));
+  children.emplace_back(std::move(glyph));
+
+  au::Text name(au::TextProps()
+                    .set_content(entry.directory ? entry.name + "/" : entry.name)
+                    .set_font_size(13.0F)
+                    .set_max_lines(1));
+  name.set_overflow(au::TextOverflow::Ellipsis);
+  name.set_modifier(au::Modifier{}.expand());
+  children.emplace_back(std::move(name));
+
+  // 大小列主色 13pt、压缩后与时间列次色 12pt；两个数字列右对齐（设计稿 .c2/.c3），
+  // 右侧留 8dp 免得数字贴到下一列。
+  const std::array<std::string, 3> values{format_size(entry), format_packed(entry),
+                                          format_modified(entry.modified)};
+  const std::array<float, 3> widths{92.0F, 92.0F, 104.0F};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    auto props = au::TextProps().set_content(values[i]).set_max_lines(1);
+    if (i == 0) {
+      props.set_font_size(13.0F).set_text_align(au::TextAlign::Right);
+    } else {
+      props.set_font_size(12.0F).set_color(variant);
+      if (i == 1) {
+        props.set_text_align(au::TextAlign::Right);
+      }
+    }
+    au::Text cell(props);
+    const auto trailing = i < 2 ? 8.0F : 0.0F;
+    cell.set_modifier(au::Modifier{}.width(widths[i]).padding(
+        au::EdgeInsets{.left = 0.0F, .top = 0.0F, .right = trailing, .bottom = 0.0F}));
     children.emplace_back(std::move(cell));
   }
+  auto lock_row = au::Row({});
+  if (entry.encrypted) {
+    auto lock_glyph = au::Icon(std::string{"lock"});
+    lock_glyph.set_size(12.0F);
+    lock_glyph.set_color(warning);
+    lock_glyph.set_modifier(au::Modifier{}.width(12.0F).height(12.0F));
+    lock_row = au::Row({au::Node{std::move(lock_glyph)}});
+    lock_row.set_main_axis_alignment(au::MainAxisAlignment::Center);
+  }
+  lock_row.set_main_axis_size(au::MainAxisSize::Max);
+  lock_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  lock_row.set_modifier(au::Modifier{}.width(28.0F));
+  children.emplace_back(std::move(lock_row));
   return children;
 }
 
-[[nodiscard]] auto entry_row(const std::vector<std::string> &cells) -> au::Node {
-  au::Row row(entry_row_cells(cells));
+/// @brief 条目行（无交互的占位/空行）。
+/// @param variant 次色（同 `entry_row_cells`）。
+/// @param warning 警示色。
+/// @return 行节点。
+[[nodiscard]] auto entry_row(const EntryInfo &entry,
+                             au::ReadOnlyState<au::Color> variant,
+                             au::Color warning) -> au::Node {
+  au::Row row(entry_row_cells(entry, variant, warning));
   row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-  row.set_modifier(au::Modifier{}.height(32.0F));
+  row.set_main_axis_size(au::MainAxisSize::Max);
+  row.set_modifier(au::Modifier{}.height(32.0F).padding(au::EdgeInsets{
+      .left = 8.0F, .top = 0.0F, .right = 8.0F, .bottom = 0.0F}));
   return au::Node{std::move(row)};
 }
 
-/// @brief 字节数的人类可读形式。
+/// @brief 字节数的人类可读形式（B / KB / MB / GB / TB，一位小数）。
 [[nodiscard]] auto format_bytes(std::uint64_t size) -> std::string {
   constexpr double kKb = 1024.0;
   constexpr double kMb = kKb * 1024.0;
+  constexpr double kGb = kMb * 1024.0;
+  constexpr double kTb = kGb * 1024.0;
   const double bytes = static_cast<double>(size);
   char text[32];
-  if (bytes >= kMb) {
+  if (bytes >= kTb) {
+    std::snprintf(text, sizeof(text), "%.1f TB", bytes / kTb);
+  } else if (bytes >= kGb) {
+    std::snprintf(text, sizeof(text), "%.1f GB", bytes / kGb);
+  } else if (bytes >= kMb) {
     std::snprintf(text, sizeof(text), "%.1f MB", bytes / kMb);
   } else if (bytes >= kKb) {
     std::snprintf(text, sizeof(text), "%.1f KB", bytes / kKb);
@@ -1794,15 +2303,6 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     return "--";
   }
   return text;
-}
-
-/// @brief 条目行的五列文本。
-[[nodiscard]] auto entry_cells(const EntryInfo &entry)
-    -> std::vector<std::string> {
-  const std::string display_name =
-      entry.directory ? entry.name + "/" : entry.name;
-  return {display_name, format_size(entry), format_packed(entry),
-          format_modified(entry.modified), entry.directory ? "D" : "A"};
 }
 
 /// @brief 拖出物化目录：进程级一个暂存目录，退出时整棵删除。
@@ -1851,6 +2351,7 @@ void refresh_selection(AppState &state) {
   if (state.entry_list == nullptr || state.last_order.empty()) {
     return;
   }
+  state.selection_version.set(state.selection_version.get() + 1);
   apply_entry_order(state, state.last_order);
 }
 
@@ -1870,9 +2371,42 @@ class EntryDragRow : public au::Row {
                std::uint32_t source_index)
       : au::Row(std::move(kids)), state_(&state), index_(source_index) {
     set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    set_main_axis_size(au::MainAxisSize::Max);
     // 挂一个空 clickable：命中链由「自身可点击」进入本行，落点查询与指针事件才会
     // 落到行上（单元格 Text 不再成为命中目标）。选择逻辑在自己的 on_pointer_event 里。
-    set_modifier(au::Modifier{}.height(32.0F).clickable([] {}));
+    set_modifier(au::Modifier{}.height(32.0F).padding(au::EdgeInsets{
+        .left = 8.0F, .top = 0.0F, .right = 8.0F, .bottom = 0.0F}).clickable([] {}));
+  }
+
+  /// @brief 选中态（整行铺 `primary_container`，与设计稿的行底一致）。
+  /// @param selected 选中为 true。
+  auto set_selected(bool selected) -> void {
+    selected_ = selected;
+    mark_needs_paint();
+  }
+
+  /// @brief 悬停重绘（悬停铺 `roles.hover`）。
+  auto on_hover_change(bool entered) -> void override {
+    au::Row::on_hover_change(entered);
+    mark_needs_paint();
+  }
+
+  /// @brief 行底：选中 → primary_container，悬停 → hover 叠色，圆角 8。
+  auto on_paint(au::Painter &p, const au::Rect &bounds,
+                const au::BuildContext &ctx) -> void override {
+    const auto &roles = au::inherit_theme(ctx).roles;
+    // 设计稿 `.rows{padding:0 8px}`：行底左右内缩 8，圆角才可见（行内容仍满宽排版）。
+    auto inset = bounds;
+    inset.origin.x += 8.0F;
+    inset.size.width -= 16.0F;
+    if (inset.size.width > 0.0F) {
+      if (selected_) {
+        p.fill_rounded_rect(inset, 8.0F, roles.primary_container);
+      } else if (hovered()) {
+        p.fill_rounded_rect(inset, 8.0F, roles.hover);
+      }
+    }
+    au::Row::on_paint(p, bounds, ctx);
   }
 
   /// @brief 控件类型名。
@@ -2042,6 +2576,7 @@ class EntryDragRow : public au::Row {
   au::Point press_origin_{};
   bool armed_ = false;
   bool dragged_ = false;
+  bool selected_ = false;
 };
 
 /// @brief 把一份下标排列装进虚拟列表（只换 builder，不复制条目）。
@@ -2049,6 +2584,16 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
   auto source = state.entries;
   const int count = static_cast<int>(order.size());
   state.visible_entries.set(count);
+  std::uint64_t bytes = 0;
+  for (const std::uint32_t index : order) {
+    if (source && index < source->size()) {
+      const EntryInfo &entry = (*source)[index];
+      if (!entry.directory) {
+        bytes += entry.size;
+      }
+    }
+  }
+  state.visible_bytes.set(bytes);
   if (!state.entry_list) {
     return;
   }
@@ -2059,20 +2604,17 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
         if (!source || index < 0 ||
             static_cast<std::size_t>(index) >= order.size() ||
             order[static_cast<std::size_t>(index)] >= source->size()) {
-          return entry_row({"", "", "", "", ""});
+          return entry_row(EntryInfo{}, variant_color(state), warning_color(state).get());
         }
         const std::uint32_t source_index = order[static_cast<std::size_t>(index)];
         auto row = std::make_shared<EntryDragRow>(
-            entry_row_cells(entry_cells((*source)[static_cast<std::size_t>(source_index)])),
+            entry_row_cells((*source)[static_cast<std::size_t>(source_index)],
+                            variant_color(state), warning_color(state).get()),
             state, source_index);
-        const bool selected =
-            std::find(state.selection.begin(), state.selection.end(), source_index) != state.selection.end();
-        if (!selected) {
-          return au::Node{std::move(row)};
-        }
-        // 选中行铺 primary_container 底色，与未选中行形成整行对比。
-        ThemedPanel panel(au::Node{std::move(row)}, ThemedPanel::Role::PrimaryContainer, 4.0F);
-        return au::Node{std::move(panel)};
+        row->set_selected(
+            std::find(state.selection.begin(), state.selection.end(), source_index) !=
+            state.selection.end());
+        return au::Node{std::move(row)};
       });
   state.entry_list->invalidate_items();
 }
@@ -2157,6 +2699,7 @@ void open_archive(AppState &state, const std::string &path) {
     state.entries = holder;
     state.selection.clear();
     state.anchor_valid = false;
+    state.selection_version.set(state.selection_version.get() + 1);
     state.archive_loaded = listed.error.empty();
     if (listed.error.empty()) {
       state.status.set(std::to_string(holder->size()) + " entries in " + path_name(path));
@@ -2199,7 +2742,8 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
 
 /// @brief 表头单元：可点击切排序，当前列显示方向。
 [[nodiscard]] auto header_cell(AppState &state, const char *label,
-                               EntryColumn column, float width, bool expand)
+                               EntryColumn column, float width, bool expand,
+                               au::TextAlign align = au::TextAlign::Left)
     -> au::Node {
   au::Text cell;
   const std::string base{label};
@@ -2212,8 +2756,14 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
     return au::LocalizedString{std::move(text)};
   }));
   cell.set_font_size(12.0F);
+  cell.set_font_weight(au::FontWeight::Medium);
+  cell.set_color(variant_color(state));
+  cell.set_text_align(align);
   auto modifier =
       expand ? au::Modifier{}.expand() : au::Modifier{}.width(width);
+  if (!expand && align == au::TextAlign::Right) {
+    modifier = modifier.padding(au::EdgeInsets{.right = 8.0F});
+  }
   modifier = modifier.clickable(
       [&state, column] { toggle_entry_sort(state, column); });
   cell.set_modifier(std::move(modifier));
@@ -2261,7 +2811,12 @@ class EntryList : public au::LazyList {
   /// @brief 构造：32dp 行高，空 builder 先占位。
   /// @param state Root state（落点处理读取它）。
   explicit EntryList(AppState &state)
-      : au::LazyList(0, [](int) -> au::Node { return entry_row({"", "", "", "", ""}); }, 32.0F),
+      : au::LazyList(0,
+                     [&state](int) -> au::Node {
+                       return entry_row(EntryInfo{}, variant_color(state),
+                                        warning_color(state).get());
+                     },
+                     32.0F),
         state_(&state) {}
 
   /// @brief 控件类型名。
@@ -2307,21 +2862,50 @@ class EntryList : public au::LazyList {
   apply_entry_order(state,
                     build_entry_order(*state.entries, current_query(state)));
 
-  auto blank = au::Text(au::TextProps().set_content(std::string{}));
-  blank.set_modifier(au::Modifier{}.width(28.0F));
+  // 表头：与条目行同一内边距节奏（外侧 8 + 行内 8 = 16），数字列右对齐。
+  auto blank = au::Row({});
+  blank.set_modifier(au::Modifier{}.width(24.0F));
   auto header = au::Row({
       header_cell(state, "Name", EntryColumn::Name, 0.0F, true),
-      header_cell(state, "Size", EntryColumn::Size, 92.0F, false),
-      header_cell(state, "Packed", EntryColumn::Packed, 92.0F, false),
+      header_cell(state, "Size", EntryColumn::Size, 92.0F, false,
+                  au::TextAlign::Right),
+      header_cell(state, "Packed", EntryColumn::Packed, 92.0F, false,
+                  au::TextAlign::Right),
       header_cell(state, "Modified", EntryColumn::Modified, 104.0F, false),
       au::Node{std::move(blank)},
   });
   header.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-  header.set_modifier(au::Modifier{}.height(32.0F));
+  header.set_modifier(au::Modifier{}.height(32.0F).padding(au::EdgeInsets{
+      .left = 16.0F, .top = 0.0F, .right = 16.0F, .bottom = 0.0F}));
 
   ThemedPanel list_holder(au::Node{state.entry_list},
                           ThemedPanel::Role::Surface);
   list_holder.set_modifier(au::Modifier{}.expand());
+
+  // 列表页脚：卡片式（圆角 10、container 底），左侧条目计数与总量、右侧拖出提示。
+  auto footer_count =
+      au::Text(au::TextProps()
+                   .set_content(au::computed([count = state.visible_entries,
+                                              bytes = state.visible_bytes] {
+                     char text[96];
+                     std::snprintf(text, sizeof(text), "%d items  -  %s in total",
+                                   count.get(), format_bytes(bytes.get()).c_str());
+                     return au::LocalizedString{text};
+                   }))
+                   .set_font_size(12.0F)
+                   .set_color(variant_color(state)));
+  auto footer_hint =
+      au::Text(au::TextProps()
+                   .set_content(std::string{"Drag a row out to extract it"})
+                   .set_font_size(12.0F)
+                   .set_color(variant_color(state)));
+  auto footer_row = au::Row({au::Node{std::move(footer_count)},
+                             au::Node{au::Spacer()},
+                             au::Node{std::move(footer_hint)}});
+  footer_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  footer_row.set_main_axis_size(au::MainAxisSize::Max);
+  footer_row.set_modifier(au::Modifier{}.height(30.0F).padding(au::EdgeInsets{
+      .left = 16.0F, .top = 0.0F, .right = 16.0F, .bottom = 0.0F}));
 
   // 空态提示：没开档案时告诉用户「拖文件进来压缩 / 拖档案进来浏览」，这也正是
   // 条目区落点接受面（EntryList）的位置。
@@ -2337,53 +2921,162 @@ class EntryList : public au::LazyList {
                                            : "No entries match the current filter."};
                                  }))
                                  .set_font_size(13.0F));
-  empty_hint.set_modifier(au::Modifier{}.padding(au::EdgeInsets{.left = 0.0F, .top = 12.0F, .right = 0.0F, .bottom = 0.0F}));
+  empty_hint.set_text_align(au::TextAlign::Center);
+  empty_hint.set_modifier(au::Modifier{}.padding(au::EdgeInsets{.left = 0.0F, .top = 16.0F, .right = 0.0F, .bottom = 16.0F}));
 
   auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(empty_hint)},
-                            au::Node{std::move(list_holder)}});
+                            au::Node{std::move(list_holder)},
+                            au::Node{std::move(footer_row)}});
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
-  column.set_modifier(au::Modifier{}.expand().padding(12.0F));
+  column.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
+      .left = 6.0F, .top = 6.0F, .right = 6.0F, .bottom = 6.0F}));
   return au::Node{std::move(column)};
 }
 
-/// @brief 构建详情面板：选中节点 / 条目属性占位（03-gui.md §2 DetailsPane）。
-/// @param state Root state（标题跟随侧栏选中）。
+/// @brief 构建详情面板：预览卡 + 属性键值（03-gui.md §2 DetailsPane）。
+///
+/// 值绑定 `selection_version`：选择集合或档案变化后重算，不依赖重建整棵树。
+/// @param state Root state（选中集合与条目快照）。
 /// @return 详情面板节点。
 [[nodiscard]] auto build_details_pane(AppState &state) -> au::Node {
-  auto heading =
-      au::Text(au::TextProps()
-                   .set_content(au::computed([nav = state.selected_nav] {
-                     return au::LocalizedString{"Details · " + nav.get()};
-                   }))
-                   .set_font_size(15.0F));
-  auto hint =
-      au::Text(au::TextProps()
-                   .set_content(std::string{
-                       "Select an archive entry to inspect its properties."})
-                   .set_font_size(13.0F));
+  const auto selected = [&state]() -> const EntryInfo * {
+    if (!state.entries || state.selection.empty()) {
+      return nullptr;
+    }
+    const std::uint32_t index = state.selection.front();
+    if (index >= state.entries->size()) {
+      return nullptr;
+    }
+    return &(*state.entries)[index];
+  };
 
-  const auto kv = [](std::string label, std::string value) -> au::Node {
-    auto key = au::Text(
-        au::TextProps().set_content(std::move(label)).set_font_size(12.0F));
-    key.set_modifier(au::Modifier{}.width(96.0F));
-    auto val = au::Text(
-        au::TextProps().set_content(std::move(value)).set_font_size(13.0F));
-    val.set_modifier(au::Modifier{}.expand());
-    auto row = au::Row({au::Node{std::move(key)}, au::Node{std::move(val)}});
+  auto heading = au::Text(au::TextProps()
+                              .set_content(std::string{"Details"})
+                              .set_font_size(13.0F));
+  heading.set_font_weight(au::FontWeight::SemiBold);
+
+  // 预览卡：160dp 高、圆角 12、container_high 底，居中一个类型图标（缩略图管线未落地）。
+  // Column 的交叉轴居中在 Min 主轴下不生效，故每行用满宽 Row + 主轴居中兜住。
+  auto centered = [](au::Node child) {
+    auto row = au::Row({std::move(child)});
+    row.set_main_axis_size(au::MainAxisSize::Max);
+    row.set_main_axis_alignment(au::MainAxisAlignment::Center);
+    return au::Node{std::move(row)};
+  };
+  auto preview_body = au::Column({centered(icon_node("image", 32.0F)),
+                                  centered(label_node(std::string{"No preview"}, 11.0F))});
+
+  preview_body.set_gap(8.0F);
+  preview_body.set_main_axis_size(au::MainAxisSize::Min);
+  preview_body.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  auto preview_center = au::Column({au::Node{std::move(preview_body)}});
+  preview_center.set_main_axis_alignment(au::MainAxisAlignment::Center);
+  preview_center.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  preview_center.set_modifier(au::Modifier{}.expand());
+  ThemedPanel preview(au::Node{std::move(preview_center)},
+                      ThemedPanel::Role::ContainerHigh, 12.0F);
+  preview.set_modifier(au::Modifier{}.height(160.0F));
+
+  auto name = au::Text(au::TextProps()
+                           .set_content(au::computed([version = state.selection_version,
+                                                      archive = state.archive, selected] {
+                             (void)version.get();
+                             if (const EntryInfo *entry = selected()) {
+                               return au::LocalizedString{entry->name};
+                             }
+                             return au::LocalizedString{archive.get().empty()
+                                                            ? "No archive open"
+                                                            : path_name(archive.get())};
+                           }))
+                           .set_font_size(13.0F));
+  name.set_font_weight(au::FontWeight::SemiBold);
+  name.set_overflow(au::TextOverflow::Ellipsis);
+  name.set_max_lines(2);
+
+  const auto kv = [](std::string key,
+                     au::ReadOnlyState<au::LocalizedString> value) -> au::Node {
+    auto key_text = au::Text(au::TextProps()
+                                 .set_content(std::move(key))
+                                 .set_font_size(12.0F));
+    key_text.set_modifier(au::Modifier{}.width(84.0F));
+    auto value_text = au::Text(au::TextProps().set_content(value).set_font_size(12.0F));
+    value_text.set_overflow(au::TextOverflow::Ellipsis);
+    value_text.set_max_lines(1);
+    value_text.set_modifier(au::Modifier{}.expand());
+    auto row = au::Row({au::Node{std::move(key_text)}, au::Node{std::move(value_text)}});
     row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-    row.set_modifier(au::Modifier{}.height(24.0F));
+    row.set_modifier(au::Modifier{}.height(22.0F));
     return au::Node{std::move(row)};
   };
 
-  auto column =
-      au::Column({au::Node{std::move(heading)}, au::Node{std::move(hint)},
-                  au::Node{au::Text(au::TextProps()
-                                        .set_content(std::string{"Preview"})
-                                        .set_font_size(12.0F))},
-                  kv("Name", "readme.md"), kv("Path", "docs/readme.md"),
-                  kv("Size", "4.1 KB"), kv("Packed", "1.8 KB"),
-                  kv("Method", "Deflate64"), kv("Modified", "12-08 09:10")});
-  column.set_modifier(au::Modifier{}.padding(18.0F));
+  const auto value_for = [&state, selected](
+                             std::function<std::string(const EntryInfo &)> formatter,
+                             std::function<std::string(const std::string &)> archive_formatter)
+      -> au::ReadOnlyState<au::LocalizedString> {
+    return au::computed([version = state.selection_version, selected, formatter,
+                         archive_formatter, archive = state.archive] {
+      (void)version.get();
+      if (const EntryInfo *entry = selected()) {
+        if (!formatter) {
+          return au::LocalizedString{entry->directory ? "Folder" : "File"};
+        }
+        return au::LocalizedString{formatter(*entry)};
+      }
+      // 未选中条目时退到档案级属性（设计稿的详情面板在空选中下也显示内容）。
+      if (archive.get().empty()) {
+        return au::LocalizedString{"--"};
+      }
+      if (!archive_formatter) {
+        return au::LocalizedString{"Archive"};
+      }
+      return au::LocalizedString{archive_formatter(archive.get())};
+    });
+  };
+
+  const auto archive_size = [](const std::string &path) -> std::string {
+    std::error_code ec;
+    const auto bytes = fs::file_size(path, ec);
+    return ec ? std::string{"--"} : format_bytes(bytes);
+  };
+  const auto archive_modified = [](const std::string &path) -> std::string {
+    std::error_code ec;
+    const auto stamp = fs::last_write_time(path, ec);
+    if (ec) {
+      return "--";
+    }
+    const auto epoch = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::clock_cast<std::chrono::system_clock>(stamp)
+                               .time_since_epoch())
+                           .count();
+    return format_modified(static_cast<std::int64_t>(epoch));
+  };
+
+  auto encrypted = kv("Encrypted", au::computed([version = state.selection_version,
+                                                 selected] {
+    (void)version.get();
+    const EntryInfo *entry = selected();
+    return au::LocalizedString{entry != nullptr && entry->encrypted ? "Yes" : "No"};
+  }));
+
+  auto column = au::Column({au::Node{std::move(heading)},
+                            au::Node{std::move(preview)},
+                            au::Node{std::move(name)},
+                            kv("Size", value_for(format_size, archive_size)),
+                            kv("Packed",
+                               value_for(format_packed,
+                                         [](const std::string &) {
+                                           return std::string{"--"};
+                                         })),
+                            kv("Modified",
+                               value_for([](const EntryInfo &entry) {
+                                 return format_modified(entry.modified);
+                               },
+                                         archive_modified)),
+                            kv("Type", value_for(nullptr, nullptr)),
+                            std::move(encrypted)});
+  column.set_gap(10.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.padding(18.0F).expand());
   ThemedPanel panel(au::Node{std::move(column)},
                     ThemedPanel::Role::SurfaceContainerLow);
   panel.set_modifier(au::Modifier{}.width(288.0F));
@@ -2514,7 +3207,7 @@ class EntryList : public au::LazyList {
   outer.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   outer.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
       .left = 12.0F, .top = 0.0F, .right = 12.0F, .bottom = 10.0F}));
-  return au::Node{std::move(outer)};
+  return au::Node{au::Show(state.tasks.dock_visible, au::Node{std::move(outer)})};
 }
 
 /// @brief Build the expanded task-centre window (UI_DESIGN #s-tasks).
@@ -2585,26 +3278,52 @@ class EntryList : public au::LazyList {
   return au::Node{std::move(panel)};
 }
 
-/// @brief 构建状态栏：状态文本 + 版本号（03-gui.md §2 StatusBar）。
+/// @brief 构建状态栏：状态文本 + 选中摘要 + 磁盘余量 + 编码（03-gui.md §2 StatusBar）。
 /// @param state Root state。
 /// @return 状态栏节点。
 [[nodiscard]] auto build_status_bar(AppState &state) -> au::Node {
-  auto count =
+  auto summary =
       au::Text(au::TextProps()
-                   .set_content(au::computed([visible = state.visible_entries] {
-                     return au::LocalizedString{std::to_string(visible.get()) +
-                                                " items"};
+                   .set_content(au::computed([version = state.selection_version,
+                                              &state] {
+                     (void)version.get();
+                     if (state.selection.empty() || !state.entries) {
+                       return au::LocalizedString{};
+                     }
+                     std::uint64_t bytes = 0;
+                     for (const std::uint32_t index : state.selection) {
+                       if (index < state.entries->size() &&
+                           !(*state.entries)[index].directory) {
+                         bytes += (*state.entries)[index].size;
+                       }
+                     }
+                     char text[96];
+                     std::snprintf(text, sizeof(text), "%zu selected - %s",
+                                   state.selection.size(),
+                                   format_bytes(bytes).c_str());
+                     return au::LocalizedString{text};
                    }))
                    .set_font_size(11.0F));
-  auto version = au::Text(au::TextProps()
-                              .set_content(std::string{az::build_banner()})
-                              .set_font_size(11.0F));
-  auto bar = au::StatusBar({status_label(state), au::Node{std::move(count)},
-                            au::Node{std::move(version)}});
-  bar.set_bar_height(34.0F);
-  bar.set_padding(au::EdgeInsets{
-      .left = 16.0F, .top = 2.0F, .right = 16.0F, .bottom = 10.0F});
-  return au::Node{std::move(bar)};
+
+  std::string disk;
+  {
+    std::error_code ec;
+    const std::string archive = state.archive.get();
+    const fs::path target =
+        archive.empty() ? fs::current_path(ec) : az::io::to_path(archive).parent_path();
+    const fs::space_info space = fs::space(target, ec);
+    if (!ec) {
+      disk = format_bytes(space.available) + " free";
+    }
+  }
+  auto disk_text = au::Text(au::TextProps().set_content(disk).set_font_size(11.0F));
+  auto encoding =
+      au::Text(au::TextProps().set_content(std::string{"UTF-8"}).set_font_size(11.0F));
+  auto bar = bar_node({status_label(state), flexible_gap(),
+                       au::Node{std::move(summary)}, au::Node{std::move(disk_text)},
+                       au::Node{std::move(encoding)}},
+                      34.0F, 16.0F, 14.0F);
+  return bar;
 }
 
 /// @brief Close-with-tasks confirmation content (T5.1 three-way folded to two
@@ -3076,6 +3795,9 @@ void refresh_prompts(AppState &state) {
   root.set_main_axis_size(au::MainAxisSize::Max);
   root.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   root.set_modifier(au::Modifier{}.expand());
+  // 整窗铺 `surface`：工具栏 / 状态栏 / 内容带都落在同一张表面上（UI_DESIGN 底色）。
+  ThemedPanel shell(au::Node{std::move(root)}, ThemedPanel::Role::Surface);
+  shell.set_modifier(au::Modifier{}.expand());
 
   auto dialog = std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.wizard.dialog = dialog.get();
@@ -3084,7 +3806,7 @@ void refresh_prompts(AppState &state) {
   // Dialog 必须挂在 OverlayHost 的浮层槽位，不能与基础内容并列塞进 Stack：
   // 后者的命中/焦点链不认遮罩语义（utest_dialog 的端到端形态即
   // Host(base)+overlay）。
-  auto host = std::make_shared<au::OverlayHost>(au::Node{std::move(root)});
+  auto host = std::make_shared<au::OverlayHost>(au::Node{std::move(shell)});
   (void)host->add_overlay(au::Node{dialog});
   auto task_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
@@ -3204,6 +3926,9 @@ auto main(int argc, char **argv) -> int {
   const std::vector<std::string> arguments = azgui::utf8_arguments(argc, argv);
   const std::string executable_path = arguments.front();
 
+  // 图标资产：aurora 不内置，语义名与 SVG 由本应用注册；必须在建窗前一次完成。
+  azgui::register_app_icons();
+
   // 单实例：二次启动把 URI 转交给首实例后立即退出；转交失败才降级为新实例。
   au::AppIdentity identity;
   identity.executable_path = executable_path;
@@ -3219,9 +3944,8 @@ auto main(int argc, char **argv) -> int {
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，
   // 保证窗口背景/标题栏与子树观感一致。
-  au::State<au::ColorScheme> scheme{au::os_color_scheme()};
   auto theme =
-      au::computed([scheme] { return azgui::design_theme(scheme.get()); });
+      au::computed([&state] { return azgui::design_theme(state.scheme.get()); });
 
   au::WindowOptions options;
   options.title = az::kProduct;
@@ -3249,6 +3973,22 @@ auto main(int argc, char **argv) -> int {
     const std::string path{archive};
     app.scheduler().set_timeout(std::chrono::milliseconds{50},
                                 [&state, path] { azgui::open_archive(state, path); });
+  }
+
+  // 手工验收入口：AURORAZIP_GUI_SELECT=<源下标> 在档案载入后选中该行（看选中底与详情）。
+  if (const char *select = std::getenv("AURORAZIP_GUI_SELECT");
+      select != nullptr && *select != '\0') {
+    const int index = std::atoi(select);
+    app.scheduler().set_timeout(std::chrono::milliseconds{700}, [&state, index] {
+      if (state.entries == nullptr || index < 0 ||
+          static_cast<std::size_t>(index) >= state.entries->size()) {
+        return;
+      }
+      state.selection.assign(1, static_cast<std::uint32_t>(index));
+      state.anchor = static_cast<std::uint32_t>(index);
+      state.anchor_valid = true;
+      azgui::refresh_selection(state);
+    });
   }
 
   // 转交来的 URI/JobSpec 目前只落到状态行；真正的导入/解包路由在 T6.2。
@@ -3282,9 +4022,9 @@ auto main(int argc, char **argv) -> int {
 
   // OS 明暗切换：应用级状态是唯一去重源，主题 State 由它推进。
   app.set_on_os_color_scheme(
-      [scheme](au::ColorScheme next) { scheme.set(next); });
+      [&state](au::ColorScheme next) { state.scheme.set(next); });
   app.refresh_os_color_scheme();
-  scheme.set(app.os_color_scheme_state().get());
+  state.scheme.set(app.os_color_scheme_state().get());
 
   app.run();
   stop_task_poller(state);

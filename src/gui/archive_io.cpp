@@ -26,6 +26,7 @@ auto to_entry(const az_entry_info &record) -> EntryInfo {
     entry.packed = record.packed;
     entry.modified = record.modified;
     entry.directory = record.kind == AZ_ENTRY_DIRECTORY;
+    entry.encrypted = record.encrypted != 0;
     return entry;
 }
 

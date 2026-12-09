@@ -2,6 +2,7 @@
 build*/
 out/
 cmake-build-*/
+Testing/
 
 # 本地环境与 IDE
 .claude/settings.local.json

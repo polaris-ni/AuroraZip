@@ -181,7 +181,7 @@
 ## 10 关键组件细则
 
 - **按钮三级**：主操作实心 `primary`（每屏至多一个）；次操作 1dp `outline_variant` 描边透明底；危险操作文字档 `error`、确认对话框内才允许实心 error。图标钮 24 字形/40 命中。
-- **条目列表**：行高 28，斑马纹禁用（靠 `outline_variant` 分隔线），列对齐：名称左、大小/压缩后右（等宽数字），加密条目行尾 12dp `warning` 锁形图标；表头 `surface_container_highest`、`label_medium`、排序箭头 12dp。
+- **条目列表**：行高 32（`UI_DESIGN.html` v2），斑马纹禁用（悬停 `hover` 叠色、选中铺 `primary_container` 且行底左右内缩 8dp、圆角 8），列对齐：名称左、大小/压缩后右（等宽数字），加密条目行尾 12dp `warning` 锁形图标；表头 32 高、`on_surface_variant`、12pt 中等字重、排序箭头 12dp。
 - **任务中心行**：图标 16 + 名称 body_medium + 进度条 4dp 高（圆角 2）+ `label_medium` 速度/ETA；完成态图标换 `success` 勾，失败 `error`。
 - **徽标（类型/状态 chip）**：高 20、`label_medium`、全圆角、底色取对应 `*_container`，同屏徽标色种 ≤ 3。
 - **输入框**：高 30、底 `surface_variant`、聚焦描边 `outline` 且**不放大**；密码框眼睛图标右侧 24 档。
@@ -215,6 +215,8 @@
 | `chevron_down` / `chevron_right` | 折叠指示 | E70D / E76C |
 
 尺寸档：导航/工具栏 20，列表行内 16，空态 48；线宽 1dp；默认色 `on_surface_variant`、激活 `primary`、语义状态用 §3 色。字形与按钮盒解耦（框架不变量，盒大不放大字形）。具体码位以接入时构建的字体子集实测校准，映射清单计划落在 assets/icons/registry.md（尚未落地）。
+
+当前实现（2026-12-09，`src/gui/icons.{h,cpp}`）：图标走**应用注册的 SVG 资产**而不是字体字形——`register_app_icons()` 在 `main()` 建窗前把 23 个语义名（`app / archive / archive_add / archive_extract / archive_test / search / trash / task_center / settings / chevron_right / chevron_down / chevron_up / folder / folder_open / file / lock / image / check / warning / error / info / recent / play`）注册进 `au::icon::IconRegistry`。因内置光栅器只认基本图元、不继承 `<g>` 样式、着色靠 tint 相乘（`docs/aurora-issues.md` AI-013），资产一律用 `rect/circle/line/polyline/polygon` 拼、逐元素注入 `stroke`、源色纯白。字体子集方案（Segoe Fluent）作为后续替换路径保留。
 
 ## 12 无障碍红线（与 NFR-ACC 对齐）
 

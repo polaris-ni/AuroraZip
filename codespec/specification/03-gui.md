@@ -38,6 +38,19 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 
 主界面按 `codespec/UI_DESIGN.html` v2 的零分隔固定三栏落地：侧栏 224dp、详情 288dp、条目区吃剩余宽度，不设 `Splitter`（2026-12-08 用户决策）；窗口基准 1180×760 逻辑 dp，色板取设计稿明暗两列令牌。
 
+各区域当前实现（`src/gui/main.cpp`，图标资产 `src/gui/icons.{h,cpp}`）：
+
+| 区域 | 实现要点 |
+| --- | --- |
+| 工具栏（48dp） | 主按钮「Extract ▾」+ tonal「Add to archive…」+ tonal「Test」+ ghost 垃圾桶；弹性空白后接 236×32 胶囊搜索框、任务中心与设置图标按钮。左右 12dp、项间 8dp |
+| 侧栏（224dp） | `RECENT` 段一条绑定当前档案（空态显示 `No recent archives`，打开后响应式换成档案名，点击可重开）；`THIS PC` 段按 `fs::exists` 探测 C..Z 盘符生成导航项。项高 30dp、9dp 内边距、选中铺 `primary_container` |
+| 条目区 | 列宽 名称弹性 / 大小 92 / 压缩后 92 / 时间 104 / 锁 28（大小与压缩后右对齐、各留 8dp 尾距）；行高 32dp、类型图标 16dp、目录名带 `/`、加密条目锁图标 12dp 取警示色；行底自绘并左右内缩 8dp（选中 `primary_container`、悬停 `roles.hover`、圆角 8）；页脚「N items - X in total」+ 拖出提示 |
+| 详情面板（288dp） | 标题 `Details` + 160dp `container_high` 预览卡（`No preview` 居中）；名称随选中变化（空选中退到档案名）；键值行 Size/Packed/Modified/Type/Encrypted，空选中时显示档案级属性（文件大小/存档时间/`Archive`） |
+| 状态栏（34dp） | 左：档案名与条目数或错误文案；右：选中摘要（`N selected - X`）、磁盘余量、编码 `UTF-8` |
+| 任务 dock | 圆角 14 卡片，`entries` 为空时整块 `au::Show(false)` 隐藏 |
+
+工具栏与状态栏的排版改用自写 `bar_node()`（`au::Row` + `MainAxisSize::Max`），不复用 `au::ToolBar`/`au::StatusBar`——后者子项无界宽测量且无 flex，右端分组会被推出可视区（`docs/aurora-issues.md` AI-014）。图标为应用侧注册的 SVG 语义集（23 个名），受内置光栅器能力限制只用基本图元、样式逐元素注入、源色纯白（AI-013）。文案全英文：仓库尚无 i18n 词表，按硬规则 11 先保持 ASCII，中文词条待 i18n 设施落地后补齐。
+
 ## 3 状态层设计
 
 应用级 store 均为 `au::State`，视图用 `computed` 派生，**没有命令式刷新**：

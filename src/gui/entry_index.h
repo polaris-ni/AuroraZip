@@ -17,6 +17,7 @@ struct EntryInfo {
   std::uint64_t packed = 0;  ///< 压缩后字节数；未知为 0。
   std::int64_t modified = 0; ///< 修改时间（epoch 秒）。
   bool directory = false;    ///< 目录条目。
+  bool encrypted = false;    ///< 条目载荷加密（列表锁标记用）。
 };
 
 /// @brief 表头排序键。

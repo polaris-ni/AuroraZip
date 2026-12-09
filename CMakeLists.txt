@@ -196,7 +196,7 @@ target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(az_gui_model PUBLIC az_core az_api)
 
 if (AZ_BUILD_GUI)
-    add_executable(azgui src/gui/main.cpp)
+    add_executable(azgui src/gui/main.cpp src/gui/icons.cpp)
     set_target_properties(azgui PROPERTIES OUTPUT_NAME "aurorazip-gui")
     target_link_libraries(azgui PRIVATE az_api az_aurora_interface az_gui_model)
     if (WIN32)
