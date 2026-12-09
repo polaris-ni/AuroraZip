@@ -14,8 +14,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -438,9 +440,11 @@ struct TaskEventSink {
   std::atomic<double> done{0.0};
   std::atomic<double> total{-1.0};
   std::atomic<bool> saw_progress{false};
+  std::atomic<std::uint64_t> completed{0};
   std::mutex message_mutex;
   std::string message;
   std::vector<PromptNotice> prompts;  ///< guarded by message_mutex
+  azgui::FailureAggregator failures;  ///< guarded by message_mutex
 
   void observe(const az_event_info &event) {
     if (event.struct_size != sizeof(az_event_info)) {
@@ -451,10 +455,21 @@ struct TaskEventSink {
       total.store(event.total, std::memory_order_relaxed);
       saw_progress.store(true, std::memory_order_relaxed);
     }
-    if ((event.kind == AZ_EVENT_ERROR || event.kind == AZ_EVENT_WARNING) &&
-        event.message != nullptr) {
+    if (event.kind == AZ_EVENT_ITEM_DONE) {
+      completed.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (event.kind == AZ_EVENT_ERROR || event.kind == AZ_EVENT_WARNING) {
       std::lock_guard<std::mutex> lock(message_mutex);
-      message = event.message;
+      if (event.message != nullptr) {
+        message = event.message;
+      }
+      const std::string entry = event.item != nullptr ? event.item : "";
+      const std::string text = event.message != nullptr ? event.message : "";
+      if (event.kind == AZ_EVENT_WARNING) {
+        failures.add_warning(entry, event.code, text);
+      } else {
+        failures.add_error(entry, event.code, text);
+      }
     }
     if (event.kind == AZ_EVENT_NEEDS_PASSWORD ||
         event.kind == AZ_EVENT_NEEDS_OVERWRITE ||
@@ -486,6 +501,14 @@ struct TaskEventSink {
                std::make_move_iterator(prompts.end()));
     prompts.clear();
   }
+
+  /// @brief Snapshot the failure log once the task reached a terminal state.
+  /// @param out Destination aggregator (replaced).
+  void take_failures(azgui::FailureAggregator &out) {
+    std::lock_guard<std::mutex> lock(message_mutex);
+    out = failures;
+    out.set_succeeded(completed.load(std::memory_order_relaxed));
+  }
 };
 
 /// @brief One submitted task, including the native handle while it is live.
@@ -500,6 +523,9 @@ struct TaskEntry {
   double done = 0.0;
   double total = -1.0;
   std::string message;
+  azgui::FailureAggregator failures;
+  bool report_shown = false;
+  bool notified = false;
   std::chrono::steady_clock::time_point started{};
 };
 
@@ -510,6 +536,8 @@ struct TaskRowView {
   au::State<double> fraction{0.0};
   au::State<bool> paused{false};
   au::State<bool> visible{true};
+  au::State<bool> report_visible{false};
+  au::State<std::string> report_text{std::string{}};
   std::uint64_t entry_id = 0;
   au::Widget *container = nullptr;
   au::Button *pause_button = nullptr;
@@ -559,6 +587,15 @@ struct PromptState {
 /// @brief 侧栏项（先声明：`AppState` 持有它们的非拥有指针用于高亮切换）。
 class NavItem;
 
+/// @brief Error-summary panel state (T5.8, UI_DESIGN #s-errors).
+struct ErrorReportState {
+  au::Dialog *dialog = nullptr;
+  /// @brief Snapshot shown by the panel; kept alive while the dialog is open.
+  std::shared_ptr<azgui::FailureAggregator> log;
+  /// @brief Title line and export header ("Extract · archive.zip").
+  std::string title;
+};
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
@@ -599,6 +636,8 @@ struct AppState {
   TaskCenterState tasks;
   /// @brief 密码 / 覆盖反向交互对话框（T5.6）。
   PromptState prompts;
+  /// @brief 错误汇总面板（T5.8）。
+  ErrorReportState report;
   /// @brief 关窗三选一确认浮层（非拥有）。
   au::Dialog *close_dialog = nullptr;
   bool close_when_idle = false;
@@ -853,6 +892,13 @@ void clear_finished_tasks(AppState &state);
 /// @brief Drain Needs* events into the reverse-prompt dialog (T5.6).
 void refresh_prompts(AppState &state);
 
+/// @brief Fill and show the error-summary panel (T5.8).
+/// @param state Root state.
+/// @param title Panel title / export header.
+/// @param log Failure snapshot (moved into the panel).
+void open_error_report(AppState &state, std::string title,
+                       azgui::FailureAggregator log);
+
 /// @brief 点击表头：同列切方向，异列换键并回到升序。
 void toggle_entry_sort(AppState &state, EntryColumn column);
 
@@ -1007,6 +1053,8 @@ void bind_task_row(AppState &state, TaskRowView &row, const TaskEntry *entry) {
     row.meta.set(std::string{});
     row.fraction.set(0.0);
     row.paused.set(false);
+    row.report_visible.set(false);
+    row.report_text.set(std::string{});
     if (row.pause_button != nullptr) {
       row.pause_button->set_enabled(false);
     }
@@ -1039,6 +1087,14 @@ void bind_task_row(AppState &state, TaskRowView &row, const TaskEntry *entry) {
     }
   }
   row.meta.set(task_meta(*entry, queue_pos, entry->progress.info()));
+  const bool has_rows = !entry->failures.items().empty();
+  row.report_visible.set(has_rows && task_terminal(entry->phase));
+  if (has_rows) {
+    row.report_text.set(tr_text(az::msg::ui::report::view_issues(
+        std::to_string(entry->failures.items().size()))));
+  } else {
+    row.report_text.set(std::string{});
+  }
 }
 
 /// @brief Reflow the two-row dock and the expanded task-centre window.
@@ -1089,6 +1145,44 @@ void apply_task_dock_layout(AppState &state) {
   }
 }
 
+/// @brief Post one OS notification when a task reaches a terminal state.
+/// @param entry Finished task (its `notified` flag suppresses duplicates).
+void notify_task_terminal(TaskEntry &entry) {
+  if (entry.notified) {
+    return;
+  }
+  entry.notified = true;
+  const std::size_t errors = entry.failures.error_count();
+  const std::size_t warnings = entry.failures.warning_count();
+  const std::uint64_t done = entry.failures.succeeded();
+  std::string title = tr_text(az::msg::ui::report::notify_title());
+  std::string body;
+  bool critical = false;
+  if (entry.phase == azgui::TaskPhase::Failed) {
+    critical = true;
+    body = tr_text(az::msg::ui::report::notify_failed(entry.title,
+                                                      std::to_string(errors)));
+  } else if (entry.phase == azgui::TaskPhase::Cancelled) {
+    body = tr_text(az::msg::ui::report::notify_cancelled(entry.title));
+  } else if (errors > 0 || warnings > 0) {
+    critical = errors > 0;
+    body = tr_text(az::msg::ui::report::notify_partial(
+        entry.title, std::to_string(done), std::to_string(errors),
+        std::to_string(warnings)));
+  } else {
+    body = tr_text(az::msg::ui::report::notify_success(
+        entry.title, std::to_string(done)));
+  }
+  au::Notification note;
+  note.title = title;
+  note.body = body;
+  note.tag = "aztask/" + std::to_string(entry.id);
+  note.urgency =
+      critical ? au::NotificationUrgency::Critical : au::NotificationUrgency::Low;
+  note.timeout_ms = critical ? 10000 : 4000;
+  (void)au::NotificationCenter::notify(note);
+}
+
 /// @brief Main-thread snapshot: sample progress, reap finished handles, refill.
 void refresh_task_center(AppState &state) {
   auto &center = state.tasks;
@@ -1136,6 +1230,8 @@ void refresh_task_center(AppState &state) {
     }
     az_task_free(entry->handle);
     entry->handle = nullptr;
+    entry->sink->take_failures(entry->failures);
+    notify_task_terminal(*entry);
     state.status.set(entry->title + " -> " +
                      (entry->phase == azgui::TaskPhase::Succeeded ? "ok"
                                                                   : "failed"));
@@ -1711,6 +1807,7 @@ private:
 /// @brief 构建向导第 2 步：级别、固实与高级折叠。
 [[nodiscard]] auto build_wizard_page_level(WizardState &wizard, AppState &state)
     -> au::Node {
+  (void)state;
   // 分级标签走词表；`SegmentedControl` 只收 `std::string`（AI-018），故先解析。
   const std::vector<std::string> levels{
       tr_text(az::msg::ui::wizard::level_fast()), tr_text(az::msg::ui::wizard::level_3()),
@@ -1796,6 +1893,7 @@ private:
 /// @brief 构建向导第 3 步：加密格式与密码。
 [[nodiscard]] auto build_wizard_page_encrypt(WizardState &wizard,
                                              AppState &state) -> au::Node {
+  (void)state;
   // ZipCrypto 只是品牌名不进词表；其余档位走词条（AI-018）。
   auto format = au::SegmentedControl(
       {tr_text(az::msg::ui::wizard::crypto_aes()), std::string{"ZipCrypto"}}, 0);
@@ -1869,6 +1967,7 @@ private:
 /// @brief 构建向导第 4 步：分卷、完成后动作与注释。
 [[nodiscard]] auto build_wizard_page_finish(WizardState &wizard,
                                             AppState &state) -> au::Node {
+  (void)state;
   auto volume = au::SegmentedControl(
       {tr_text(az::msg::ui::wizard::volume_none()),
        tr_text(az::msg::ui::wizard::volume_700()),
@@ -3228,8 +3327,25 @@ class EntryList : public au::LazyList {
   row.pause_button = static_cast<au::Button *>(&pause_node.widget());
   row.cancel_button = static_cast<au::Button *>(&cancel_node.widget());
 
-  auto row_widget =
-      au::Row({info_node, pause_node, cancel_node});
+  auto report = au::Button(
+      au::ButtonProps().set_label(au::computed([text = row.report_text] {
+        return au::LocalizedString{text.get()};
+      })));
+  report.set_on_click([&state, &row] {
+    auto entry = find_task(state.tasks, row.entry_id);
+    if (entry != nullptr) {
+      const std::string name = state.archive.get().empty()
+                                   ? entry->title
+                                   : path_name(state.archive.get());
+      open_error_report(state, name, entry->failures);
+    }
+  });
+  report.set_modifier(au::Modifier{}.width(112.0F).height(28.0F));
+  auto report_node = au::Node{std::move(report)};
+  auto report_show = au::Show(row.report_visible, report_node);
+
+  auto row_widget = au::Row(
+      {info_node, au::Node{std::move(report_show)}, pause_node, cancel_node});
   row_widget.set_gap(6.0F);
   row_widget.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   row_widget.set_modifier(au::Modifier{}.height(44.0F).padding(au::EdgeInsets{
@@ -3768,6 +3884,215 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
   }
 }
 
+/// @brief Build one row of the error panel (3dp severity bar + path + detail).
+/// @param log Failure snapshot.
+/// @param index Row index.
+/// @param dark Whether the current scheme is dark.
+/// @return Row node.
+[[nodiscard]] auto build_failure_row(
+    const std::shared_ptr<azgui::FailureAggregator> &log, int index,
+    bool dark) -> au::Node {
+  const auto index_u = static_cast<std::size_t>(index);
+  if (index < 0 || index_u >= log->items().size()) {
+    return au::Node{au::Row({})};
+  }
+  const auto &item = log->items()[index_u];
+  const au::Color accent = item.warning ? au::Color{217, 119, 6}
+                                        : (dark ? au::Color{248, 113, 113}
+                                                : au::Color{185, 28, 28});
+  auto bar = au::Row({});
+  bar.set_modifier(au::Modifier{}
+                       .width(3.0F)
+                       .height(44.0F)
+                       .background(accent, 1.5F));
+
+  auto path = au::Text(
+      au::TextProps().set_content(item.entry).set_font_size(12.0F));
+  path.set_overflow(au::TextOverflow::Ellipsis);
+  path.set_max_lines(1);
+  path.set_modifier(au::Modifier{}.expand());
+
+  const bool has_code = item.code != 0;
+  auto tag = au::Text(au::TextProps()
+                          .set_content(has_code
+                                           ? tr_now(az::msg::ui::report::code(
+                                                 std::to_string(item.code)))
+                                           : std::string{})
+                          .set_font_size(11.0F)
+                          .set_color(au::Color{110, 114, 126}));
+
+  auto heading = au::Row({au::Node{std::move(path)}, au::Node{std::move(tag)}});
+  heading.set_gap(8.0F);
+  heading.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  heading.set_main_axis_size(au::MainAxisSize::Max);
+
+  auto detail = au::Text(
+      au::TextProps().set_content(item.message).set_font_size(11.0F));
+  detail.set_overflow(au::TextOverflow::Ellipsis);
+  detail.set_max_lines(1);
+  detail.set_color(au::Color{110, 114, 126});
+
+  auto column = au::Column({au::Node{std::move(heading)}, au::Node{std::move(detail)}});
+  column.set_gap(2.0F);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.expand());
+
+  auto row = au::Row({au::Node{std::move(bar)}, au::Node{std::move(column)}});
+  row.set_gap(10.0F);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.height(56.0F).padding(au::EdgeInsets{
+      .left = 8.0F, .top = 0.0F, .right = 8.0F, .bottom = 0.0F}));
+  return au::Node{std::move(row)};
+}
+
+/// @brief Build the error-summary panel content (T5.8, UI_DESIGN #s-errors).
+/// @param state Root state.
+/// @return Panel node.
+[[nodiscard]] auto build_error_report(AppState &state) -> au::Node {
+  auto log = state.report.log;
+  if (!log) {
+    log = std::make_shared<azgui::FailureAggregator>();
+  }
+  const bool dark = state.scheme.get() == au::ColorScheme::Dark;
+  auto roles = design_theme(state.scheme.get()).roles;
+
+  auto title = au::Text(au::TextProps()
+                            .set_content(tr_now(az::msg::ui::report::title(
+                                state.report.title)))
+                            .set_font_size(15.0F));
+  title.set_font_weight(au::FontWeight::Medium);
+
+  auto errors = au::Text(
+      au::TextProps()
+          .set_content(tr_now(az::msg::ui::report::errors(
+              std::to_string(log->error_count()))))
+          .set_font_size(12.0F)
+          .set_color(roles.error));
+  auto warnings = au::Text(
+      au::TextProps()
+          .set_content(tr_now(az::msg::ui::report::warnings(
+              std::to_string(log->warning_count()))))
+          .set_font_size(12.0F)
+          .set_color(dark ? au::Color{251, 191, 36} : au::Color{217, 119, 6}));
+  auto success = au::Text(
+      au::TextProps()
+          .set_content(tr_now(az::msg::ui::report::success(
+              std::to_string(log->succeeded()))))
+          .set_font_size(12.0F)
+          .set_color(dark ? au::Color{74, 222, 128} : au::Color{21, 128, 61}));
+
+  const std::size_t total = log->items().size() +
+                            static_cast<std::size_t>(log->succeeded());
+  const int rate = total == 0
+                       ? 0
+                       : static_cast<int>((log->error_count() * 100U) / total);
+  auto rate_text = au::Text(
+      au::TextProps()
+          .set_content(tr_now(az::msg::ui::report::rate(std::to_string(rate))))
+          .set_font_size(11.0F)
+          .set_color(roles.on_surface_variant));
+  auto kept = au::Text(
+      au::TextProps()
+          .set_content(az::msg::ui::report::all_kept())
+          .set_font_size(11.0F)
+          .set_color(roles.on_surface_variant));
+
+  auto chips = au::Row({au::Node{std::move(errors)},
+                        au::Node{std::move(warnings)},
+                        au::Node{std::move(success)}, au::Spacer(),
+                        au::Node{std::move(rate_text)},
+                        au::Node{std::move(kept)}});
+  chips.set_gap(12.0F);
+  chips.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+
+  auto header = au::Column({au::Node{std::move(title)}, au::Node{std::move(chips)}});
+  header.set_main_axis_size(au::MainAxisSize::Min);
+  header.set_gap(8.0F);
+  header.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  header.set_modifier(au::Modifier{}.height(84.0F).padding(au::EdgeInsets{
+      .left = 20.0F, .top = 16.0F, .right = 20.0F, .bottom = 10.0F}));
+
+  std::vector<au::Node> body_children;
+  if (log->items().empty()) {
+    auto empty = au::Text(
+        au::TextProps()
+            .set_content(az::msg::ui::report::empty())
+            .set_font_size(12.0F)
+            .set_color(roles.on_surface_variant));
+    auto holder = au::Row({au::Node{std::move(empty)}});
+    holder.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+        .left = 20.0F, .top = 12.0F, .right = 20.0F, .bottom = 12.0F}));
+    body_children.push_back(au::Node{std::move(holder)});
+  } else {
+    auto list = std::make_shared<au::LazyList>(
+        static_cast<int>(log->items().size()),
+        [log, dark](int index) { return build_failure_row(log, index, dark); },
+        56.0F);
+    auto holder = au::Node{list};
+    holder.widget().set_modifier(au::Modifier{}.expand());
+    body_children.push_back(std::move(holder));
+  }
+  auto body = au::Column(std::move(body_children));
+  body.set_main_axis_size(au::MainAxisSize::Max);
+  body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  body.set_modifier(au::Modifier{}.height(340.0F));
+
+  auto copy = text_button(az::msg::ui::report::copy());
+  copy.set_on_click([log, title = state.report.title] {
+    (void)au::Clipboard::set_text(log->export_text(title));
+  });
+  auto export_log = text_button(az::msg::ui::report::export_log());
+  export_log.set_on_click([&state, log, title = state.report.title] {
+    au::file_dialog::Options options;
+    options.title = tr_text(az::msg::ui::report::export_title());
+    options.suggested_name = tr_text(az::msg::ui::report::export_name());
+    options.default_extension = "txt";
+    auto picked = au::file_dialog::save_file(options);
+    if (!picked || picked.value().empty()) {
+      return;
+    }
+    std::ofstream out(picked.value(), std::ios::binary | std::ios::trunc);
+    if (out) {
+      out << log->export_text(title);
+    }
+  });
+  auto done = text_button(az::msg::ui::report::done());
+  done.set_on_click([&state] {
+    if (auto *dialog = state.report.dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+
+  auto footer = au::Row({au::Node{std::move(copy)}, au::Spacer(),
+                         au::Node{std::move(export_log)},
+                         au::Node{std::move(done)}});
+  footer.set_gap(8.0F);
+  footer.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  footer.set_modifier(au::Modifier{}.height(56.0F).padding(au::EdgeInsets{
+      .left = 20.0F, .top = 10.0F, .right = 20.0F, .bottom = 16.0F}));
+
+  auto root = au::Column({au::Node{std::move(header)}, std::move(body),
+                          au::Node{std::move(footer)}});
+  root.set_main_axis_size(au::MainAxisSize::Max);
+  root.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  root.set_modifier(au::Modifier{}.width(640.0F).height(480.0F));
+  ThemedPanel panel(au::Node{std::move(root)}, ThemedPanel::Role::Surface);
+  return au::Node{std::move(panel)};
+}
+
+/// @brief Replace the panel snapshot and show it.
+void open_error_report(AppState &state, std::string title,
+                       azgui::FailureAggregator log) {
+  auto *dialog = state.report.dialog;
+  if (dialog == nullptr) {
+    return;
+  }
+  state.report.log = std::make_shared<azgui::FailureAggregator>(std::move(log));
+  state.report.title = std::move(title);
+  dialog->set_content(build_error_report(state));
+  dialog->show();
+}
+
 /// @brief Drain Needs* events and drive the single prompt dialog.
 void refresh_prompts(AppState &state) {
   auto &prompt = state.prompts;
@@ -3878,6 +4203,31 @@ void refresh_prompts(AppState &state) {
   state.prompts.dialog = prompt_dialog.get();
   prompt_dialog->set_content(au::Node{au::Text(std::string{})});
   (void)host->add_overlay(au::Node{prompt_dialog});
+  auto report_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.report.dialog = report_dialog.get();
+  report_dialog->set_content(au::Node{au::Text(std::string{})});
+  (void)host->add_overlay(au::Node{report_dialog});
+  au::NotificationCenter::set_on_notification_activated(
+      [&state](std::string tag) {
+        constexpr const char *prefix = "aztask/";
+        if (tag.rfind(prefix, 0) != 0) {
+          return;
+        }
+        std::uint64_t id = 0;
+        try {
+          id = std::stoull(tag.substr(std::strlen(prefix)));
+        } catch (...) {
+          return;
+        }
+        auto entry = find_task(state.tasks, id);
+        if (entry != nullptr) {
+          const std::string name = state.archive.get().empty()
+                                       ? entry->title
+                                       : path_name(state.archive.get());
+          open_error_report(state, name, entry->failures);
+        }
+      });
   host->set_modifier(au::Modifier{}.expand());
   apply_task_dock_layout(state);
   if (std::getenv("AURORAZIP_GUI_WIZARD_OPEN") != nullptr) {

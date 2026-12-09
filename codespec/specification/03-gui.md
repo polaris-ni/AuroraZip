@@ -90,7 +90,7 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 - 取消闸门：`apply()` 在写循环后、`writer.finish()` 前后、`replace_file()` 前各查一次；取消落在内存压缩阶段时无法打断 `writer.add`，但收尾检查点会丢弃临时文件，绝不替换目标档案。
 - 关窗闸门：有活动/排队任务时弹 `Stay` / `Cancel tasks & close`，后者发取消并在全部任务空闲后关窗。
 
-`ProgressDialog` 目前不单独拆分，模态与非模态任务共用同一任务中心；批量 1000 文件错误零丢失（FR-EXT-10）的聚合器仍属 T5.8。完成后系统通知经 aurora 的 NotificationCenter 接口（aurora:specification/06-app-platform.md §8.7；FR-DEP 联动）。
+`ProgressDialog` 目前不单独拆分，模态与非模态任务共用同一任务中心。错误汇总（FR-EXT-10，T5.8）已落地：`FailureAggregator`（`src/gui/task_model.{h,cpp}`）逐条追加 `Error/Warning`，不合并、不截断；终态时 `TaskEventSink::take_failures()` 一次性快照到 `TaskEntry`，`report.log` 持快照到面板关闭。任务行尾 `View N issues` 与系统通知点击都打开 640×480 的「解压报告 · <档案名>」面板（`UI_DESIGN #s-errors`）：红/黄 3dp 左色条 + 等宽路径 + 说明 + `code N`，`LazyList` 一行一条；顶部 chips 显示已拦截/告警/成功、错误率与「全部保留明细」，页脚「复制诊断信息 / 导出日志 / 完成」，导出经 `file_dialog::save_file` 写 UTF-8 文本。终态通知经 aurora `NotificationCenter`（`tag=aztask/<id>`）：成功 Low 4 s，失败/部分失败 Critical 10 s；后台服务不可用时静默降级为仅面板（aurora:specification/06-app-platform.md §8.7；FR-DEP 联动）。验收：`utest_gui_tasks::test_failure_aggregator_zero_loss` 1000 errors + 3 warnings + 46127 success 全量保留、顺序不变、导出 1005 行；实机 1000 条路径穿越档案解压后 chips 显示「已拦截 1000 / 告警 0 / 成功 0」，列表首行 `../escape_0000.txt`、尾行可滚动到达，点击「查看 1000 项问题」直接打开该面板。
 
 验收（实机 UIA + 截图在 `build/`）：2 GiB 输入 Add 完成 `Done | 2.0 GiB`；运行中暂停 `Paused 0%`、恢复后继续；取消后 `Cancelled` 且目标档案未生成；关窗确认在 48% 时弹出 `Stay`/`Cancel tasks & close`；展开窗口有任务行截图 `gui-task-center-live2.png`、无任务行 `gui-task-center-empty2.png`、取消终态 `gui-task-center-cancel5b.png`。
 

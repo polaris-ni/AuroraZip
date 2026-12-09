@@ -124,8 +124,77 @@ auto format_eta(int seconds) -> std::string {
   return buffer;
 }
 
-auto task_phase_label(TaskPhase phase) -> const char * {
-  switch (phase) {
+void FailureAggregator::add_error(std::string entry, int code,
+                                   std::string message) {
+  items_.push_back(
+      FailureItem{std::move(entry), code, std::move(message), false});
+}
+
+void FailureAggregator::add_warning(std::string entry, int code,
+                                    std::string message) {
+  items_.push_back(
+      FailureItem{std::move(entry), code, std::move(message), true});
+}
+
+void FailureAggregator::note_success() { ++succeeded_; }
+
+void FailureAggregator::clear() {
+  items_.clear();
+  succeeded_ = 0;
+}
+
+auto FailureAggregator::items() const -> const std::vector<FailureItem> & {
+  return items_;
+}
+
+auto FailureAggregator::error_count() const -> std::size_t {
+  return static_cast<std::size_t>(
+      std::count_if(items_.begin(), items_.end(),
+                    [](const FailureItem &item) { return !item.warning; }));
+}
+
+auto FailureAggregator::warning_count() const -> std::size_t {
+  return static_cast<std::size_t>(
+      std::count_if(items_.begin(), items_.end(),
+                    [](const FailureItem &item) { return item.warning; }));
+}
+
+auto FailureAggregator::succeeded() const -> std::uint64_t { return succeeded_; }
+
+void FailureAggregator::set_succeeded(std::uint64_t value) { succeeded_ = value; }
+
+auto FailureAggregator::partial() const -> bool {
+  return std::any_of(items_.begin(), items_.end(),
+                     [](const FailureItem &item) { return !item.warning; });
+}
+
+auto FailureAggregator::export_text(const std::string &header) const
+    -> std::string {
+  std::string out = header;
+  out += '\n';
+  char counts[96] = {};
+  std::snprintf(counts, sizeof(counts), "success=%llu errors=%zu warnings=%zu\n",
+                static_cast<unsigned long long>(succeeded_), error_count(),
+                warning_count());
+  out += counts;
+  for (const auto &item : items_) {
+    out += item.warning ? "[warning] " : "[error] ";
+    out += item.entry;
+    if (!item.message.empty()) {
+      out += ": ";
+      out += item.message;
+    }
+    if (item.code != 0) {
+      char code[32] = {};
+      std::snprintf(code, sizeof(code), " (code %d)", item.code);
+      out += code;
+    }
+    out += '\n';
+  }
+  return out;
+}
+
+auto task_phase_label(TaskPhase phase) -> const char * {  switch (phase) {
   case TaskPhase::Queued:
     return "Queued";
   case TaskPhase::Running:

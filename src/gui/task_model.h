@@ -68,6 +68,68 @@ private:
   double last_speed_ = 0.0;
 };
 
+/// @brief One per-entry error or warning kept for the report panel.
+struct FailureItem {
+  std::string entry;   ///< archive entry or destination path
+  int code = 0;        ///< az_error_code value (0 = unknown)
+  std::string message; ///< engine detail (ASCII-safe)
+  bool warning = false; ///< true for AZ_EVENT_WARNING, false for AZ_EVENT_ERROR
+};
+
+/// @brief Zero-loss aggregator behind the task report panel (FR-EXT-10).
+///
+/// Every error/warning event is appended in arrival order; nothing is deduplicated
+/// or capped, so a 1000-entry batch keeps 1000 rows. The panel and the exported
+/// log both read this one vector.
+class FailureAggregator {
+public:
+  /// @brief Append one per-entry error.
+  /// @param entry Entry/path context.
+  /// @param code az_error_code value.
+  /// @param message Engine detail.
+  void add_error(std::string entry, int code, std::string message);
+
+  /// @brief Append one per-entry warning.
+  /// @param entry Entry/path context.
+  /// @param code az_error_code value.
+  /// @param message Engine detail.
+  void add_warning(std::string entry, int code, std::string message);
+
+  /// @brief Record one successfully written entry.
+  void note_success();
+
+  /// @brief Drop all rows and counters.
+  void clear();
+
+  /// @brief All retained rows in arrival order.
+  [[nodiscard]] auto items() const -> const std::vector<FailureItem> &;
+
+  /// @brief Number of retained errors.
+  [[nodiscard]] auto error_count() const -> std::size_t;
+
+  /// @brief Number of retained warnings.
+  [[nodiscard]] auto warning_count() const -> std::size_t;
+
+  /// @brief Number of entries the engine reported as written.
+  [[nodiscard]] auto succeeded() const -> std::uint64_t;
+
+  /// @brief Overwrite the success counter (sink snapshot hand-off).
+  /// @param value Episodes/files the engine finished.
+  void set_succeeded(std::uint64_t value);
+
+  /// @brief Whether the task ended with at least one error.
+  [[nodiscard]] auto partial() const -> bool;
+
+  /// @brief Render the rows as a plain-text diagnostic log.
+  /// @param header First line (task title / archive path).
+  /// @return UTF-8 text; one row per line, errors and warnings tagged.
+  [[nodiscard]] auto export_text(const std::string &header) const -> std::string;
+
+private:
+  std::vector<FailureItem> items_;
+  std::uint64_t succeeded_ = 0;
+};
+
 /// @brief Percentage for the progress bar: 0..100 when known, -1 otherwise.
 /// @param info Snapshot.
 /// @return Rounded percentage or -1 for indeterminate.
