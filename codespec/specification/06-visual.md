@@ -230,4 +230,4 @@
 1. 色板与令牌写成 aurora 风格：`Theme::from_style(ThemeStyle::Windows, <ColorScheme 钉值>, <Accessibility>)` 产出基线，再按本册逐成员覆写（`theme_presets.cpp` 的标定表是缺省，本册是产品钉值）；`AzPalette` 以 `ThemeExtension<AzPalette>` 注册。
 2. 明档/暗档两份标定 + 「跟随系统」经 `os_color_scheme_state()` 热切（03 §1 已有链路）。
 3. 验收基线：golden 快照按本册色值出图（HeadlessSurface 像素判据），色板回归用例遍历 §2 表逐成员断言；图标语义名表进 `check_no_cjk_literals` 豁免外的 ASCII 白名单检查。
-4. i18n：本册所有文案示例仅为说明，上屏文字一律走 `MessageId` 词表（AGENTS.md 规则 11）。
+4. i18n：本册所有文案示例仅为说明，上屏文字一律走 `i18n/*.json` 词表（`az::msg::ui::*`，AGENTS.md 规则 11）。落地现状：本册表格里的英文即词表基准值（`messages_en.json`），中文见 `messages_zh-Hans-CN.json`；视觉验收若要看中文，置 `AURORAZIP_GUI_LOCALE=zh-Hans-CN` 后截图（两档共用同一套尺寸/颜色令牌，文案长度差异不影响栅格）。

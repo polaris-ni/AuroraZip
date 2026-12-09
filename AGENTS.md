@@ -35,6 +35,7 @@ ctest --test-dir build         # 全量测试 + check_* 门禁
 | JobSpec / azapi C ABI / 错误码表 | `check_abi_compat`（struct_size 与只增不删）+ `az.jobspec.v1` schema 校验 + FR-CLI-08 一致性回归 |
 | CLI 指令（新增/调整） | `check_cli_grammar`（SRS 6.1 六规则）+ 保留字冲突检查（禁改已发布短指令语义） |
 | `codespec/` 文档 | `check_codespec_xref`（内部链接可达）+ TRACEABILITY 行同步 |
+| `src/**` 里新增/改动上屏文案，或 `i18n/*.json` | `check_no_cjk_literals`（`src/**` 字符串里不许有 CJK，注释除外）+ `azgui_i18n` 能重建（`gen_i18n` 校验 key 形状、译文结构与基准一致） |
 | Shell 扩展 / 安装器 | `check_no_hardcoded_paths` + explorer 注入稳定性冒烟（右键 500 项无超时用例） |
 
 ## 4 文档导航（codespec/ 及根文档）

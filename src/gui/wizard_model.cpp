@@ -156,23 +156,23 @@ auto action_flag(az::AzAction action) -> const char * {
 
 } // namespace
 
-auto WizardErrors::first() const -> const std::string & {
-  if (!archive.empty()) {
+auto WizardErrors::first() const -> WizardErrorCode {
+  if (archive != WizardErrorCode::None) {
     return archive;
   }
-  if (!inputs.empty()) {
+  if (inputs != WizardErrorCode::None) {
     return inputs;
   }
-  if (!password.empty()) {
+  if (password != WizardErrorCode::None) {
     return password;
   }
-  if (!volume.empty()) {
+  if (volume != WizardErrorCode::None) {
     return volume;
   }
-  if (!threads.empty()) {
+  if (threads != WizardErrorCode::None) {
     return threads;
   }
-  if (!dict.empty()) {
+  if (dict != WizardErrorCode::None) {
     return dict;
   }
   return level;
@@ -211,20 +211,21 @@ auto validate_wizard(const WizardValues &values) -> WizardErrors {
 
   const std::string archive = trim(values.archive);
   if (archive.empty()) {
-    errors.archive = "output file is required";
+    errors.archive = WizardErrorCode::ArchiveRequired;
   } else {
     const std::string extension = format_extension(values.format);
     if (!ends_with(ascii_lower(archive), extension)) {
-      errors.archive = std::string{"output file must end with "} + extension;
+      errors.archive = WizardErrorCode::ArchiveExtension;
+      errors.extension = extension;
     }
   }
 
   if (values.inputs.empty()) {
-    errors.inputs = "select at least one input";
+    errors.inputs = WizardErrorCode::InputsRequired;
   } else {
     for (const std::string &input : values.inputs) {
       if (trim(input).empty()) {
-        errors.inputs = "input paths must not be empty";
+        errors.inputs = WizardErrorCode::InputsEmpty;
         break;
       }
     }
@@ -232,28 +233,28 @@ auto validate_wizard(const WizardValues &values) -> WizardErrors {
 
   if (values.encrypt) {
     if (values.password.empty()) {
-      errors.password = "password is required";
+      errors.password = WizardErrorCode::PasswordRequired;
     } else if (values.password != values.confirm) {
-      errors.password = "passwords do not match";
+      errors.password = WizardErrorCode::PasswordMismatch;
     } else if (values.encrypt_names &&
                values.format != WizardFormat::SevenZip) {
-      errors.password = "header encryption requires the 7z format";
+      errors.password = WizardErrorCode::HeaderNeeds7z;
     }
   } else if (values.encrypt_names) {
-    errors.password = "enable encryption before encrypting the header";
+    errors.password = WizardErrorCode::EncryptionNotEnabled;
   }
 
   if (!values.volume.empty() && !parse_size(values.volume)) {
-    errors.volume = "volume size must look like 700m or 4g";
+    errors.volume = WizardErrorCode::VolumeFormat;
   }
   if (values.threads < 0 || values.threads > 256) {
-    errors.threads = "threads must be between 0 and 256";
+    errors.threads = WizardErrorCode::ThreadsRange;
   }
   if (!dict_in_range(values.dict)) {
-    errors.dict = "dictionary must be 64k..1g";
+    errors.dict = WizardErrorCode::DictRange;
   }
   if (values.level < 0 || values.level > 9) {
-    errors.level = "level must be between 0 and 9";
+    errors.level = WizardErrorCode::LevelRange;
   }
   return errors;
 }

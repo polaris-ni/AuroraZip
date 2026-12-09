@@ -43,13 +43,23 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/version.h"
 #include "gui/archive_io.h"
 #include "gui/entry_index.h"
+#include "gui/i18n.h"
 #include "gui/icons.h"
 #include "gui/task_model.h"
 #include "gui/wizard_model.h"
+#include "messages_en.hpp" // 生成件（勿手改）：`az::msg::ui::*` 强类型词条构造函数
 
 namespace azgui {
 
 namespace fs = std::filesystem;
+
+/// @brief 临时崩溃定位日志（定位后删除）。
+void gui_trace(const char *stage) {
+  if (auto *f = std::fopen("D:/Projects/CLionProjects/aurora-zip/build/gui-trace.log", "a")) {
+    std::fprintf(f, "%s\n", stage);
+    std::fclose(f);
+  }
+}
 
 /// @brief 本应用的单实例键（与 shell 关联、协议处理器共用）。
 constexpr const char *kInstanceKey = "aurorazip.gui";
@@ -116,6 +126,31 @@ constexpr const char *kInstanceKey = "aurorazip.gui";
   r.hover = dark ? au::Color{255, 255, 255, 15} : au::Color{23, 24, 28, 13};
   r.pressed = dark ? au::Color{255, 255, 255, 26} : au::Color{23, 24, 28, 23};
   return theme;
+}
+
+/// @brief 进程级界面区域：`main()` 启动期取一次（本版本不做运行期切档）。
+au::Locale g_ui_locale{};
+
+/// @brief 当前界面区域。
+/// @return 启动期钉下的区域设置。
+[[nodiscard]] auto ui_locale() -> const au::Locale & { return g_ui_locale; }
+
+/// @brief 把词条就地解析成上屏字符串（供只收 `std::string` 的属性使用）。
+/// @param ls 词条。
+/// @return 当前区域下的文本；无译文时回落调用点英文。
+[[nodiscard]] auto tr_text(const au::LocalizedString &ls) -> std::string {
+  return ls.resolve(&au::default_catalog(), ui_locale());
+}
+
+/// @brief 在 `au::computed` 里把带实参的词条先解析成文本再返回。
+///
+/// aurora-issue: AI-020 —— `LocalizedString::operator==` 只比 `text` 与 `id`、忽略
+/// `args`，于是 `computed` 的缓存判定认为「没变」，页脚/状态栏这类计数文案会停在
+/// 首帧的值。绕行：在 computed 内解析成纯文本，让相等性重新成立。
+/// @param ls 词条。
+/// @return 已解析的纯文本词条。
+[[nodiscard]] auto tr_now(const au::LocalizedString &ls) -> au::LocalizedString {
+  return au::LocalizedString{tr_text(ls)};
 }
 
 /// @brief 语义扩展色：`success` / `warning` 不在 `ColorRoles` 里（06-visual 记为外部令牌）。
@@ -189,10 +224,10 @@ constexpr const char *kInstanceKey = "aurorazip.gui";
 }
 
 /// @brief 单行文本结点。
-/// @param text 文案（ASCII 字面量，i18n 词表落地后换成查表）。
+/// @param text 文案（词条，按当前区域解析）。
 /// @param size 字号（pt）。
 /// @return 文本节点。
-[[nodiscard]] auto label_node(std::string text, float size) -> au::Node {
+[[nodiscard]] auto label_node(au::LocalizedString text, float size) -> au::Node {
   return au::Node{
       au::Text(au::TextProps().set_content(std::move(text)).set_font_size(size))};
 }
@@ -377,13 +412,12 @@ struct WizardState {
   au::State<std::string> comment{std::string{}};
   au::State<std::string> include{std::string{}};
   au::State<std::string> exclude{std::string{}};
-  au::State<std::string> error{std::string{}};
+  au::State<au::LocalizedString> error{au::LocalizedString{}}; ///< 校验失败的词条
   au::State<int> input_count{0};
   au::State<int> input_revision{0}; ///< 选中集合变化的响应式世代
 
   std::vector<std::string> inputs;  ///< 主线程持有的输入路径集合
   au::Dialog *dialog = nullptr;     ///< 非拥有；覆盖层根
-  au::Widget *scene_root = nullptr; ///< 非拥有；打开/关闭后请求整树重排
   au::Form *archive_form = nullptr;
   au::Form *password_form = nullptr;
   bool initialized = false;
@@ -507,7 +541,6 @@ struct TaskCenterState {
   au::Widget *dock_card = nullptr;
   /// @brief Expanded task-centre window (UI_DESIGN #s-tasks).
   au::Dialog *dialog = nullptr;
-  au::Widget *full_scene_root = nullptr;
   /// @brief 任务采样定时器（主线程 scheduler，200 ms）。
   au::TimerHandle refresh_timer;
 };
@@ -524,7 +557,6 @@ struct PromptState {
   au::State<bool> apply_to_all{true};
   au::State<std::string> error{std::string{}};
   au::Dialog *dialog = nullptr;
-  au::Widget *scene_root = nullptr;
   au::Widget *focus_target = nullptr; ///< first control to focus when the dialog opens
   /// @brief Secret kept for this task only (session memory, wiped on close).
   std::shared_ptr<az::SecureBuffer> remembered;
@@ -536,7 +568,7 @@ class NavItem;
 
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
-  au::State<std::string> status{std::string{"No archive selected."}};
+  au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
   au::State<std::string> archive{std::string{}};
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
@@ -568,8 +600,6 @@ struct AppState {
   au::State<bool> sort_ascending{true};
   /// @brief 查询世代：只有最新一次的结果允许换列表（丢弃迟到结果）。
   std::uint64_t query_generation = 0;
-  /// @brief 场景根控件（非拥有）；异步结果换表后请求整树重排。
-  au::Widget *scene_root = nullptr;
   /// @brief 压缩向导（模态覆盖层）。
   WizardState wizard;
   /// @brief 任务中心（T5.5）。
@@ -578,7 +608,6 @@ struct AppState {
   PromptState prompts;
   /// @brief 关窗三选一确认浮层（非拥有）。
   au::Dialog *close_dialog = nullptr;
-  au::Widget *close_scene_root = nullptr;
   bool close_when_idle = false;
   std::uint32_t close_window_id = 0;
   /// @brief Application 指针；关窗三选一确认后用于 `close_window`。
@@ -639,14 +668,14 @@ struct AppState {
 /// @param chevron 是否在文字后画一个下拉箭头（「解压 ▾」）。
 /// @return 按钮节点。
 [[nodiscard]] auto action_button(AppState &state, std::string icon,
-                                  std::string text, ActionButton::Tone tone,
+                                  au::LocalizedString text, ActionButton::Tone tone,
                                   std::function<void()> on_click,
                                   bool chevron = false) -> au::Node {
   const bool primary = tone == ActionButton::Tone::Primary;
   auto text_color = primary ? std::optional<au::ReadOnlyState<au::Color>>(
                                   role_color(state, &au::ColorRoles::on_primary))
                             : std::nullopt;
-  au::Text label(au::TextProps().set_content(std::move(text)).set_font_size(13.0F));
+  au::Text label(au::TextProps().set_content(text).set_font_size(13.0F));
   if (text_color.has_value()) {
     label.set_color(*text_color);
   }
@@ -671,17 +700,27 @@ struct AppState {
   return au::Node{std::move(button)};
 }
 
+/// @brief 用词条直接构造按钮。
+///
+/// aurora-issue: AI-019 —— `au::Button` 只有 `std::string` / `const char *` 构造器，
+/// 没有 `LocalizedString` 重载（`ButtonProps::set_label` 有），故这里走属性式构造。
+/// @param label 按钮文案。
+/// @return 已绑定文案的按钮（可继续 `set_on_click`）。
+[[nodiscard]] auto text_button(au::LocalizedString label) -> au::Button {
+  return au::Button(au::ButtonProps().set_label(std::move(label)));
+}
+
 /// @brief 仅图标的工具按钮（32×32，圆角 8，hover 叠色由 `au::IconButton` 自带）。
 /// @param icon 语义图标名。
 /// @param tooltip 语义标签（无障碍）。
 /// @param on_click 点击回调。
 /// @return 按钮节点。
-[[nodiscard]] auto icon_button(std::string icon, std::string tooltip,
+[[nodiscard]] auto icon_button(std::string icon, au::LocalizedString tooltip,
                                std::function<void()> on_click) -> au::Node {
   au::IconButton button(std::move(icon));
   button.set_size(16.0F);
   button.set_padding(8.0F);
-  button.set_semantic_label(std::move(tooltip));
+  button.set_semantic_label(tr_text(tooltip));
   button.set_on_click(std::move(on_click));
   return au::Node{std::move(button)};
 }
@@ -689,9 +728,9 @@ struct AppState {
 /// @brief 侧栏分节标题（11pt、中等字重、12/8/5 内边距）。
 /// @param text 标题文案。
 /// @return 标题节点。
-[[nodiscard]] auto nav_heading(std::string text) -> au::Node {
+[[nodiscard]] auto nav_heading(au::LocalizedString text) -> au::Node {
   au::Text heading(
-      au::TextProps().set_content(std::move(text)).set_font_size(11.0F));
+      au::TextProps().set_content(text).set_font_size(11.0F));
   heading.set_font_weight(au::FontWeight::Medium);
   heading.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
       .left = 9.0F, .top = 12.0F, .right = 9.0F, .bottom = 5.0F}));
@@ -1059,6 +1098,7 @@ void apply_task_dock_layout(AppState &state) {
 
 /// @brief Main-thread snapshot: sample progress, reap finished handles, refill.
 void refresh_task_center(AppState &state) {
+  gui_trace("refresh_task_center:enter");
   auto &center = state.tasks;
   pump_tasks(center);
   const auto now = std::chrono::duration<double>(
@@ -1216,6 +1256,7 @@ void cancel_all_tasks(AppState &state) {
 /// @param job Compiled task.
 /// @param state Root state to update.
 void submit(const az::JobSpec &job, AppState &state) {
+  gui_trace("submit:enter");
   auto &center = state.tasks;
   az_error_info detail = {};
   detail.struct_size = sizeof(az_error_info);
@@ -1252,7 +1293,7 @@ void submit(const az::JobSpec &job, AppState &state) {
   if (handle == nullptr) {
     state.status.set(entry->title + " -> " + entry->message);
   } else {
-    state.status.set("Queued: " + entry->title);
+    state.status.set(tr_text(az::msg::ui::tasks::queued(entry->title)));
   }
   refresh_task_center(state);
 }
@@ -1433,26 +1474,61 @@ void clear_wizard_secret(WizardState &wizard) {
 }
 
 /// @brief 文字标签（固定宽度，供两列表单对齐）。
-[[nodiscard]] auto wizard_label(const char *text) -> au::Node {
-  auto label = au::Text(
-      au::TextProps().set_content(std::string{text}).set_font_size(12.0F));
+[[nodiscard]] auto wizard_label(au::LocalizedString text) -> au::Node {
+  auto label =
+      au::Text(au::TextProps().set_content(std::move(text)).set_font_size(12.0F));
   label.set_modifier(au::Modifier{}.width(104.0F));
   return au::Node{std::move(label)};
 }
 
 /// @brief 两列表单行：左标签 + 右控件。
-[[nodiscard]] auto wizard_row(const char *label, au::Node control) -> au::Node {
-  auto row = au::Row({wizard_label(label), std::move(control)});
+[[nodiscard]] auto wizard_row(au::LocalizedString label, au::Node control)
+    -> au::Node {
+  auto row = au::Row({wizard_label(std::move(label)), std::move(control)});
   row.set_gap(14.0F);
   row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   return au::Node{std::move(row)};
 }
 
-/// @brief 表单说明文字（12pt，变体色）。
-[[nodiscard]] auto wizard_hint(au::State<std::string> text) -> au::Node {
+/// @brief 向导校验原因 → 词条（取第一条错，扩展名错误带后缀实参）。
+/// @param errors 校验结果。
+/// @return 可直接交给 `Text` 的词条。
+[[nodiscard]] auto wizard_error_message(const WizardErrors &errors)
+    -> au::LocalizedString {
+  switch (errors.first()) {
+  case WizardErrorCode::ArchiveRequired:
+    return az::msg::ui::wizard::error_output_required();
+  case WizardErrorCode::ArchiveExtension:
+    return az::msg::ui::wizard::error_output_extension(errors.extension);
+  case WizardErrorCode::InputsRequired:
+    return az::msg::ui::wizard::error_inputs_required();
+  case WizardErrorCode::InputsEmpty:
+    return az::msg::ui::wizard::error_inputs_empty();
+  case WizardErrorCode::PasswordRequired:
+    return az::msg::ui::wizard::error_password_required();
+  case WizardErrorCode::PasswordMismatch:
+    return az::msg::ui::wizard::error_password_mismatch();
+  case WizardErrorCode::HeaderNeeds7z:
+    return az::msg::ui::wizard::error_header_needs_7z();
+  case WizardErrorCode::EncryptionNotEnabled:
+    return az::msg::ui::wizard::error_enable_encryption();
+  case WizardErrorCode::VolumeFormat:
+    return az::msg::ui::wizard::error_volume_format();
+  case WizardErrorCode::ThreadsRange:
+    return az::msg::ui::wizard::error_threads_range();
+  case WizardErrorCode::DictRange:
+    return az::msg::ui::wizard::error_dict_range();
+  case WizardErrorCode::LevelRange:
+    return az::msg::ui::wizard::error_level_range();
+  case WizardErrorCode::None:
+    break;
+  }
+  return au::LocalizedString{};
+}
+
+[[nodiscard]] auto wizard_hint(au::State<au::LocalizedString> text) -> au::Node {
   au::Text hint;
-  hint.set_content(
-      au::computed([text] { return au::LocalizedString{text.get()}; }));
+  hint.set_content(au::computed([text] { return text.get(); }));
   hint.set_font_size(11.0F);
   return au::Node{std::move(hint)};
 }
@@ -1480,8 +1556,11 @@ protected:
   auto on_paint(au::Painter &p, const au::Rect &bounds,
                 const au::BuildContext &ctx) -> void override {
     const auto &roles = au::inherit_theme(ctx).roles;
-    constexpr std::array<const char *, 4> kLabels{
-        "Target & format", "Compression", "Encryption", "Volume & finish"};
+    // 自绘轨道的文字要自己查表：控件层的 `Text` 会自动解析，`draw_text` 不会。
+    const au::Locale &locale = *ctx.environment<au::Locale>();
+    const std::array<au::LocalizedString, 4> labels{
+        az::msg::ui::wizard::step_target(), az::msg::ui::wizard::step_level(),
+        az::msg::ui::wizard::step_encrypt(), az::msg::ui::wizard::step_finish()};
     const float segment = bounds.size.width / 4.0F;
     const float radius = 12.0F;
     const float center_y = bounds.origin.y + 20.0F;
@@ -1512,8 +1591,9 @@ protected:
           au::Rect{.origin = au::Point{.x = center_x - radius,
                                        .y = center_y + radius + 4.0F},
                    .size = au::Size{.width = segment - 10.0F, .height = 16.0F}},
-          kLabels[static_cast<std::size_t>(i)], label_font,
-          current ? roles.on_surface : roles.on_surface_variant);
+          labels[static_cast<std::size_t>(i)].resolve(&au::default_catalog(),
+                                                     locale),
+          label_font, current ? roles.on_surface : roles.on_surface_variant);
       if (i < 3) {
         const float line_x = center_x + radius + 4.0F;
         const float line_w = segment - radius * 2.0F - 12.0F;
@@ -1536,14 +1616,15 @@ private:
       au::TextInput(au::TextInputProps()
                         .set_value(wizard.archive)
                         .set_font_size(13.0F)
-                        .set_placeholder(std::string{"D:/out/photos.zip"})
+                        .set_placeholder(tr_text(
+                            az::msg::ui::wizard::placeholder_output()))
                         .set_corner_radius(8.0F));
   output.set_modifier(au::Modifier{}.expand().height(32.0F));
 
-  auto choose_output = au::Button(std::string{"Browse"});
+  auto choose_output = text_button(az::msg::ui::common::browse());
   choose_output.set_on_click([&wizard] {
     au::file_dialog::Options options;
-    options.title = "Choose output archive";
+    options.title = tr_text(az::msg::ui::wizard::dialog_output_title());
     options.suggested_name =
         std::filesystem::path{wizard.archive.get()}.filename().string();
     options.default_extension =
@@ -1561,18 +1642,21 @@ private:
   output_row.set_modifier(au::Modifier{}.expand());
 
   auto archive_field = au::FormField(
-      wizard_row("Output file", au::Node{std::move(output_row)}),
+      wizard_row(az::msg::ui::wizard::field_output(),
+                 au::Node{std::move(output_row)}),
       [&wizard] { return wizard.archive.get(); },
       [&wizard](const std::string &value) -> std::string {
         if (value.empty()) {
-          return "output file is required";
+          // aurora-issue: AI-017 —— `FormField` 的校验回调只回 `std::string`，
+          // 这里就地解析成当前区域文案。
+          return tr_text(az::msg::ui::wizard::error_output_required());
         }
         const std::string expected =
             format_extension(wizard_format(wizard.format.get()));
         if (value.size() < expected.size() ||
             value.compare(value.size() - expected.size(), expected.size(),
                           expected) != 0) {
-          return std::string{"output must end with "} + expected;
+          return tr_text(az::msg::ui::wizard::error_output_extension(expected));
         }
         return {};
       });
@@ -1587,7 +1671,7 @@ private:
   });
   format.set_modifier(au::Modifier{}.expand().height(30.0F));
   auto format_field = au::FormField(
-      wizard_row("Format", au::Node{std::move(format)}),
+      wizard_row(az::msg::ui::wizard::field_format(), au::Node{std::move(format)}),
       [] { return std::string{}; },
       [](const std::string &) { return std::string{}; });
 
@@ -1598,23 +1682,25 @@ private:
 
   auto count = au::Text(au::TextProps().set_font_size(12.0F).set_content(
       au::computed([count = wizard.input_count] {
-        return au::LocalizedString{std::to_string(count.get()) + " input(s)"};
+        return tr_now(az::msg::ui::wizard::inputs_count(std::to_string(count.get())));
       })));
-  auto choose_inputs = au::Button(std::string{"Choose files"});
+  auto choose_inputs = text_button(az::msg::ui::common::choose_files());
   choose_inputs.set_on_click([&wizard, &state] {
     au::file_dialog::Options options;
-    options.title = "Choose files to compress";
+    options.title = tr_text(az::msg::ui::wizard::dialog_inputs_title());
     auto picked = au::file_dialog::open_file(options);
     if (picked && !picked.value().empty()) {
       wizard.inputs = picked.value();
       wizard.input_count.set(static_cast<int>(wizard.inputs.size()));
       wizard.input_revision.set(wizard.input_revision.get() + 1);
-      state.status.set(std::to_string(wizard.inputs.size()) +
-                       " input(s) selected");
+      state.status.set(
+          tr_text(az::msg::ui::wizard::inputs_selected(
+              std::to_string(wizard.inputs.size()))));
     }
   });
   auto input_row =
-      au::Row({wizard_label("Input set"), au::Node{std::move(count)},
+      au::Row({wizard_label(az::msg::ui::wizard::field_inputs()),
+               au::Node{std::move(count)},
                au::Node{std::move(choose_inputs)}});
   input_row.set_gap(12.0F);
   input_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
@@ -1634,8 +1720,11 @@ private:
 /// @brief 构建向导第 2 步：级别、固实与高级折叠。
 [[nodiscard]] auto build_wizard_page_level(WizardState &wizard, AppState &state)
     -> au::Node {
-  constexpr std::array<const char *, 5> kLevels{"1 fast", "3", "5 balanced",
-                                                "7", "9 max"};
+  // 分级标签走词表；`SegmentedControl` 只收 `std::string`（AI-018），故先解析。
+  const std::vector<std::string> levels{
+      tr_text(az::msg::ui::wizard::level_fast()), tr_text(az::msg::ui::wizard::level_3()),
+      tr_text(az::msg::ui::wizard::level_balanced()),
+      tr_text(az::msg::ui::wizard::level_7()), tr_text(az::msg::ui::wizard::level_max())};
   int selected = 0;
   for (int i = 0; i < 5; ++i) {
     const int value[] = {1, 3, 5, 7, 9};
@@ -1643,8 +1732,7 @@ private:
       selected = i;
     }
   }
-  auto level = au::SegmentedControl(
-      {kLevels[0], kLevels[1], kLevels[2], kLevels[3], kLevels[4]}, selected);
+  auto level = au::SegmentedControl(levels, selected);
   level.set_font_size(12.0F);
   level.set_corner_radius(8.0F);
   level.set_on_change([&wizard](int index) {
@@ -1666,38 +1754,45 @@ private:
   auto dict = au::TextInput(au::TextInputProps()
                                 .set_value(wizard.dict)
                                 .set_font_size(13.0F)
-                                .set_placeholder(std::string{"e.g. 16m"})
+                                .set_placeholder(tr_text(
+                                    az::msg::ui::wizard::placeholder_dict()))
                                 .set_corner_radius(8.0F));
   dict.set_modifier(au::Modifier{}.expand().height(32.0F));
 
   auto include = au::TextInput(au::TextInputProps()
                                    .set_value(wizard.include)
                                    .set_font_size(13.0F)
-                                   .set_placeholder(std::string{"*.jpg, *.png"})
+                                   .set_placeholder(tr_text(
+                                       az::msg::ui::wizard::placeholder_include()))
                                    .set_corner_radius(8.0F));
   include.set_modifier(au::Modifier{}.expand().height(32.0F));
   auto exclude = au::TextInput(au::TextInputProps()
                                    .set_value(wizard.exclude)
                                    .set_font_size(13.0F)
-                                   .set_placeholder(std::string{"*.tmp"})
+                                   .set_placeholder(tr_text(
+                                       az::msg::ui::wizard::placeholder_exclude()))
                                    .set_corner_radius(8.0F));
   exclude.set_modifier(au::Modifier{}.expand().height(32.0F));
 
   auto advanced =
-      au::Column({wizard_row("Threads", au::Node{std::move(threads)}),
-                  wizard_row("Dictionary", au::Node{std::move(dict)}),
-                  wizard_row("Include", au::Node{std::move(include)}),
-                  wizard_row("Exclude", au::Node{std::move(exclude)})});
+      au::Column({wizard_row(az::msg::ui::wizard::field_threads(),
+                             au::Node{std::move(threads)}),
+                  wizard_row(az::msg::ui::wizard::field_dictionary(),
+                             au::Node{std::move(dict)}),
+                  wizard_row(az::msg::ui::wizard::field_include(),
+                             au::Node{std::move(include)}),
+                  wizard_row(az::msg::ui::wizard::field_exclude(),
+                             au::Node{std::move(exclude)})});
   advanced.set_gap(10.0F);
   advanced.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
 
   auto advanced_panel = au::ExpansionPanel(
-      "Advanced", au::Node{std::move(advanced)},
+      tr_text(az::msg::ui::wizard::advanced()), au::Node{std::move(advanced)},
       std::getenv("AURORAZIP_GUI_WIZARD_ADVANCED") != nullptr);
 
   auto column = au::Column(
-      {wizard_row("Level", au::Node{std::move(level)}),
-       wizard_row("Solid block", au::Node{std::move(solid)}),
+      {wizard_row(az::msg::ui::wizard::field_level(), au::Node{std::move(level)}),
+       wizard_row(az::msg::ui::wizard::field_solid(), au::Node{std::move(solid)}),
        au::Node{std::move(advanced_panel)}, wizard_hint(wizard.error)});
   column.set_gap(12.0F);
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
@@ -1710,7 +1805,9 @@ private:
 /// @brief 构建向导第 3 步：加密格式与密码。
 [[nodiscard]] auto build_wizard_page_encrypt(WizardState &wizard,
                                              AppState &state) -> au::Node {
-  auto format = au::SegmentedControl({"AES-256 (AE)", "ZipCrypto"}, 0);
+  // ZipCrypto 只是品牌名不进词表；其余档位走词条（AI-018）。
+  auto format = au::SegmentedControl(
+      {tr_text(az::msg::ui::wizard::crypto_aes()), std::string{"ZipCrypto"}}, 0);
   format.set_enabled(false);
   format.set_font_size(12.0F);
   format.set_corner_radius(8.0F);
@@ -1736,7 +1833,9 @@ private:
         if (wizard.password.get().empty() && wizard.confirm.get().empty()) {
           return {};
         }
-        return value.empty() ? "password is required" : std::string{};
+        return value.empty()
+                   ? tr_text(az::msg::ui::wizard::error_password_required())
+                   : std::string{};
       });
   auto confirm_field = au::FormField(
       au::Node{std::move(confirm)}, [&wizard] { return wizard.confirm.get(); },
@@ -1745,25 +1844,27 @@ private:
           return {};
         }
         if (value.empty()) {
-          return "confirm the password";
+          return tr_text(az::msg::ui::wizard::error_confirm_required());
         }
-        return value == wizard.password.get() ? std::string{}
-                                              : "passwords do not match";
+        return value == wizard.password.get()
+                   ? std::string{}
+                   : tr_text(az::msg::ui::wizard::error_password_mismatch());
       });
   auto form = std::make_shared<au::Form>(std::vector<au::Node>{
-      wizard_row("Password", au::Node{std::move(password_field)}),
-      wizard_row("Confirm", au::Node{std::move(confirm_field)})});
+      wizard_row(az::msg::ui::wizard::field_password(),
+                 au::Node{std::move(password_field)}),
+      wizard_row(az::msg::ui::wizard::field_confirm(),
+                 au::Node{std::move(confirm_field)})});
   form->set_gap(12.0F);
   wizard.password_form = form.get();
 
   auto note = wizard_hint(wizard.error);
   auto zip_note = au::Text(au::TextProps().set_font_size(11.0F).set_content(
-      std::string{"ZipCrypto has no writer path by design; "
-                  "AES-256 is the only create option. "
-                  "Leave the password blank to skip encryption."}));
+      az::msg::ui::wizard::zip_note()));
 
   auto column =
-      au::Column({wizard_row("Format", au::Node{std::move(format)}),
+      au::Column({wizard_row(az::msg::ui::wizard::field_format(),
+                             au::Node{std::move(format)}),
                   au::Node{std::move(form)}, au::Node{std::move(zip_note)},
                   au::Node{std::move(note)}});
   column.set_gap(10.0F);
@@ -1777,8 +1878,12 @@ private:
 /// @brief 构建向导第 4 步：分卷、完成后动作与注释。
 [[nodiscard]] auto build_wizard_page_finish(WizardState &wizard,
                                             AppState &state) -> au::Node {
-  auto volume = au::SegmentedControl({"None", "700MB", "4.4GB", "Custom"},
-                                     wizard.volume.get());
+  auto volume = au::SegmentedControl(
+      {tr_text(az::msg::ui::wizard::volume_none()),
+       tr_text(az::msg::ui::wizard::volume_700()),
+       tr_text(az::msg::ui::wizard::volume_4g()),
+       tr_text(az::msg::ui::wizard::volume_custom())},
+      wizard.volume.get());
   volume.set_font_size(12.0F);
   volume.set_corner_radius(8.0F);
   volume.set_on_change([&wizard](int index) { wizard.volume.set(index); });
@@ -1787,12 +1892,17 @@ private:
   auto custom = au::TextInput(au::TextInputProps()
                                   .set_value(wizard.volume_custom)
                                   .set_font_size(13.0F)
-                                  .set_placeholder(std::string{"e.g. 250m"})
+                                  .set_placeholder(tr_text(
+                                      az::msg::ui::wizard::placeholder_volume()))
                                   .set_corner_radius(8.0F));
   custom.set_modifier(au::Modifier{}.expand().height(32.0F));
 
-  auto action = au::SegmentedControl({"None", "Sleep", "Shutdown", "Exit"},
-                                     wizard.post_action.get());
+  auto action = au::SegmentedControl(
+      {tr_text(az::msg::ui::wizard::action_none()),
+       tr_text(az::msg::ui::wizard::action_sleep()),
+       tr_text(az::msg::ui::wizard::action_shutdown()),
+       tr_text(az::msg::ui::wizard::action_exit())},
+      wizard.post_action.get());
   action.set_font_size(12.0F);
   action.set_corner_radius(8.0F);
   action.set_on_change([&wizard](int index) { wizard.post_action.set(index); });
@@ -1802,22 +1912,26 @@ private:
       au::TextInput(au::TextInputProps()
                         .set_value(wizard.comment)
                         .set_font_size(13.0F)
-                        .set_placeholder(std::string{"Optional note"})
+                        .set_placeholder(tr_text(
+                            az::msg::ui::wizard::placeholder_comment()))
                         .set_corner_radius(8.0F));
   comment.set_modifier(au::Modifier{}.expand().height(32.0F));
 
   auto summary = au::Text(au::TextProps().set_font_size(11.0F).set_content(
       au::computed([count = wizard.input_count] {
-        return au::LocalizedString{std::to_string(count.get()) +
-                                   " input(s); size estimate is P1"};
+        return tr_now(az::msg::ui::wizard::inputs_summary(
+            std::to_string(count.get())));
       })));
 
-  auto column =
-      au::Column({wizard_row("Volume", au::Node{std::move(volume)}),
-                  wizard_row("Custom size", au::Node{std::move(custom)}),
-                  wizard_row("When done", au::Node{std::move(action)}),
-                  wizard_row("Comment", au::Node{std::move(comment)}),
-                  au::Node{std::move(summary)}, wizard_hint(wizard.error)});
+  auto column = au::Column(
+      {wizard_row(az::msg::ui::wizard::field_volume(), au::Node{std::move(volume)}),
+       wizard_row(az::msg::ui::wizard::field_custom_size(),
+                  au::Node{std::move(custom)}),
+       wizard_row(az::msg::ui::wizard::field_when_done(),
+                  au::Node{std::move(action)}),
+       wizard_row(az::msg::ui::wizard::field_comment(),
+                  au::Node{std::move(comment)}),
+       au::Node{std::move(summary)}, wizard_hint(wizard.error)});
   column.set_gap(12.0F);
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   column.set_main_axis_size(au::MainAxisSize::Min);
@@ -1829,21 +1943,12 @@ private:
 /// @brief 向导内错误按钮的关闭动作。
 void close_wizard(WizardState &wizard) {
   clear_wizard_secret(wizard);
-  wizard.error.set(std::string{});
+  wizard.error.set(au::LocalizedString{});
   wizard.step.set(0);
-  auto *dialog = wizard.dialog;
-  auto *root = wizard.scene_root;
-  // aurora-issue: AI-008 —— Dialog
-  // 开合会改焦点作用域，不能在按钮回调栈里同步做。
-  au::detail::post_to_main([dialog, root] {
-    if (dialog != nullptr) {
-      dialog->close();
-    }
-    if (root != nullptr) {
-      root->invalidate_subtree_caches();
-      root->mark_needs_layout();
-    }
-  });
+  // Dialog 在派发栈外会自行解析宿主权威 FocusManager（AI-010 已由 aurora 0444f773 修复）。
+  if (auto *dialog = wizard.dialog; dialog != nullptr) {
+    dialog->close();
+  }
 }
 
 /// @brief 前进/完成；末步验证后编译 JobSpec 并提交。
@@ -1868,7 +1973,7 @@ void wizard_next(AppState &state);
   }
 
   auto title = au::Text(au::TextProps()
-                            .set_content(std::string{"Add to archive"})
+                            .set_content(az::msg::ui::wizard::title())
                             .set_font_size(16.0F));
   auto close_button = au::Button(std::string{"X"});
   close_button.set_on_click([&wizard] { close_wizard(wizard); });
@@ -1909,18 +2014,19 @@ void wizard_next(AppState &state);
   mirror.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
       .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 8.0F}));
 
-  auto back = au::Button(std::string{"Back"});
+  auto back = text_button(az::msg::ui::common::back());
   back.set_on_click([&wizard] {
     if (wizard.step.get() > 0) {
-      wizard.error.set(std::string{});
+      wizard.error.set(au::LocalizedString{});
       wizard.step.set(wizard.step.get() - 1);
     }
   });
-  auto cancel = au::Button(std::string{"Cancel"});
+  auto cancel = text_button(az::msg::ui::common::cancel());
   cancel.set_on_click([&wizard] { close_wizard(wizard); });
   auto next = au::Button(au::ButtonProps().set_label(
       au::computed([step = wizard.step]() -> au::LocalizedString {
-        return step.get() == 3 ? "Start" : "Next";
+        return step.get() == 3 ? az::msg::ui::common::start()
+                               : az::msg::ui::common::next();
       })));
   next.set_on_click([&state] { wizard_next(state); });
 
@@ -1934,7 +2040,7 @@ void wizard_next(AppState &state);
 
   auto error =
       au::Text(au::TextProps().set_font_size(11.0F).set_content(au::computed(
-          [&wizard] { return au::LocalizedString{wizard.error.get()}; })));
+          [&wizard] { return wizard.error.get(); })));
   auto error_row = au::Row({au::Node{std::move(error)}});
   error_row.set_modifier(au::Modifier{}.expand().padding(au::EdgeInsets{
       .left = 22.0F, .top = 0.0F, .right = 22.0F, .bottom = 4.0F}));
@@ -1952,18 +2058,18 @@ void wizard_next(AppState &state);
 /// @brief 校验当前步；全部通过后到达末步或提交。
 void wizard_next(AppState &state) {
   auto &wizard = state.wizard;
-  wizard.error.set(std::string{});
+  wizard.error.set(au::LocalizedString{});
   auto values = current_wizard_values(wizard);
 
   if (wizard.step.get() == 0) {
     const bool form_ok =
         wizard.archive_form == nullptr || wizard.archive_form->validate_all();
     if (!form_ok) {
-      wizard.error.set(std::string{"check the output file"});
+      wizard.error.set(az::msg::ui::wizard::error_check_output());
       return;
     }
     if (values.inputs.empty()) {
-      wizard.error.set(std::string{"select at least one input"});
+      wizard.error.set(az::msg::ui::wizard::error_inputs_required());
       return;
     }
     wizard.step.set(1);
@@ -1971,9 +2077,10 @@ void wizard_next(AppState &state) {
   }
   if (wizard.step.get() == 1) {
     auto errors = validate_wizard(values);
-    if (!errors.dict.empty() || !errors.threads.empty() ||
-        !errors.level.empty()) {
-      wizard.error.set(errors.first());
+    if (errors.dict != WizardErrorCode::None ||
+        errors.threads != WizardErrorCode::None ||
+        errors.level != WizardErrorCode::None) {
+      wizard.error.set(wizard_error_message(errors));
       return;
     }
     wizard.step.set(2);
@@ -1983,9 +2090,10 @@ void wizard_next(AppState &state) {
     const bool form_ok =
         wizard.password_form == nullptr || wizard.password_form->validate_all();
     auto errors = validate_wizard(values);
-    if (!form_ok || !errors.password.empty()) {
-      wizard.error.set(errors.password.empty() ? "check the password fields"
-                                               : errors.password);
+    if (!form_ok || errors.password != WizardErrorCode::None) {
+      wizard.error.set(errors.password != WizardErrorCode::None
+                           ? wizard_error_message(errors)
+                           : az::msg::ui::wizard::error_check_password());
       return;
     }
     wizard.step.set(3);
@@ -1994,7 +2102,7 @@ void wizard_next(AppState &state) {
 
   auto errors = validate_wizard(values);
   if (!errors.ok()) {
-    wizard.error.set(errors.first());
+    wizard.error.set(wizard_error_message(errors));
     return;
   }
   auto job = build_wizard_job(values);
@@ -2045,21 +2153,15 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     wizard.input_revision.set(wizard.input_revision.get() + 1);
     wizard.format.set(static_cast<int>(WizardFormat::Zip));
     wizard.archive.set(suggest_archive_path(wizard.inputs));
-    state.status.set(std::to_string(wizard.inputs.size()) + " input(s) dropped -- review the wizard");
+    state.status.set(tr_text(az::msg::ui::status::inputs_dropped(
+        std::to_string(wizard.inputs.size()))));
   }
   wizard.step.set(0);
-  wizard.error.set(std::string{});
-  auto *dialog = wizard.dialog;
-  auto *root = wizard.scene_root;
-  // aurora-issue: AI-008 —— show()
-  // 会推焦点作用域，必须等当前点击派发结束再执行。
-  au::detail::post_to_main([dialog, root] {
+  wizard.error.set(au::LocalizedString{});
+  // Dialog 自行压宿主权威焦点作用域（AI-010 已由 aurora 0444f773 修复）。
+  if (auto *dialog = wizard.dialog; dialog != nullptr) {
     dialog->show();
-    if (root != nullptr) {
-      root->invalidate_subtree_caches();
-      root->mark_needs_layout();
-    }
-  });
+  }
 }
 
 /// @brief 构建工具栏：主动作 + 次级动作 + 图标动作 + 搜索（03-gui.md §2 ToolBar）。
@@ -2067,10 +2169,12 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
 /// @return 工具栏节点。
 [[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
   auto extract = action_button(
-      state, "archive_extract", "Extract", ActionButton::Tone::Primary,
+      state, "archive_extract", az::msg::ui::toolbar::extract(),
+      ActionButton::Tone::Primary,
       [&state] {
+        gui_trace("extract_click:enter");
         if (state.archive.get().empty()) {
-          state.status.set(std::string{"Open an archive first"});
+          state.status.set(tr_text(az::msg::ui::status::open_first()));
           return;
         }
         az::JobSpec job;
@@ -2080,20 +2184,20 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
       },
       true);
   auto add = action_button(
-      state, "archive_add", "Add to archive", ActionButton::Tone::Tonal,
+      state, "archive_add", az::msg::ui::toolbar::add(), ActionButton::Tone::Tonal,
       [&state] { open_compress_wizard(state); });
   auto test = action_button(
-      state, "archive_test", "Test", ActionButton::Tone::Tonal, [&state] {
-        state.status.set(std::string{"test archive -- wiring lands in T5.5"});
-      });
-  auto remove = icon_button("trash", "Delete selected", [&state] {
-    state.status.set(
-        std::string{"delete selected -- enabled after the entry list lands"});
+      state, "archive_test", az::msg::ui::toolbar::test(), ActionButton::Tone::Tonal,
+      [&state] { state.status.set(tr_text(az::msg::ui::status::test_wip())); });
+  auto remove = icon_button("trash", az::msg::ui::toolbar::remove(), [&state] {
+    state.status.set(tr_text(az::msg::ui::status::delete_wip()));
   });
 
   auto search = au::TextInput(
       au::TextInputProps()
-          .set_placeholder(std::string{"Search archive..."})
+          // aurora-issue: AI-017 —— `TextInputProps::set_placeholder` 只收 `std::string`，
+          // 无 `LocalizedString` 重载（`Text`/`Button` 都有），故此处就地解析一次。
+          .set_placeholder(tr_text(az::msg::ui::toolbar::search()))
           .set_corner_radius(99.0F)
           .set_padding(au::EdgeInsets{
               .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
@@ -2104,11 +2208,11 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     refresh_entries_async(state);
   });
 
-  auto tasks_button = icon_button("task_center", "Task center", [&state] {
-    state.status.set(std::string{"task center is pinned above the status bar"});
+  auto tasks_button = icon_button("task_center", az::msg::ui::toolbar::tasks(), [&state] {
+    state.status.set(tr_text(az::msg::ui::status::task_pinned()));
   });
-  auto settings_button = icon_button("settings", "Settings", [&state] {
-    state.status.set(std::string{"settings lands in T6.3"});
+  auto settings_button = icon_button("settings", az::msg::ui::toolbar::settings(), [&state] {
+    state.status.set(tr_text(az::msg::ui::status::settings_wip()));
   });
 
   auto bar = bar_node({std::move(extract), std::move(add), std::move(test),
@@ -2126,14 +2230,14 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
 [[nodiscard]] auto build_side_nav(AppState &state) -> au::Node {
   state.nav_items.clear();
   std::vector<au::Node> kids;
-  kids.push_back(nav_heading(std::string{"RECENT"}));
+  kids.push_back(nav_heading(az::msg::ui::nav::recent()));
   int index = 0;
   // 最近区第一条绑定「当前档案」：没开档案时显示空态文案，打开后立即换成档案名。
   kids.push_back(nav_item_live(
       state, index++, "archive",
       au::computed([archive = state.archive] {
         if (archive.get().empty()) {
-          return au::LocalizedString{"No recent archives"};
+          return az::msg::ui::nav::no_recent();
         }
         return au::LocalizedString{path_name(archive.get())};
       }),
@@ -2142,7 +2246,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
           open_archive(state, state.archive.get());
         }
       }));
-  kids.push_back(nav_heading(std::string{"THIS PC"}));
+  kids.push_back(nav_heading(az::msg::ui::nav::this_pc()));
   for (char drive = 'C'; drive <= 'Z'; ++drive) {
     std::string root;
     root.push_back(drive);
@@ -2156,7 +2260,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     name.append(":");
     kids.push_back(nav_item(state, index++, "folder", name, std::string{},
                             [root, name, &state] {
-                              state.status.set("This PC: " + root);
+                              state.status.set(tr_text(az::msg::ui::nav::drive(root)));
                             }));
   }
 
@@ -2518,16 +2622,16 @@ class EntryDragRow : public au::Row {
     auto *state = state_;
     switch (outcome) {
     case au::SystemDragOutcome::Succeeded:
-      state->status.set(std::string{"Dragged out to the drop target"});
+      state->status.set(tr_text(az::msg::ui::status::drag_out_ok()));
       break;
     case au::SystemDragOutcome::Cancelled:
-      state->status.set(std::string{"Drag cancelled"});
+      state->status.set(tr_text(az::msg::ui::status::drag_cancelled()));
       break;
     case au::SystemDragOutcome::Rejected:
-      state->status.set(std::string{"The drop target refused the files"});
+      state->status.set(tr_text(az::msg::ui::status::drag_refused()));
       break;
     case au::SystemDragOutcome::Failed:
-      state->status.set(std::string{"Drag failed; see the status log"});
+      state->status.set(tr_text(az::msg::ui::status::drag_failed()));
       break;
     }
   }
@@ -2643,7 +2747,7 @@ void refresh_entries_async(AppState &state) {
       return; // 迟到的旧查询结果直接丢弃
     }
     if (!result) {
-      state.status.set(std::string{"entry search failed"});
+      state.status.set(tr_text(az::msg::ui::status::search_failed()));
       return;
     }
     apply_entry_order(state, result.value());
@@ -2683,12 +2787,12 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
 /// @param path 档案路径（UTF-8）。
 void open_archive(AppState &state, const std::string &path) {
   state.archive.set(path);
-  state.status.set("Reading " + path_name(path) + " ...");
+  state.status.set(tr_text(az::msg::ui::status::reading(path_name(path))));
   auto secret = state.archive_secret;
   auto task = au::async([path, secret]() { return list_archive(path, secret.get()); });
   task.then([&state, path](const au::Result<ArchiveListResult> &outcome) {
     if (!outcome) {
-      state.status.set(path_name(path) + ": cannot read the archive");
+      state.status.set(tr_text(az::msg::ui::status::read_failed(path_name(path))));
       return;
     }
     const ArchiveListResult &listed = outcome.value();
@@ -2702,9 +2806,10 @@ void open_archive(AppState &state, const std::string &path) {
     state.selection_version.set(state.selection_version.get() + 1);
     state.archive_loaded = listed.error.empty();
     if (listed.error.empty()) {
-      state.status.set(std::to_string(holder->size()) + " entries in " + path_name(path));
+      state.status.set(tr_text(az::msg::ui::status::entries(
+        static_cast<std::int64_t>(holder->size()), path_name(path))));
     } else {
-      state.status.set(path_name(path) + ": " + listed.error);
+      state.status.set(tr_text(az::msg::ui::status::list_failed(path_name(path), listed.error)));
     }
     refresh_entries_async(state);
   });
@@ -2715,7 +2820,7 @@ void open_archive(AppState &state, const std::string &path) {
 /// @param paths 拖入的本地路径。
 void handle_dropped_paths(AppState &state, std::vector<std::string> paths) {
   if (paths.empty()) {
-    state.status.set(std::string{"Drop contained no local files"});
+    state.status.set(tr_text(az::msg::ui::status::drop_empty()));
     return;
   }
   if (paths.size() == 1 && looks_like_archive(paths.front())) {
@@ -2733,7 +2838,7 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
   auto *target_state = &state;
   e.files_async([target_state](au::Result<std::vector<std::string>> files) {
     if (!files) {
-      target_state->status.set(std::string{"drop: cannot read the file list"});
+      target_state->status.set(tr_text(az::msg::ui::status::drop_unreadable()));
       return;
     }
     handle_dropped_paths(*target_state, files.value());
@@ -2741,15 +2846,14 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
 }
 
 /// @brief 表头单元：可点击切排序，当前列显示方向。
-[[nodiscard]] auto header_cell(AppState &state, const char *label,
+[[nodiscard]] auto header_cell(AppState &state, au::LocalizedString label,
                                EntryColumn column, float width, bool expand,
                                au::TextAlign align = au::TextAlign::Left)
     -> au::Node {
   au::Text cell;
-  const std::string base{label};
-  cell.set_content(au::computed([base, column, sort_column = state.sort_column,
+  cell.set_content(au::computed([label, column, sort_column = state.sort_column,
                                  ascending = state.sort_ascending] {
-    std::string text = base;
+    std::string text = tr_text(label);
     if (sort_column.get() == column) {
       text += ascending.get() ? " ^" : " v";
     }
@@ -2866,12 +2970,12 @@ class EntryList : public au::LazyList {
   auto blank = au::Row({});
   blank.set_modifier(au::Modifier{}.width(24.0F));
   auto header = au::Row({
-      header_cell(state, "Name", EntryColumn::Name, 0.0F, true),
-      header_cell(state, "Size", EntryColumn::Size, 92.0F, false,
+      header_cell(state, az::msg::ui::list::name(), EntryColumn::Name, 0.0F, true),
+      header_cell(state, az::msg::ui::list::size(), EntryColumn::Size, 92.0F, false,
                   au::TextAlign::Right),
-      header_cell(state, "Packed", EntryColumn::Packed, 92.0F, false,
+      header_cell(state, az::msg::ui::list::packed(), EntryColumn::Packed, 92.0F, false,
                   au::TextAlign::Right),
-      header_cell(state, "Modified", EntryColumn::Modified, 104.0F, false),
+      header_cell(state, az::msg::ui::list::modified(), EntryColumn::Modified, 104.0F, false),
       au::Node{std::move(blank)},
   });
   header.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
@@ -2887,16 +2991,15 @@ class EntryList : public au::LazyList {
       au::Text(au::TextProps()
                    .set_content(au::computed([count = state.visible_entries,
                                               bytes = state.visible_bytes] {
-                     char text[96];
-                     std::snprintf(text, sizeof(text), "%d items  -  %s in total",
-                                   count.get(), format_bytes(bytes.get()).c_str());
-                     return au::LocalizedString{text};
+                     return tr_now(az::msg::ui::list::footer(
+                         static_cast<std::int64_t>(count.get()),
+                         format_bytes(bytes.get())));
                    }))
                    .set_font_size(12.0F)
                    .set_color(variant_color(state)));
   auto footer_hint =
       au::Text(au::TextProps()
-                   .set_content(std::string{"Drag a row out to extract it"})
+                   .set_content(az::msg::ui::list::drag_hint())
                    .set_font_size(12.0F)
                    .set_color(variant_color(state)));
   auto footer_row = au::Row({au::Node{std::move(footer_count)},
@@ -2917,8 +3020,8 @@ class EntryList : public au::LazyList {
                                    }
                                    return au::LocalizedString{
                                        archive.get().empty()
-                                           ? "No archive open - drop files here to compress, or drop an archive to browse it."
-                                           : "No entries match the current filter."};
+                                           ? az::msg::ui::list::empty_open()
+                                           : az::msg::ui::list::empty_filter()};
                                  }))
                                  .set_font_size(13.0F));
   empty_hint.set_text_align(au::TextAlign::Center);
@@ -2951,7 +3054,7 @@ class EntryList : public au::LazyList {
   };
 
   auto heading = au::Text(au::TextProps()
-                              .set_content(std::string{"Details"})
+                              .set_content(az::msg::ui::details::title())
                               .set_font_size(13.0F));
   heading.set_font_weight(au::FontWeight::SemiBold);
 
@@ -2964,7 +3067,7 @@ class EntryList : public au::LazyList {
     return au::Node{std::move(row)};
   };
   auto preview_body = au::Column({centered(icon_node("image", 32.0F)),
-                                  centered(label_node(std::string{"No preview"}, 11.0F))});
+                                  centered(label_node(az::msg::ui::details::no_preview(), 11.0F))});
 
   preview_body.set_gap(8.0F);
   preview_body.set_main_axis_size(au::MainAxisSize::Min);
@@ -2985,7 +3088,7 @@ class EntryList : public au::LazyList {
                                return au::LocalizedString{entry->name};
                              }
                              return au::LocalizedString{archive.get().empty()
-                                                            ? "No archive open"
+                                                            ? az::msg::ui::details::no_archive()
                                                             : path_name(archive.get())};
                            }))
                            .set_font_size(13.0F));
@@ -2993,7 +3096,7 @@ class EntryList : public au::LazyList {
   name.set_overflow(au::TextOverflow::Ellipsis);
   name.set_max_lines(2);
 
-  const auto kv = [](std::string key,
+  const auto kv = [](au::LocalizedString key,
                      au::ReadOnlyState<au::LocalizedString> value) -> au::Node {
     auto key_text = au::Text(au::TextProps()
                                  .set_content(std::move(key))
@@ -3018,7 +3121,8 @@ class EntryList : public au::LazyList {
       (void)version.get();
       if (const EntryInfo *entry = selected()) {
         if (!formatter) {
-          return au::LocalizedString{entry->directory ? "Folder" : "File"};
+          return entry->directory ? az::msg::ui::details::type_folder()
+                                  : az::msg::ui::details::type_file();
         }
         return au::LocalizedString{formatter(*entry)};
       }
@@ -3027,7 +3131,7 @@ class EntryList : public au::LazyList {
         return au::LocalizedString{"--"};
       }
       if (!archive_formatter) {
-        return au::LocalizedString{"Archive"};
+        return az::msg::ui::details::type_archive();
       }
       return au::LocalizedString{archive_formatter(archive.get())};
     });
@@ -3051,28 +3155,31 @@ class EntryList : public au::LazyList {
     return format_modified(static_cast<std::int64_t>(epoch));
   };
 
-  auto encrypted = kv("Encrypted", au::computed([version = state.selection_version,
-                                                 selected] {
+  auto encrypted = kv(az::msg::ui::details::encrypted(),
+                      au::computed([version = state.selection_version, selected] {
     (void)version.get();
     const EntryInfo *entry = selected();
-    return au::LocalizedString{entry != nullptr && entry->encrypted ? "Yes" : "No"};
+    return entry != nullptr && entry->encrypted ? az::msg::ui::details::yes()
+                                                : az::msg::ui::details::no();
   }));
 
   auto column = au::Column({au::Node{std::move(heading)},
                             au::Node{std::move(preview)},
                             au::Node{std::move(name)},
-                            kv("Size", value_for(format_size, archive_size)),
-                            kv("Packed",
+                            kv(az::msg::ui::details::size(),
+                               value_for(format_size, archive_size)),
+                            kv(az::msg::ui::details::packed(),
                                value_for(format_packed,
                                          [](const std::string &) {
                                            return std::string{"--"};
                                          })),
-                            kv("Modified",
+                            kv(az::msg::ui::details::modified(),
                                value_for([](const EntryInfo &entry) {
                                  return format_modified(entry.modified);
                                },
                                          archive_modified)),
-                            kv("Type", value_for(nullptr, nullptr)),
+                            kv(az::msg::ui::details::type(),
+                               value_for(nullptr, nullptr)),
                             std::move(encrypted)});
   column.set_gap(10.0F);
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
@@ -3118,7 +3225,7 @@ class EntryList : public au::LazyList {
 
   auto pause = au::Button(au::ButtonProps().set_label(
       au::computed([paused = row.paused]() -> au::LocalizedString {
-        return paused.get() ? "Resume" : "Pause";
+        return paused.get() ? az::msg::ui::dock::resume() : az::msg::ui::dock::pause();
       })));
   pause.set_on_click([&state, &row] { task_toggle_pause(state, row.entry_id); });
   pause.set_modifier(au::Modifier{}.width(64.0F).height(28.0F));
@@ -3151,33 +3258,24 @@ class EntryList : public au::LazyList {
       au::TextProps()
           .set_content(au::computed([active = state.tasks.active,
                                      queued = state.tasks.queued] {
-            return au::LocalizedString{
-                "Task dock  [" + std::to_string(active.get()) + "/10 active, " +
-                std::to_string(queued.get()) + " queued]"};
+            return tr_now(az::msg::ui::dock::title(
+                std::to_string(active.get()), std::to_string(queued.get())));
           }))
           .set_font_size(12.0F));
 
-  auto expand = au::Button(std::string{"Expand"});
+  auto expand = text_button(az::msg::ui::dock::expand());
   expand.set_on_click([&state] {
-    auto *dialog = state.tasks.dialog;
-    auto *root = state.tasks.full_scene_root;
     state.tasks.expanded.set(true);
     apply_task_dock_layout(state);
-    // aurora-issue: AI-008 —— Dialog 开合不能在按钮回调栈里同步做。
-    au::detail::post_to_main([dialog, root] {
-      if (dialog != nullptr) {
-        dialog->show();
-      }
-      if (root != nullptr) {
-        root->invalidate_subtree_caches();
-        root->mark_needs_layout();
-      }
-    });
+    // Dialog 自行压宿主权威焦点作用域（AI-010 已由 aurora 0444f773 修复）。
+    if (auto *dialog = state.tasks.dialog; dialog != nullptr) {
+      dialog->show();
+    }
   });
   auto expand_node = au::Node{std::move(expand)};
   expand_node.widget().set_modifier(au::Modifier{}.height(28.0F).width(76.0F));
 
-  auto clear = au::Button(std::string{"Clear done"});
+  auto clear = text_button(az::msg::ui::tasks::clear_done());
   clear.set_on_click([&state] { clear_finished_tasks(state); });
   clear.set_modifier(au::Modifier{}.height(28.0F).width(88.0F));
   auto clear_node = au::Node{std::move(clear)};
@@ -3215,29 +3313,21 @@ class EntryList : public au::LazyList {
 /// @return Window content node.
 [[nodiscard]] auto build_task_center(AppState &state) -> au::Node {
   auto title = au::Text(
-      au::TextProps().set_content(std::string{"Task center"}).set_font_size(16.0F));
+      au::TextProps().set_content(az::msg::ui::tasks::title()).set_font_size(16.0F));
   auto count = au::Text(
       au::TextProps()
           .set_content(au::computed([submitted = state.tasks.submitted] {
-            return au::LocalizedString{"Today · " +
-                                       std::to_string(submitted.get()) + " items"};
+            return tr_now(az::msg::ui::tasks::today(std::to_string(submitted.get())));
           }))
           .set_font_size(12.0F));
   auto close = au::Button(std::string{"X"});
   close.set_modifier(au::Modifier{}.width(32.0F).height(28.0F));
   close.set_on_click([&state] {
-    auto *dialog = state.tasks.dialog;
-    auto *root = state.tasks.full_scene_root;
     state.tasks.expanded.set(false);
-    au::detail::post_to_main([dialog, root] {
-      if (dialog != nullptr) {
-        dialog->close();
-      }
-      if (root != nullptr) {
-        root->invalidate_subtree_caches();
-        root->mark_needs_layout();
-      }
-    });
+    // Dialog 自行解析宿主权威 FocusManager（AI-010 已由 aurora 0444f773 修复）。
+    if (auto *dialog = state.tasks.dialog; dialog != nullptr) {
+      dialog->close();
+    }
   });
   auto title_row = au::Row({au::Node{std::move(title)}, au::Node{au::Spacer()},
                             au::Node{std::move(count)},
@@ -3246,15 +3336,15 @@ class EntryList : public au::LazyList {
   title_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   title_row.set_modifier(au::Modifier{}.height(38.0F));
 
-  auto cancel_all = au::Button(std::string{"Cancel all"});
+  auto cancel_all = text_button(az::msg::ui::tasks::cancel_all());
   cancel_all.set_modifier(au::Modifier{}.height(28.0F).width(96.0F));
   cancel_all.set_on_click([&state] { cancel_all_tasks(state); });
-  auto clear = au::Button(std::string{"Clear done"});
+  auto clear = text_button(az::msg::ui::tasks::clear_done());
   clear.set_modifier(au::Modifier{}.height(28.0F).width(96.0F));
   clear.set_on_click([&state] { clear_finished_tasks(state); });
   auto tools = au::Row({au::Node{au::Text(
                             au::TextProps()
-                                .set_content(std::string{"All tasks"})
+                                .set_content(az::msg::ui::tasks::all())
                                 .set_font_size(12.0F))},
                         au::Node{au::Spacer()}, au::Node{std::move(cancel_all)},
                         au::Node{std::move(clear)}});
@@ -3297,11 +3387,9 @@ class EntryList : public au::LazyList {
                          bytes += (*state.entries)[index].size;
                        }
                      }
-                     char text[96];
-                     std::snprintf(text, sizeof(text), "%zu selected - %s",
-                                   state.selection.size(),
-                                   format_bytes(bytes).c_str());
-                     return au::LocalizedString{text};
+                     return tr_now(az::msg::ui::status::selected(
+                         std::to_string(state.selection.size()),
+                         format_bytes(bytes)));
                    }))
                    .set_font_size(11.0F));
 
@@ -3313,10 +3401,11 @@ class EntryList : public au::LazyList {
         archive.empty() ? fs::current_path(ec) : az::io::to_path(archive).parent_path();
     const fs::space_info space = fs::space(target, ec);
     if (!ec) {
-      disk = format_bytes(space.available) + " free";
+      disk = tr_text(az::msg::ui::status::free(format_bytes(space.available)));
     }
   }
   auto disk_text = au::Text(au::TextProps().set_content(disk).set_font_size(11.0F));
+  // UTF-8 是编码标识，不是句子，保持字面量。
   auto encoding =
       au::Text(au::TextProps().set_content(std::string{"UTF-8"}).set_font_size(11.0F));
   auto bar = bar_node({status_label(state), flexible_gap(),
@@ -3330,37 +3419,24 @@ class EntryList : public au::LazyList {
 /// real choices: cancel tasks and close, or stay).
 [[nodiscard]] auto build_close_confirm(AppState &state) -> au::Node {
   auto title = au::Text(au::TextProps()
-                            .set_content(std::string{"Tasks are still running"})
+                            .set_content(az::msg::ui::close::title())
                             .set_font_size(16.0F));
   auto body = au::Text(au::TextProps()
-                           .set_content(std::string{
-                               "Closing now would lose their progress. Cancel "
-                               "the running and queued tasks, then close?"})
+                           .set_content(az::msg::ui::close::body())
                            .set_font_size(12.0F));
-  auto cancel = au::Button(std::string{"Cancel tasks & close"});
+  auto cancel = text_button(az::msg::ui::close::confirm());
   cancel.set_on_click([&state] {
     state.close_when_idle = true;
     cancel_all_tasks(state);
+    // Dialog 自行解析宿主权威 FocusManager（AI-010 已由 aurora 0444f773 修复）。
     if (auto *dialog = state.close_dialog; dialog != nullptr) {
-      au::detail::post_to_main([dialog, root = state.close_scene_root] {
-        dialog->close();
-        if (root != nullptr) {
-          root->invalidate_subtree_caches();
-          root->mark_needs_layout();
-        }
-      });
+      dialog->close();
     }
   });
-  auto stay = au::Button(std::string{"Stay"});
+  auto stay = text_button(az::msg::ui::close::stay());
   stay.set_on_click([&state] {
     if (auto *dialog = state.close_dialog; dialog != nullptr) {
-      au::detail::post_to_main([dialog, root = state.close_scene_root] {
-        dialog->close();
-        if (root != nullptr) {
-          root->invalidate_subtree_caches();
-          root->mark_needs_layout();
-        }
-      });
+      dialog->close();
     }
   });
   auto buttons = au::Row({au::Node{au::Spacer()}, au::Node{std::move(stay)},
@@ -3381,17 +3457,17 @@ class EntryList : public au::LazyList {
 /// @brief Unix seconds -> local `YYYY-MM-DD` for the conflict comparison.
 [[nodiscard]] auto format_mtime(std::uint64_t seconds) -> std::string {
   if (seconds == 0) {
-    return "unknown time";
+    return tr_text(az::msg::ui::tasks::unknown_time());
   }
   std::time_t stamp = static_cast<std::time_t>(seconds);
   std::tm local{};
 #ifdef _WIN32
   if (localtime_s(&local, &stamp) != 0) {
-    return "unknown time";
+    return tr_text(az::msg::ui::tasks::unknown_time());
   }
 #else
   if (localtime_r(&stamp, &local) == nullptr) {
-    return "unknown time";
+    return tr_text(az::msg::ui::tasks::unknown_time());
   }
 #endif
   char text[16] = {};
@@ -3400,10 +3476,11 @@ class EntryList : public au::LazyList {
 }
 
 /// @brief Small comparison card for one side of a name conflict.
-[[nodiscard]] auto conflict_card(const std::string &heading, const std::string &name,
-                                 std::uint64_t mtime, const std::string &relative)
-    -> au::Node {
-  auto title = au::Text(au::TextProps().set_content(heading).set_font_size(11.0F));
+[[nodiscard]] auto conflict_card(au::LocalizedString heading,
+                                 const std::string &name, std::uint64_t mtime,
+                                 const std::string &relative) -> au::Node {
+  auto title = au::Text(
+      au::TextProps().set_content(std::move(heading)).set_font_size(11.0F));
   auto file = au::Text(au::TextProps().set_content(name).set_font_size(13.0F));
   auto meta = au::Text(au::TextProps()
                            .set_content(format_mtime(mtime) + " · " + relative)
@@ -3428,21 +3505,24 @@ void close_prompt_dialog(AppState &state);
 
 /// @brief Reverse-prompt content, rebuilt for every Needs* event.
 [[nodiscard]] auto build_prompt_content(AppState &state) -> au::Node {
+  gui_trace("build_prompt_content:enter");
   auto &prompt = state.prompts;
   const PromptNotice &notice = prompt.current;
 
-  auto title = au::Text(au::TextProps()
-                            .set_content(std::string{notice.kind == AZ_EVENT_NEEDS_PASSWORD
-                                                         ? "Input password"
-                                                         : "File already exists"})
-                            .set_font_size(16.0F));
+  auto title = au::Text(
+      au::TextProps()
+          .set_content(notice.kind == AZ_EVENT_NEEDS_PASSWORD
+                           ? az::msg::ui::prompt::input_password()
+                           : az::msg::ui::prompt::file_exists())
+          .set_font_size(16.0F));
   auto file_name = au::Text(
       au::TextProps().set_content(path_name(notice.item)).set_font_size(13.0F));
-  auto detail = au::Text(au::TextProps()
-                             .set_content(notice.kind == AZ_EVENT_NEEDS_PASSWORD
-                                              ? notice.message
-                                              : std::string{"1 name conflict"})
-                             .set_font_size(11.0F));
+  auto detail = au::Text(
+      au::TextProps()
+          .set_content(notice.kind == AZ_EVENT_NEEDS_PASSWORD
+                           ? au::LocalizedString{notice.message}
+                           : az::msg::ui::prompt::conflict_count(1))
+          .set_font_size(11.0F));
 
   std::vector<au::Node> children;
   children.push_back(au::Node{std::move(title)});
@@ -3462,7 +3542,7 @@ void close_prompt_dialog(AppState &state);
     remember.set_modifier(au::Modifier{}.width(20.0F).height(20.0F));
     auto remember_label = au::Text(
         au::TextProps()
-            .set_content(std::string{"Remember for this session (memory only)"})
+            .set_content(az::msg::ui::prompt::remember_session())
             .set_font_size(12.0F));
     auto remember_row =
         au::Row({au::Node{std::move(remember)}, au::Node{std::move(remember_label)}});
@@ -3470,8 +3550,7 @@ void close_prompt_dialog(AppState &state);
     remember_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
     auto security = au::Text(
         au::TextProps()
-            .set_content(std::string{
-                "Passwords never enter logs, task snapshots or crash dumps (I-4)."})
+            .set_content(az::msg::ui::prompt::security_note())
             .set_font_size(11.0F));
     auto error = au::Text(au::TextProps()
                               .set_content(au::computed([&prompt] {
@@ -3489,22 +3568,28 @@ void close_prompt_dialog(AppState &state);
                                .set_soft_wrap(true)
                                .set_max_lines(2)
                                .set_overflow(au::TextOverflow::Ellipsis));
-    auto newer = notice.existing_mtime >= notice.entry_mtime ? "newer" : "older";
-    auto extracted_newer =
-        notice.entry_mtime >= notice.existing_mtime ? "newer" : "older";
+    auto newer = tr_text(notice.existing_mtime >= notice.entry_mtime
+                             ? az::msg::ui::prompt::newer()
+                             : az::msg::ui::prompt::older());
+    auto extracted_newer = tr_text(notice.entry_mtime >= notice.existing_mtime
+                                       ? az::msg::ui::prompt::newer()
+                                       : az::msg::ui::prompt::older());
     auto cards = au::Row(
-        {conflict_card("Current file", path_name(notice.item),
+        {conflict_card(az::msg::ui::prompt::current_file(), path_name(notice.item),
                        notice.existing_mtime, newer),
          au::Node{au::Text(au::TextProps()
-                               .set_content(std::string{"vs"})
+                               .set_content(az::msg::ui::prompt::vs())
                                .set_font_size(11.0F))},
-         conflict_card("From archive", path_name(notice.item),
+         conflict_card(az::msg::ui::prompt::from_archive(), path_name(notice.item),
                        notice.entry_mtime, extracted_newer)});
     cards.set_gap(10.0F);
     cards.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    // `RadioGroup` 只收 `std::string`（AI-018），故先把四条词条解析成当前区域文本。
     auto choices = au::RadioGroup(
-        {"Keep the newer file", "Replace the existing file",
-         "Keep the existing file (skip this entry)", "Rename to keep both"},
+        {tr_text(az::msg::ui::prompt::keep_newer()),
+         tr_text(az::msg::ui::prompt::replace_existing()),
+         tr_text(az::msg::ui::prompt::skip_existing()),
+         tr_text(az::msg::ui::prompt::rename_both())},
         prompt.overwrite_choice.get(), false);
     choices.set_on_change(
         [&prompt](int index) { prompt.overwrite_choice.set(index); });
@@ -3516,7 +3601,7 @@ void close_prompt_dialog(AppState &state);
     apply.set_modifier(au::Modifier{}.width(20.0F).height(20.0F));
     auto apply_label = au::Text(
         au::TextProps()
-            .set_content(std::string{"Apply to all remaining conflicts"})
+            .set_content(az::msg::ui::prompt::conflict_apply_all())
             .set_font_size(12.0F));
     auto apply_row =
         au::Row({au::Node{std::move(apply)}, au::Node{std::move(apply_label)}});
@@ -3534,10 +3619,11 @@ void close_prompt_dialog(AppState &state);
     children.push_back(au::Node{std::move(error)});
   }
 
-  auto cancel = au::Button(std::string{"Cancel task"});
+  auto cancel = text_button(az::msg::ui::prompt::cancel_task());
   cancel.set_on_click([&state] { cancel_prompt_task(state); });
-  auto confirm = au::Button(
-      std::string{notice.kind == AZ_EVENT_NEEDS_PASSWORD ? "OK" : "Continue"});
+  auto confirm = au::Button(au::ButtonProps().set_label(
+      notice.kind == AZ_EVENT_NEEDS_PASSWORD ? az::msg::ui::common::ok()
+                                             : az::msg::ui::common::proceed()));
   confirm.set_on_click([&state] {
     if (state.prompts.current.kind == AZ_EVENT_NEEDS_PASSWORD) {
       submit_prompt_password(state);
@@ -3562,34 +3648,25 @@ void close_prompt_dialog(AppState &state);
       au::Modifier{}.width(480.0F).height(notice.kind == AZ_EVENT_NEEDS_PASSWORD
                                                   ? 400.0F
                                                   : 680.0F));
+  gui_trace("build_prompt_content:return");
   return au::Node{std::move(panel)};
 }
 
 /// @brief Close the prompt dialog without answering (main thread).
 void close_prompt_dialog(AppState &state) {
   auto *dialog = state.prompts.dialog;
-  auto *root = state.prompts.scene_root;
   if (dialog == nullptr || state.prompts.closing) {
     return;
   }
   state.prompts.closing = true;
-  // aurora-issue: AI-008 —— Dialog 开合不能在按钮回调栈里同步做。
-  au::detail::post_to_main([&state, dialog, root] {
-    if (state.app != nullptr) {
-      state.app->focus().pop_scope();
-    }
-    dialog->close();
-    state.prompts.active = false;
-    state.prompts.closing = false;
-    state.prompts.focus_target = nullptr;
-    state.prompts.current = PromptNotice{};
-    state.prompts.password.set(std::string{});
-    state.prompts.error.set(std::string{});
-    if (root != nullptr) {
-      root->invalidate_subtree_caches();
-      root->mark_needs_layout();
-    }
-  });
+  // Dialog 只弹自己压过的那一帧焦点作用域（AI-010 已由 aurora 0444f773 修复）。
+  dialog->close();
+  state.prompts.active = false;
+  state.prompts.closing = false;
+  state.prompts.focus_target = nullptr;
+  state.prompts.current = PromptNotice{};
+  state.prompts.password.set(std::string{});
+  state.prompts.error.set(std::string{});
 }
 
 /// @brief Answer the parked password prompt (main thread).
@@ -3597,7 +3674,7 @@ void submit_prompt_password(AppState &state) {
   auto &prompt = state.prompts;
   const std::string &text = prompt.password.get();
   if (text.empty()) {
-    prompt.error.set(std::string{"Password cannot be empty."});
+    prompt.error.set(tr_text(az::msg::ui::prompt::password_empty()));
     return;
   }
   if (!prompt.active) {
@@ -3671,6 +3748,7 @@ void cancel_prompt_task(AppState &state) {
 
 /// @brief Open one prompt in the reverse-interaction dialog (main thread).
 void open_prompt_dialog(AppState &state, PromptNotice notice) {
+  gui_trace("open_prompt:enter");
   auto &prompt = state.prompts;
   prompt.active = true;
   prompt.closing = false;
@@ -3681,40 +3759,35 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
   prompt.overwrite_choice.set(0);
   prompt.apply_to_all.set(true);
   auto *dialog = prompt.dialog;
-  auto *root = prompt.scene_root;
   if (dialog == nullptr) {
     prompt.active = false;
     return;
   }
-  // 内容按事件重建；show() 与换内容同批执行，避免焦点作用域与旧控件树错位。
-  au::detail::post_to_main([&state, dialog, root] {
-    // Dialog 的 show/close 只认派发栈里的 FocusManager；主队列回调不在派发栈内，
-    // 直接压/弹窗口宿主的真实焦点管理器，否则 Tab 与输入会留在工具栏（AI-010）。
-    dialog->set_content(build_prompt_content(state));
-    if (state.app != nullptr) {
-      state.app->focus().push_scope(dialog);
-    }
-    dialog->show();
-    if (state.app != nullptr && state.prompts.focus_target != nullptr) {
-      auto *target = state.prompts.focus_target;
-      const std::uint64_t prompt_id = state.prompts.current.prompt;
-      // 新内容还没有布局，立即 set_focus 会被可见性/命中判定拒绝；等一帧后再聚焦。
-      state.app->scheduler().set_timeout(std::chrono::milliseconds{80}, [&state, target, prompt_id] {
-        if (state.prompts.active && state.prompts.current.prompt == prompt_id &&
-            target != nullptr) {
-          state.app->focus().set_focus(target);
-        }
-      });
-    }
-    if (root != nullptr) {
-      root->invalidate_subtree_caches();
-      root->mark_needs_layout();
-    }
-  });
+  // 内容按事件重建；show() 与换内容同批执行。Dialog 自行压宿主权威焦点作用域，
+  // 栈内外现在是同一份栈（AI-010 已由 aurora 0444f773 修复）。
+  gui_trace("open_prompt:before_content");
+  auto content = build_prompt_content(state);
+  gui_trace("open_prompt:after_content");
+  dialog->set_content(std::move(content));
+  gui_trace("open_prompt:after_set_content");
+  dialog->show();
+  gui_trace("open_prompt:after_show");
+  if (state.app != nullptr && prompt.focus_target != nullptr) {
+    auto *target = prompt.focus_target;
+    const std::uint64_t prompt_id = prompt.current.prompt;
+    // 新内容还没有布局，立即 set_focus 会被可见性/命中判定拒绝；等一帧后再聚焦。
+    state.app->scheduler().set_timeout(std::chrono::milliseconds{80}, [&state, target, prompt_id] {
+      if (state.prompts.active && state.prompts.current.prompt == prompt_id &&
+          target != nullptr) {
+        state.app->focus().set_focus(target);
+      }
+    });
+  }
 }
 
 /// @brief Drain Needs* events and drive the single prompt dialog.
 void refresh_prompts(AppState &state) {
+  gui_trace("refresh_prompts:enter");
   auto &prompt = state.prompts;
   std::vector<PromptNotice> fresh;
   for (const auto &entry : state.tasks.entries) {
@@ -3722,6 +3795,7 @@ void refresh_prompts(AppState &state) {
       entry->sink->take_prompts(fresh);
     }
   }
+  gui_trace("refresh_prompts:after_drain");
   for (auto &notice : fresh) {
     const bool duplicate =
         std::any_of(prompt.backlog.begin(), prompt.backlog.end(),
@@ -3733,8 +3807,10 @@ void refresh_prompts(AppState &state) {
       prompt.backlog.push_back(std::move(notice));
     }
   }
+  gui_trace("refresh_prompts:after_dedupe");
 
   if (prompt.active) {
+    gui_trace("refresh_prompts:active");
     auto entry = find_task(state.tasks, prompt.current.task_id);
     if (entry == nullptr || entry->handle == nullptr ||
         task_terminal(entry->phase)) {
@@ -3745,6 +3821,7 @@ void refresh_prompts(AppState &state) {
   if (prompt.backlog.empty()) {
     return;
   }
+  gui_trace("refresh_prompts:take_backlog");
 
   auto notice = std::move(prompt.backlog.front());
   prompt.backlog.erase(prompt.backlog.begin());
@@ -3773,6 +3850,7 @@ void refresh_prompts(AppState &state) {
     return;
   }
   open_prompt_dialog(state, std::move(notice));
+  gui_trace("refresh_prompts:after_open");
 }
 
 /// @brief Build the current widget tree.
@@ -3811,7 +3889,6 @@ void refresh_prompts(AppState &state) {
   auto task_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.tasks.dialog = task_dialog.get();
-  state.tasks.full_scene_root = host.get();
   task_dialog->set_content(build_task_center(state));
   (void)host->add_overlay(au::Node{task_dialog});
   auto close_dialog =
@@ -3822,12 +3899,9 @@ void refresh_prompts(AppState &state) {
   auto prompt_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.prompts.dialog = prompt_dialog.get();
-  state.prompts.scene_root = host.get();
   prompt_dialog->set_content(au::Node{au::Text(std::string{})});
   (void)host->add_overlay(au::Node{prompt_dialog});
   host->set_modifier(au::Modifier{}.expand());
-  state.wizard.scene_root = host.get();
-  state.close_scene_root = host.get();
   apply_task_dock_layout(state);
   if (std::getenv("AURORAZIP_GUI_WIZARD_OPEN") != nullptr) {
     // 手工验收入口：AURORAZIP_GUI_WIZARD_OPEN=1 直接打开向导，
@@ -3837,13 +3911,7 @@ void refresh_prompts(AppState &state) {
       const int step = std::atoi(raw);
       state.wizard.step.set(std::clamp(step, 0, 3));
     }
-    auto *dialog_ptr = state.wizard.dialog;
-    auto *root_ptr = host.get();
-    dialog_ptr->show();
-    root_ptr->invalidate_subtree_caches();
-    root_ptr->mark_needs_layout();
-    (void)dialog_ptr;
-    (void)root_ptr;
+    state.wizard.dialog->show();
   }
   return au::Node{host};
 }
@@ -3923,6 +3991,7 @@ void refresh_prompts(AppState &state) {
 /// @param argv Argument vector.
 /// @return Process exit code.
 auto main(int argc, char **argv) -> int {
+  azgui::gui_trace("main:enter");
   const std::vector<std::string> arguments = azgui::utf8_arguments(argc, argv);
   const std::string executable_path = arguments.front();
 
@@ -3938,6 +4007,11 @@ auto main(int argc, char **argv) -> int {
   if (outcome && outcome.value() == au::SingleInstanceOutcome::Forwarded) {
     return 0;
   }
+
+  // 本地化：先钉区域（OS 语言 → 支持档，`AURORAZIP_GUI_LOCALE` 可覆盖），
+  // 再载入 AUM1 词表；状态栏初值等启动期文案依赖它，故必须早于 `AppState`。
+  azgui::g_ui_locale = azgui::app_locale();
+  (void)azgui::initialize_i18n();
 
   azgui::AppState state;
 
@@ -3957,10 +4031,11 @@ auto main(int argc, char **argv) -> int {
   }
   auto main_window = std::move(window.value());
   main_window->set_theme_style(azgui::pinned_theme_style());
+  // 窗口语言与词表区域保持一致：标题栏、系统级文本都按同一档走。
+  main_window->set_locale(azgui::g_ui_locale);
 
   auto themed = au::ThemeProvider{theme, azgui::build_root(state)};
   au::Node root{std::move(themed)};
-  state.scene_root = &root.widget();
 
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
   state.app = &app;
@@ -3994,29 +4069,21 @@ auto main(int argc, char **argv) -> int {
   // 转交来的 URI/JobSpec 目前只落到状态行；真正的导入/解包路由在 T6.2。
   au::SingleInstance::instance().set_on_uri_received(
       [&state](std::string_view uri) {
-        state.status.set(std::string{"Forwarded request: "} + std::string{uri});
+        state.status.set(azgui::tr_text(az::msg::ui::status::forwarded(std::string{uri})));
       });
 
   // 关窗闸门：无运行中任务直接放行；有任务时撤销关闭并抬出两选一确认
-  // （取消任务并退出 / 留在窗口）。开合按 AI-008 投递到下一帧。
+  // （取消任务并退出 / 留在窗口）。Dialog 自行解析宿主权威焦点作用域（AI-010）。
   app.set_on_close_requested(
       [&state](au::WindowId id, au::CloseRequestSource) -> bool {
         if (!state.task_running) {
           return true;
         }
         state.close_window_id = id;
-        state.status.set(std::string{"Tasks are running. Confirm before exit."});
-        auto *dialog = state.close_dialog;
-        auto *root = state.close_scene_root;
-        au::detail::post_to_main([dialog, root] {
-          if (dialog != nullptr) {
-            dialog->show();
-          }
-          if (root != nullptr) {
-            root->invalidate_subtree_caches();
-            root->mark_needs_layout();
-          }
-        });
+        state.status.set(azgui::tr_text(az::msg::ui::status::close_pending()));
+        if (auto *dialog = state.close_dialog; dialog != nullptr) {
+          dialog->show();
+        }
         return false;
       });
 

@@ -31,25 +31,28 @@ void test_validation() {
   expect(azgui::validate_wizard(values).ok(), "a complete form passes");
 
   values.archive = "D:/out/photos-2026.7z";
-  expect(!azgui::validate_wizard(values).archive.empty(),
+  expect(azgui::validate_wizard(values).archive ==
+             azgui::WizardErrorCode::ArchiveExtension,
          "extension must match the selected container");
 
   values = make_valid();
   values.inputs.clear();
-  expect(azgui::validate_wizard(values).inputs == "select at least one input",
+  expect(azgui::validate_wizard(values).inputs ==
+             azgui::WizardErrorCode::InputsRequired,
          "empty input set is rejected");
 
   values = make_valid();
   values.encrypt = true;
   values.password = "secret";
   values.confirm = "secret2";
-  expect(azgui::validate_wizard(values).password == "passwords do not match",
+  expect(azgui::validate_wizard(values).password ==
+             azgui::WizardErrorCode::PasswordMismatch,
          "password confirmation must match");
 
   values.confirm = "secret";
   values.encrypt_names = true;
   expect(azgui::validate_wizard(values).password ==
-             "header encryption requires the 7z format",
+             azgui::WizardErrorCode::HeaderNeeds7z,
          "zip cannot encrypt names");
 
   values.format = azgui::WizardFormat::SevenZip;
@@ -62,24 +65,26 @@ void test_validation() {
 
   values.volume = "large";
   expect(azgui::validate_wizard(values).volume ==
-             "volume size must look like 700m or 4g",
+             azgui::WizardErrorCode::VolumeFormat,
          "non-numeric volume is rejected");
 
   values.threads = 300;
   expect(azgui::validate_wizard(values).threads ==
-             "threads must be between 0 and 256",
+             azgui::WizardErrorCode::ThreadsRange,
          "thread count upper bound");
 
   values = make_valid();
   values.dict = "16m";
   expect(azgui::validate_wizard(values).ok(), "16m dictionary is accepted");
   values.dict = "32k";
-  expect(!azgui::validate_wizard(values).dict.empty(),
+  expect(azgui::validate_wizard(values).dict ==
+             azgui::WizardErrorCode::DictRange,
          "dictionary below 64 KiB is rejected");
 
   values = make_valid();
   values.level = 10;
-  expect(!azgui::validate_wizard(values).level.empty(),
+  expect(azgui::validate_wizard(values).level ==
+             azgui::WizardErrorCode::LevelRange,
          "level outside 0..9 is rejected");
 }
 

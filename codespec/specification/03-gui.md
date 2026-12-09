@@ -49,7 +49,7 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 | 状态栏（34dp） | 左：档案名与条目数或错误文案；右：选中摘要（`N selected - X`）、磁盘余量、编码 `UTF-8` |
 | 任务 dock | 圆角 14 卡片，`entries` 为空时整块 `au::Show(false)` 隐藏 |
 
-工具栏与状态栏的排版改用自写 `bar_node()`（`au::Row` + `MainAxisSize::Max`），不复用 `au::ToolBar`/`au::StatusBar`——后者子项无界宽测量且无 flex，右端分组会被推出可视区（`docs/aurora-issues.md` AI-014）。图标为应用侧注册的 SVG 语义集（23 个名），受内置光栅器能力限制只用基本图元、样式逐元素注入、源色纯白（AI-013）。文案全英文：仓库尚无 i18n 词表，按硬规则 11 先保持 ASCII，中文词条待 i18n 设施落地后补齐。
+工具栏与状态栏的排版改用自写 `bar_node()`（`au::Row` + `MainAxisSize::Max`），不复用 `au::ToolBar`/`au::StatusBar`——后者子项无界宽测量且无 flex，右端分组会被推出可视区（`docs/aurora-issues.md` AI-014）。图标为应用侧注册的 SVG 语义集（23 个名），受内置光栅器能力限制只用基本图元、样式逐元素注入、源色纯白（AI-013）。文案全部经 `i18n/*.json` 词表（`az::msg::ui::*`，硬规则 11），表格中的英文写法即词表基准值，中文看 `messages_zh-Hans-CN.json`（详见 §7）。
 
 ## 3 状态层设计
 
@@ -101,7 +101,8 @@ TabBar：常规 / 关联与右键（文件关联候选声明见分册 04 §4；�
 ## 7 无障碍与本地化
 
 - NFR-ACC/FR-GUI-12：全键盘可达（Tab 链+快捷键 `CommandRegistry` 统一注册，`CommandPalette` 可选）；`a11y` 语义经控件 `accessibility` 属性声明名称/角色/状态（aurora 语义树 + UIA 桥）；对比度令牌在 theme roles 层钉 ≥ 4.5:1；200% 缩放走 MediaQuery + 弹性布局（`BreakpointBuilder` 窄档折叠侧栏）。
-- 本地化：文案全部 `MessageId` + `MessageCatalog`（构建期 gen_i18n 编 AUM1 词表，zh-CN/en 随版，zh-TW/ja/ko P1）；语言切换 `LocaleProvider` 重注入即生效（FR-GUI-09）；日期/数字 `format_date/format_number` 按 locale。
+- 本地化（已落地）：词表在 `i18n/messages_en.json`（基准，`id_base 1024`）与 `i18n/messages_zh-Hans-CN.json`；构建期 `aurora_i18n_generate()` 调 `gen_i18n` 产出强类型构造头 `az::msg::ui::*` 与 AUM1 二进制（随 exe 落同目录），运行期 `src/gui/i18n.cpp` 读档、`MessageCatalog::load_binary()` 后按 `Locale` 解析；`Text`/`Button`/`TextInput` 等属性直接收 `LocalizedString`，自绘（`WizardStepRail`）、只收 `std::string` 的控件与瞬时状态文案在调用点 `tr_text()` 就地解析。区域判定：OS 语言 → `zh-Hans-CN` / `en` 两档（`AURORAZIP_GUI_LOCALE` 可强制），启动期钉死，运行期热切换与 `LocaleProvider` 重注入（FR-GUI-09）待 P1；zh-TW/ja/ko 同为 P1。日期/数字的 `format_date/format_number` 尚未按 locale 化（当前 `format_modified` 固定 `YYYY-MM-DD HH:mm`）。
+- 门禁：`check_no_cjk_literals` 扫 `src/**` 的字符串字面量（剥掉注释后），中文只允许出现在 `i18n/*.json` 与文档里（AGENTS.md 规则 11）。
 
 ## 8 其他
 

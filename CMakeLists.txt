@@ -196,13 +196,33 @@ target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(az_gui_model PUBLIC az_core az_api)
 
 if (AZ_BUILD_GUI)
-    add_executable(azgui src/gui/main.cpp src/gui/icons.cpp)
+    add_executable(azgui src/gui/main.cpp src/gui/icons.cpp src/gui/i18n.cpp)
     set_target_properties(azgui PROPERTIES OUTPUT_NAME "aurorazip-gui")
     target_link_libraries(azgui PRIVATE az_api az_aurora_interface az_gui_model)
     if (WIN32)
         target_link_libraries(azgui PRIVATE shell32)
     endif ()
     az_setup_aurora_consumer(azgui)
+
+    # i18n 词表：i18n/*.json（ARB 形态）经 gen_i18n 生成强类型构造函数与 AUM1 二进制，
+    # bin 随可执行文件落同目录（AGENTS.md 规则 11：中文只出现在词条文件里）。
+    # aurora-issue: AI-016 —— aurora 在自身目录作用域设 `AURORA_GEN_I18N_EXE`，
+    # add_subdirectory 的下游看不到它，`aurora_i18n_generate()` 会误报「工具不可用」；
+    # 这里按已导出的 `gen_i18n` 目标补回该变量后再调助手。
+    if (NOT DEFINED AURORA_GEN_I18N_EXE AND TARGET gen_i18n)
+        set(AURORA_GEN_I18N_EXE "$<TARGET_FILE:gen_i18n>")
+    endif ()
+    if (COMMAND aurora_i18n_generate)
+        aurora_i18n_generate(
+                TARGET azgui
+                NAMESPACE az::msg
+                BASE i18n/messages_en.json
+                LOCALES i18n/messages_zh-Hans-CN.json
+                OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/i18n"
+                ID_BASE 1024)
+    else ()
+        message(WARNING "aurora_i18n_generate unavailable; azgui falls back to English literals")
+    endif ()
 endif ()
 
 # ---- 测试骨架 --------------------------------------------------------------
@@ -553,6 +573,9 @@ if (AZ_BUILD_TESTS)
     if (AZ_PYTHON)
         add_test(NAME check_core_layer_boundary
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_core_layer_boundary.py")
+        # i18n gate (AGENTS.md 规则 11): 上屏中文只许出现在 i18n/*.json，`src/**` 不许有 CJK 字面量。
+        add_test(NAME check_no_cjk_literals
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_no_cjk_literals.py")
     endif ()
 endif ()
 

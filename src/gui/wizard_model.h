@@ -6,6 +6,7 @@
 /// 由宿主在提交前装入 `SecureBuffer`（05 §4，不变量 I-4）。
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -42,24 +43,47 @@ struct WizardValues {
   std::vector<std::string> exclude_patterns;
 };
 
-/// @brief 逐字段的校验结果；空串表示该字段通过。
+/// @brief 单条校验失败的原因（区域无关的枚举；界面再映射成词条）。
+enum class WizardErrorCode : std::uint8_t {
+  None = 0,
+  ArchiveRequired,      ///< 输出路径为空
+  ArchiveExtension,     ///< 扩展名与容器不符（`extension` 给出期望后缀）
+  InputsRequired,       ///< 输入集合为空
+  InputsEmpty,          ///< 输入集合里有空路径
+  PasswordRequired,     ///< 开了加密但密码为空
+  PasswordMismatch,     ///< 两次密码不一致
+  HeaderNeeds7z,        ///< 只有 7z 支持加密文件名
+  EncryptionNotEnabled, ///< 未开加密就要加密文件名
+  VolumeFormat,         ///< 分卷大小无法解析
+  ThreadsRange,         ///< 线程数越界
+  DictRange,            ///< 字典大小越界
+  LevelRange,           ///< 压缩级别越界
+};
+
+/// @brief 逐字段的校验结果；`None` 表示该字段通过。
+///
+/// 只给原因码，不含任何上屏文案：界面按 `az::msg::ui::wizard::error_*` 渲染，
+/// 因此本模型仍不依赖 aurora（03-gui.md §7）。
 struct WizardErrors {
-  std::string archive;  ///< 输出路径 / 扩展名不匹配
-  std::string inputs;   ///< 输入集合为空
-  std::string password; ///< 密码为空或两次不一致
-  std::string volume;   ///< 分卷大小格式非法
-  std::string threads;  ///< 线程数非法
-  std::string dict;     ///< 字典大小非法
-  std::string level;    ///< 压缩级别越界
+  WizardErrorCode archive = WizardErrorCode::None;  ///< 输出路径 / 扩展名
+  WizardErrorCode inputs = WizardErrorCode::None;   ///< 输入集合
+  WizardErrorCode password = WizardErrorCode::None; ///< 密码为空或两次不一致
+  WizardErrorCode volume = WizardErrorCode::None;   ///< 分卷大小
+  WizardErrorCode threads = WizardErrorCode::None;  ///< 线程数
+  WizardErrorCode dict = WizardErrorCode::None;     ///< 字典大小
+  WizardErrorCode level = WizardErrorCode::None;    ///< 压缩级别
+  std::string extension; ///< `ArchiveExtension` 时的期望后缀（含点）
 
   /// @brief 是否全部通过。
   [[nodiscard]] auto ok() const -> bool {
-    return archive.empty() && inputs.empty() && password.empty() &&
-           volume.empty() && threads.empty() && dict.empty() && level.empty();
+    return archive == WizardErrorCode::None && inputs == WizardErrorCode::None &&
+           password == WizardErrorCode::None && volume == WizardErrorCode::None &&
+           threads == WizardErrorCode::None && dict == WizardErrorCode::None &&
+           level == WizardErrorCode::None;
   }
 
-  /// @brief 第一条错误（状态行展示用）。
-  [[nodiscard]] auto first() const -> const std::string &;
+  /// @brief 第一条错误原因（按字段顺序）。
+  [[nodiscard]] auto first() const -> WizardErrorCode;
 };
 
 /// @brief 容器格式的稳定 slug（与 `az::format::from_slug` 同拼写）。
