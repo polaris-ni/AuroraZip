@@ -25,7 +25,9 @@
 #include "az/events.h"
 #include "az/exit_map.h"
 #include "az/extract.h"
+#include "az/format/archive.h"
 #include "az/interact.h"
+#include "az/io/archive.h"
 #include "az/jobspec.h"
 #include "az/task.h"
 #include "az/version.h"
@@ -517,6 +519,102 @@ void az_task_free(az_task task) {
         task->worker.join();
     }
     delete task;
+}
+
+az_status az_archive_list(const char *archive_utf8, const char *password_utf8, size_t password_length,
+                          az_entry_cb cb, void *user, az_error_info *err_out) {
+    clear(err_out);
+    if (archive_utf8 == nullptr || *archive_utf8 == '\0') {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "archive path is required"));
+        return AZ_COMMAND_LINE;
+    }
+    std::shared_ptr<az::SecureBuffer> secret;
+    if (password_utf8 != nullptr && password_length != 0) {
+        secret = std::make_shared<az::SecureBuffer>(std::string_view(password_utf8, password_length));
+    }
+    az::engine_init();
+    auto opened = az::io::open_archive(archive_utf8, az::format::Format::Unknown, 0, false, secret.get());
+    if (!opened) {
+        fill(err_out, opened.error());
+        return to_status(az::exit_for(opened.error().code));
+    }
+    auto listed = opened.value().reader->list();
+    if (!listed) {
+        fill(err_out, listed.error());
+        return to_status(az::exit_for(listed.error().code));
+    }
+    if (cb != nullptr) {
+        for (const auto &entry : listed.value()) {
+            az_entry_info record{};
+            record.struct_size = sizeof(az_entry_info);
+            record.name = entry.path.c_str();
+            record.size = entry.size > 0 ? static_cast<uint64_t>(entry.size) : 0;
+            record.packed = entry.packed_size > 0 ? static_cast<uint64_t>(entry.packed_size) : 0;
+            record.modified = static_cast<int64_t>(entry.mtime);
+            switch (entry.kind) {
+            case az::format::EntryKind::Directory:
+                record.kind = AZ_ENTRY_DIRECTORY;
+                break;
+            case az::format::EntryKind::Symlink:
+                record.kind = AZ_ENTRY_SYMLINK;
+                break;
+            case az::format::EntryKind::Other:
+                record.kind = AZ_ENTRY_OTHER;
+                break;
+            case az::format::EntryKind::File:
+            default:
+                record.kind = AZ_ENTRY_FILE;
+                break;
+            }
+            record.encrypted = entry.encrypted ? 1 : 0;
+            cb(&record, user);
+        }
+    }
+    return AZ_OK;
+}
+
+az_status az_archive_extract(const char *archive_utf8, const char *out_dir_utf8, const char *const *entries,
+                             size_t entry_count, const char *password_utf8, size_t password_length,
+                             az_error_info *err_out) {
+    clear(err_out);
+    if (archive_utf8 == nullptr || *archive_utf8 == '\0') {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "archive path is required"));
+        return AZ_COMMAND_LINE;
+    }
+    if (out_dir_utf8 == nullptr || *out_dir_utf8 == '\0') {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "destination directory is required"));
+        return AZ_COMMAND_LINE;
+    }
+    std::shared_ptr<az::SecureBuffer> secret;
+    if (password_utf8 != nullptr && password_length != 0) {
+        secret = std::make_shared<az::SecureBuffer>(std::string_view(password_utf8, password_length));
+    }
+    az::engine_init();
+    az::extract::Request request;
+    request.archive = archive_utf8;
+    request.options.mode = az::extract::Mode::Here;
+    request.options.policy = az::extract::Policy::Overwrite;
+    request.options.out_dir = out_dir_utf8;
+    request.options.password = secret.get();
+    request.options.selection.reserve(entry_count);
+    for (size_t i = 0; i < entry_count && entries != nullptr; ++i) {
+        if (entries[i] != nullptr && *entries[i] != '\0') {
+            request.options.selection.emplace_back(entries[i]);
+        }
+    }
+    auto extracted = az::extract::run(request);
+    if (!extracted) {
+        fill(err_out, extracted.error());
+        return to_status(az::exit_for(extracted.error().code));
+    }
+    if (extracted.value().cancelled) {
+        return AZ_CANCELLED;
+    }
+    if (extracted.value().partial()) {
+        fill(err_out, az::make_error(az::AzErrorCode::FormatCorruptPartial, "some entries could not be extracted"));
+        return AZ_WARNING;
+    }
+    return AZ_OK;
 }
 
 az_status az_last_error(az_error_info *err_out) {

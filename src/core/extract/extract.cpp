@@ -127,6 +127,49 @@ auto archive_stem(const std::string &archive) -> std::string {
     return stem.empty() ? std::string{AURORA_K_DEFAULT_WRAPPER} : stem;
 }
 
+/// @brief Keep only the positions named by `Options::selection` (empty = keep all).
+///
+/// A selection item matches its own entry and, when it names a directory, every `item/...`
+/// descendant -- a host that drags a folder out of the listing means the folder's
+/// contents. Comparison is byte-exact on the '/'-separated names: the GUI hands over names
+/// it read from this same listing, so no case folding or wildcard layer is needed here.
+/// Positions are returned instead of moved entries because `IArchiveReader::open_entry`
+/// is index-based: filtering the metadata must not shift the index used to read payload.
+/// @param entries Full listing, untouched.
+/// @param selection Entry names to keep; empty means "no filter" (every position).
+/// @return Positions of the kept entries in archive order.
+auto select_positions(const std::vector<EntryInfo> &entries, const std::vector<std::string> &selection)
+    -> std::vector<std::size_t> {
+    std::vector<std::size_t> positions;
+    positions.reserve(entries.size());
+    if (selection.empty()) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            positions.push_back(i);
+        }
+        return positions;
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        std::string name = entries[i].path;
+        while (!name.empty() && name.back() == '/') {
+            name.pop_back();
+        }
+        const bool wanted = std::any_of(selection.begin(), selection.end(), [&name](const std::string &item) {
+            if (item.empty()) {
+                return false;
+            }
+            if (name == item) {
+                return true;
+            }
+            return name.size() > item.size() && name.compare(0, item.size(), item) == 0 &&
+                   name[item.size()] == '/';
+        });
+        if (wanted) {
+            positions.push_back(i);
+        }
+    }
+    return positions;
+}
+
 /// @brief Whether something (file, directory, or a dangling link) already occupies `path`.
 auto occupied(const fs::path &path) -> bool {
     std::error_code ec;
@@ -304,10 +347,11 @@ class Decider {
 class Extractor {
   public:
     Extractor(format::IArchiveReader &reader, const Request &request, std::vector<EntryInfo> entries,
-              PasswordRef password)
+              std::vector<std::size_t> positions, PasswordRef password)
         : reader_(&reader),
           request_(&request),
           entries_(std::move(entries)),
+          positions_(std::move(positions)),
           password_(password),
           decider_(request.options.policy, request.options.ask, request.options.gate) {}
 
@@ -333,14 +377,14 @@ class Extractor {
         if (!planned) {
             return Result<Report>::failure(planned.error());
         }
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
+        for (std::size_t position : positions_) {
             if (auto ready = checkpoint(); !ready) {
                 report_.cancelled = true;
                 emit(request_->events, AzEventKind::Cancelled, request_->task_id, done_,
                      total_, {}, ready.error().code, ready.error().message);
                 break;
             }
-            extract_entry(i, entries_[i]);
+            extract_entry(position, entries_[position]);
             report_.bytes_written = static_cast<std::uint64_t>(done_);
             emit(request_->events, AzEventKind::Progress, request_->task_id, done_, total_, {});
             if (report_.cancelled) {
@@ -451,9 +495,17 @@ class Extractor {
             root_ = root;
         }
         report_.root = to_utf8(root_);
-        prefix_ = plan_prefix(entries_, request_->options.mode, request_->archive);
+        // Layout reads the entry names, so a filtered run plans from the filtered set: a
+        // one-entry selection then lands like a one-entry archive instead of inheriting the
+        // wrapper the whole archive would have needed.
+        std::vector<EntryInfo> planned;
+        planned.reserve(positions_.size());
+        for (std::size_t position : positions_) {
+            planned.push_back(entries_[position]);
+        }
+        prefix_ = plan_prefix(planned.empty() ? entries_ : planned, request_->options.mode, request_->archive);
         std::int64_t largest = 0;
-        for (const auto &entry : entries_) {
+        for (const auto &entry : planned) {
             if (entry.size > 0) {
                 total_ += static_cast<double>(entry.size);
                 largest = std::max(largest, entry.size);
@@ -780,6 +832,7 @@ class Extractor {
     format::IArchiveReader *reader_;
     const Request *request_;
     std::vector<EntryInfo> entries_;
+    std::vector<std::size_t> positions_;  ///< reader positions this run may touch
     Decider decider_;
     PasswordRef password_ = nullptr;
     std::shared_ptr<SecureBuffer> prompted_;  ///< owns a secret produced by a NeedsPassword answer
@@ -900,7 +953,9 @@ auto run(const Request &request) -> Result<Report> {
         interact::Gate *gate = request.options.gate;
         request.control->set_waker([gate] { gate->cancel(); });
     }
-    Extractor extractor(reader, resolved, std::move(listed.value()), password);
+    const std::vector<EntryInfo> listed_entries = std::move(listed.value());
+    auto positions = select_positions(listed_entries, request.options.selection);
+    Extractor extractor(reader, resolved, listed_entries, std::move(positions), password);
     auto result = extractor.run();
     if (wake_on_cancel) {
         request.control->set_waker({});

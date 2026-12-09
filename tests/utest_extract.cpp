@@ -614,6 +614,53 @@ void test_password_prompt(const fs::path &dir) {
     expect(saw_prompt, "NeedsPassword was emitted before the entry could be opened");
 }
 
+/// @brief TASK.md T5.7: `Options::selection` lands only the named entries, and a
+/// directory name selects its whole subtree (what drag-out from the GUI sends).
+void test_selection(const fs::path &dir) {
+    const fs::path archive = dir / "selection.zip";
+    build_archive(archive, Format::Zip,
+                  {dir_entry("docs"), file_entry("docs/a.txt", "alpha"),
+                   file_entry("docs/sub/b.txt", "beta"), file_entry("other.txt", "gamma")});
+
+    // One file: exactly that entry, and no root wrapper sneaks in around it.
+    az::extract::Request single;
+    single.archive = archive.string();
+    single.options.mode = Mode::Here;
+    single.options.policy = Policy::Overwrite;
+    single.options.out_dir = (dir / "selection_file").string();
+    single.options.selection = {"docs/a.txt"};
+    single.task_id = 11;
+    auto single_report = az::extract::run(single);
+    expect(static_cast<bool>(single_report), "selection extraction completes");
+    expect(slurp(dir / "selection_file" / "docs" / "a.txt") == "alpha",
+           "the selected file lands");
+    expect(single_report && single_report.value().extracted == 1,
+           "only the selected file is written");
+    expect(!fs::exists(dir / "selection_file" / "docs" / "sub" / "b.txt"),
+           "a sibling under the same directory is left alone");
+    expect(!fs::exists(dir / "selection_file" / "other.txt"),
+           "an unrelated top-level entry is left alone");
+
+    // A directory name brings its subtree along.
+    az::extract::Request subtree;
+    subtree.archive = archive.string();
+    subtree.options.mode = Mode::Here;
+    subtree.options.policy = Policy::Overwrite;
+    subtree.options.out_dir = (dir / "selection_dir").string();
+    subtree.options.selection = {"docs"};
+    subtree.task_id = 12;
+    auto subtree_report = az::extract::run(subtree);
+    expect(static_cast<bool>(subtree_report), "subtree extraction completes");
+    expect(slurp(dir / "selection_dir" / "docs" / "a.txt") == "alpha",
+           "the subtree file lands");
+    expect(slurp(dir / "selection_dir" / "docs" / "sub" / "b.txt") == "beta",
+           "a nested subtree file lands");
+    expect(!fs::exists(dir / "selection_dir" / "other.txt"),
+           "a directory selection excludes unrelated roots");
+    expect(subtree_report && subtree_report.value().extracted == 3,
+           "the directory record and its two files are written");
+}
+
 }  // namespace
 
 auto main() -> int {
@@ -630,6 +677,7 @@ auto main() -> int {
         test_password_prompt(dir);
         test_recovery(dir);
         test_safety(dir);
+        test_selection(dir);
         write_interop_manifest(dir);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: unexpected exception: %s\n", e.what());

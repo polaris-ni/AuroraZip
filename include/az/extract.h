@@ -149,6 +149,15 @@ struct Options {
     interact::Gate *gate = nullptr;      ///< asynchronous host: parks the task (01 §5)
     PasswordRef password = nullptr;      ///< entry decryption (T2.1 fills this in)
     unsigned codepage = 0;               ///< `--codepage`; 0 = resolve per archive (01 §7)
+    /// @brief Restrict the run to a set of entry names (empty = every entry).
+    ///
+    /// A directory entry selects its whole subtree (a name matches itself and its
+    /// `name/...` descendants), because a host that drags a folder out of the listing
+    /// means the folder's contents, not the empty directory record. The GUI drag-out
+    /// path materialises exactly the dragged rows through this filter (03-gui.md §4);
+    /// the filter runs before layout planning, so a one-entry selection behaves like a
+    /// one-entry archive.
+    std::vector<std::string> selection;
 };
 
 /// @brief A whole extraction request.

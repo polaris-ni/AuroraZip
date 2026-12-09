@@ -64,10 +64,18 @@ AZ_API uint64_t    az_task_id(az_task);
 AZ_API az_status   az_task_cancel(az_task);                   // ≤1s 生效；NULL no-op
 AZ_API az_status   az_task_answer(az_task, int32_t kind, const char* payload, az_error_info* err);
 AZ_API void        az_task_free(az_task);                     // 等待并释放，回调内禁调
+// 只读便利入口（GUI 列表与拖出物化，TASK.md T5.7）：-l 仍走 JobSpec List
+AZ_API az_status   az_archive_list(const char* archive, const char* pw, size_t len,
+                                   az_entry_cb cb, void* ud, az_error_info* err);
+AZ_API az_status   az_archive_extract(const char* archive, const char* out_dir,
+                                      const char** entries, size_t count,
+                                      const char* pw, size_t len, az_error_info* err);
 AZ_API az_status   az_last_error(az_error_info* out);
 ```
 
 句柄不透明、跨 DLL 安全；字符串一律 UTF-8；结构体带 `struct_size` 首字段，只追加不删字段。事件记录 `az_event_info` 携带 `kind/code/task_id/prompt/done/total/item/message`，`Needs*` 的 `prompt` 仅用于关联，应答一律走 `az_task_answer(kind, payload)`；密码 payload 只在调用内复制进 `SecureBuffer`，事件与错误记录均不含秘密。`az_job_execute` 是 `from_json + start` 的便捷形态；无事件回调时 Gate 以 3 s 超时兜底，避免无人应答的密码/覆盖提问挂死任务。COM 封装（供 `azshext.dll`）只是本 ABI 的薄代理，无逻辑：`include/az/shell/api_host.h` 用 `LoadLibraryW`/`dlopen` 动态解析上表，`include/az/shell/host.h` 把菜单选择编译成 JobSpec（TASK.md T3.3），COM 接口本体属 T6.1/T6.2。设计变更记录见 `changes/t31-c-abi-async/proposal.md` 与 `changes/t33-com-api-host/proposal.md`。
+
+`az_archive_list` / `az_archive_extract` 是 T5.7 追加的两个**只读便利入口**，不承载用户意图：GUI 打开档案后要先把条目列进虚拟列表、拖出时要把选中条目物化到暂存目录，两者都发生在用户点下「压缩/解压」之前，用 JobSpec 表达反而要为一次读操作建任务、带事件流与交互门。它们仍是 azapi 的薄桥：内部 `engine_init` → `io::open_archive` / `extract::run`，与 `-l` 和 `-x` 共用同一条引擎路径；`entry` 回调只在调用内有效、`struct_size` 版本化、名字与口令复制进 `SecureBuffer`，不引入第二套行为。接受正则 `az_entry_info`（`name/size/packed/modified/kind/encrypted`）逐个交付条目，`az_archive_extract` 的 `entries` 列表支持目录名选中整棵子树——与 `extract::Options::selection` 一一对应。
 
 ### 3.3 平台抽象（引擎侧）
 

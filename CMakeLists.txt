@@ -187,11 +187,13 @@ if (AZ_BUILD_CLI)
     az_setup_aurora_consumer(azcli)
 endif ()
 
-# GUI 视图模型（条目过滤/排序、压缩向导）不依赖 aurora，单独成库以便无 GUI 环境也能测。
-add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp src/gui/task_model.cpp)
+# GUI 视图模型（条目过滤/排序、压缩向导、档案读写桥）不依赖 aurora，单独成库以便无
+# GUI 环境也能测。archive_io 经 azapi 的 C ABI 进引擎，不 include 引擎实现头（不变量 I-2）。
+add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp src/gui/task_model.cpp
+                                src/gui/archive_io.cpp)
 target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                             "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(az_gui_model PUBLIC az_core)
+target_link_libraries(az_gui_model PUBLIC az_core az_api)
 
 if (AZ_BUILD_GUI)
     add_executable(azgui src/gui/main.cpp)
@@ -540,6 +542,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_gui_tasks PRIVATE az_gui_model)
     add_test(NAME utest_gui_tasks COMMAND utest_gui_tasks)
     set_tests_properties(utest_gui_tasks PROPERTIES TIMEOUT 60)
+
+    # T5.7: 档案读写桥 —— 条目枚举与拖出物化（真实容器过 C ABI，不启 GUI）。
+    add_executable(utest_gui_archive tests/utest_gui_archive.cpp)
+    target_link_libraries(utest_gui_archive PRIVATE az_gui_model)
+    add_test(NAME utest_gui_archive COMMAND utest_gui_archive)
+    set_tests_properties(utest_gui_archive PROPERTIES TIMEOUT 60)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)

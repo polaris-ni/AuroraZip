@@ -101,6 +101,32 @@ typedef enum az_answer_kind {
     AZ_ANSWER_CODEPAGE = 5  ///< payload = code page number or slug
 } az_answer_kind;
 
+/// @brief What one archive entry represents (mirrors az::format::EntryKind).
+typedef enum az_entry_kind {
+    AZ_ENTRY_FILE = 0,
+    AZ_ENTRY_DIRECTORY = 1,
+    AZ_ENTRY_SYMLINK = 2,
+    AZ_ENTRY_OTHER = 3
+} az_entry_kind;
+
+/// @brief One archive entry as the entry-list reader reports it (versioned by struct_size).
+///
+/// `name` points into storage owned by the delivery call; copy it before returning. Sizes
+/// and times are the container's own declarations: `size`/`packed` are 0 when the container
+/// does not know them yet, `modified` is Unix seconds UTC (0 = no timestamp).
+typedef struct az_entry_info {
+    uint32_t struct_size;  ///< sizeof(az_entry_info)
+    const char *name;      ///< UTF-8 entry path, '/' separated
+    uint64_t size;         ///< uncompressed bytes; 0 when unknown
+    uint64_t packed;       ///< stored bytes; 0 when unknown
+    int64_t modified;      ///< modification time, Unix seconds UTC; 0 when absent
+    int32_t kind;          ///< az_entry_kind
+    int32_t encrypted;     ///< payload needs a password (non-zero when true)
+} az_entry_info;
+
+/// @brief Entry callback. Runs on the calling thread; do not block it.
+typedef void (*az_entry_cb)(const az_entry_info *entry, void *user);
+
 /// @brief Engine build version.
 /// @return Static UTF-8 string "zipcore <ver> / azapi <ver>".
 AZ_API const char *az_version(void);
@@ -206,6 +232,38 @@ AZ_API az_status az_task_answer_ex(az_task task, uint64_t prompt, int32_t kind, 
 /// @brief Wait and release a task handle. Safe on NULL; never call from a callback.
 /// @param task Handle to release.
 AZ_API void az_task_free(az_task task);
+
+/// @brief Enumerate one archive without starting a task (GUI listing, 03-gui.md §3).
+///
+/// Read-only convenience for front-ends that need the entry list before the user picks an
+/// action (`-l` still goes through a JobSpec). The call is synchronous and owns a private
+/// reader: it may be made from a worker thread while the UI keeps painting.
+/// @param archive_utf8 Archive path (or first volume), UTF-8.
+/// @param password_utf8 Password bytes; may be NULL only when length is 0.
+/// @param password_length Byte count; copied into a SecureBuffer for the read.
+/// @param cb Entry callback; may be NULL to only validate the archive.
+/// @param user Callback context.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when the listing was delivered; otherwise the failure status.
+AZ_API az_status az_archive_list(const char *archive_utf8, const char *password_utf8, size_t password_length,
+                                 az_entry_cb cb, void *user, az_error_info *err_out);
+
+/// @brief Extract named entries into a directory (GUI drag-out materialisation).
+///
+/// Same engine path as `-x`: directory names select their subtree, layout is `Here`
+/// (structure preserved under `out_dir`), conflicts overwrite. Front-ends use it to put the
+/// dragged rows on disk before handing their paths to the OS drag session.
+/// @param archive_utf8 Archive path, UTF-8.
+/// @param out_dir_utf8 Destination directory, UTF-8; created when missing.
+/// @param entries Entry names to extract (canonical, as reported by az_archive_list).
+/// @param entry_count Entry count; 0 means "every entry".
+/// @param password_utf8 Password bytes; may be NULL only when length is 0.
+/// @param password_length Byte count.
+/// @param err_out Optional error detail.
+/// @return AZ_OK, AZ_WARNING when some entries failed, or the failure status.
+AZ_API az_status az_archive_extract(const char *archive_utf8, const char *out_dir_utf8, const char *const *entries,
+                                    size_t entry_count, const char *password_utf8, size_t password_length,
+                                    az_error_info *err_out);
 
 /// @brief Fill the last error for the calling thread.
 /// @param err_out Caller-allocated record; struct_size must be preset.

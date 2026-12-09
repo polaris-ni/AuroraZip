@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "az/az_api.h"
 #include "az/jobspec.h"
@@ -278,6 +279,77 @@ void test_execute_rejects_bad_json() {
     expect(az_task_cancel(nullptr) == AZ_OK, "cancel is idempotent");
 }
 
+/// @brief One callback collection for `az_archive_list`.
+struct EntrySink {
+    std::vector<std::string> names;
+    std::vector<az_entry_info> records;
+};
+
+void on_entry(const az_entry_info *entry, void *user) {
+    auto *sink = static_cast<EntrySink *>(user);
+    expect(entry != nullptr && entry->struct_size == sizeof(az_entry_info), "entry carries its size");
+    if (entry == nullptr) {
+        return;
+    }
+    sink->records.push_back(*entry);  // name 指针只在回调内有效，这里只留数值
+    sink->names.emplace_back(entry->name != nullptr ? entry->name : "");
+}
+
+/// @brief TASK.md T5.7: the read-only listing ABI the GUI opens archives with.
+void test_archive_list() {
+    const std::string archive = std::string{AZ_REPO_ROOT} + "/tests/corpus/zip_py_5files.zip";
+
+    EntrySink sink;
+    auto detail = error_record();
+    expect(az_archive_list(archive.c_str(), nullptr, 0, on_entry, &sink, &detail) == AZ_OK,
+           "listing the zip fixture succeeds");
+    expect(sink.names.size() == 5, "the five fixture entries are reported");
+
+    auto at = [&sink](const std::string &name) -> const az_entry_info * {
+        for (std::size_t i = 0; i < sink.names.size(); ++i) {
+            if (sink.names[i] == name) {
+                return &sink.records[i];
+            }
+        }
+        return nullptr;
+    };
+    const az_entry_info *directory = at("sub");
+    expect(directory != nullptr && directory->kind == AZ_ENTRY_DIRECTORY, "the directory kind survives");
+    const az_entry_info *nested = at("sub/gamma.dat");
+    expect(nested != nullptr && nested->kind == AZ_ENTRY_FILE, "a nested entry is a file");
+    expect(nested != nullptr && nested->size == 1000, "the uncompressed size is reported");
+    expect(nested != nullptr && nested->encrypted == 0, "a plain zip entry is not encrypted");
+
+    detail = error_record();
+    EntrySink missing;
+    expect(az_archive_list("no-such-archive.zip", nullptr, 0, on_entry, &missing, &detail) != AZ_OK,
+           "a missing archive is a failure");
+    expect(detail.message != nullptr, "the failure carries a message");
+    expect(missing.names.empty(), "no entries are delivered on failure");
+
+    detail = error_record();
+    expect(az_archive_list("", nullptr, 0, on_entry, &missing, &detail) == AZ_COMMAND_LINE,
+           "an empty path is a usage error");
+}
+
+/// @brief TASK.md T5.7: drag-out materialisation through the ABI.
+void test_archive_extract() {
+    const std::string archive = std::string{AZ_REPO_ROOT} + "/tests/corpus/zip_py_5files.zip";
+    const fs::path out = work_dir() / "abi_extract";
+
+    const char *names[] = {"alpha.txt", "sub"};
+    auto detail = error_record();
+    expect(az_archive_extract(archive.c_str(), out.string().c_str(), names, 2, nullptr, 0, &detail) == AZ_OK,
+           "the selection extraction succeeds");
+    expect(fs::exists(out / "alpha.txt"), "the named file lands");
+    expect(fs::exists(out / "sub" / "gamma.dat"), "the named directory brings its subtree");
+    expect(!fs::exists(out / "beta.txt"), "an unselected entry is not written");
+
+    detail = error_record();
+    expect(az_archive_extract(archive.c_str(), "", names, 2, nullptr, 0, &detail) == AZ_COMMAND_LINE,
+           "an empty destination is a usage error");
+}
+
 }  // namespace
 
 /// @brief Test entry.
@@ -292,6 +364,8 @@ auto main() -> int {
     test_execute_add_directory();
     test_pause_resume();
     test_execute_rejects_bad_json();
+    test_archive_list();
+    test_archive_extract();
 
     if (g_failures.load() == 0) {
         std::printf("utest_api: all checks passed\n");

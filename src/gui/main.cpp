@@ -38,13 +38,17 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 
 #include "az/az_api.h"
 #include "az/crypto/password.h"
+#include "az/io/path.h"
 #include "az/jobspec.h"
 #include "az/version.h"
+#include "gui/archive_io.h"
 #include "gui/entry_index.h"
 #include "gui/task_model.h"
 #include "gui/wizard_model.h"
 
 namespace azgui {
+
+namespace fs = std::filesystem;
 
 /// @brief 本应用的单实例键（与 shell 关联、协议处理器共用）。
 constexpr const char *kInstanceKey = "aurorazip.gui";
@@ -290,7 +294,7 @@ struct PromptState {
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{std::string{"No archive selected."}};
-  au::State<std::string> archive{std::string{"sample.7z"}};
+  au::State<std::string> archive{std::string{}};
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
@@ -327,7 +331,42 @@ struct AppState {
 
   /// @brief 是否有后台任务在跑；关窗闸门据此决定是否询问（T5.5）。
   bool task_running = false;
+
+  /// @brief 选中条目（`entries` 里的源下标）。拖出与状态栏计数共用这一份集合。
+  std::vector<std::uint32_t> selection;
+  /// @brief 最近一次交给列表的下标排列；选中变化时按它重建行，避免重新排序。
+  std::vector<std::uint32_t> last_order;
+  /// @brief Shift 连选的锚点（源下标）；`anchor_valid == false` 时退化为单选。
+  std::uint32_t anchor = 0;
+  /// @brief 锚点是否有效（打开新档案 / 清空选择时复位）。
+  bool anchor_valid = false;
+  /// @brief 已加载档案的口令（仅内存；拖出物化时用，关闭档案即清空）。
+  std::shared_ptr<az::SecureBuffer> archive_secret;
+  /// @brief 当前列表是否代表已加载的真实档案（否则为空表 / 压测合成表）。
+  bool archive_loaded = false;
 };
+
+/// @brief 打开一份档案：后台读条目，回主线程换列表（03-gui.md §3）。
+void open_archive(AppState &state, const std::string &path);
+
+/// @brief 打开压缩向导；`inputs` 非空时预填输入集合（拖入即压缩）。
+void open_compress_wizard(AppState &state, std::vector<std::string> inputs = {});
+
+/// @brief 选中集合变化后按同一排列重建行（不重排）。
+void refresh_selection(AppState &state);
+
+/// @brief 把一份下标排列装进虚拟列表（只换 builder，不复制条目）。
+void apply_entry_order(AppState &state, std::vector<std::uint32_t> order);
+
+/// @brief 拖入落点：档案 → 打开；其余 → 压缩向导预填（03-gui.md §4）。
+/// @param state Root state。
+/// @param paths 拖入的本地路径（`text/uri-list` 解码结果）。
+void handle_dropped_paths(AppState &state, std::vector<std::string> paths);
+
+/// @brief 把一次系统拖入事件交给状态机：只认 `Drop` 态，异步读 URI 清单。
+/// @param e 拖放事件（就地写 `is_handled`）。
+/// @param state Root state。
+void forward_drop(au::SystemDropEvent &e, AppState &state);
 
 /// @brief 按当前查询词/排序参数在后台重算可见下标（回投主线程换列表）。
 void refresh_entries_async(AppState &state);
@@ -807,8 +846,9 @@ class ThemedPanel : public au::Container {
 public:
   /// @brief 面板底色角色。
   enum class Role {
-    Surface,            ///< 主内容表面。
-    SurfaceContainerLow ///< 侧栏 / 详情 / 任务条的低层容器。
+    Surface,             ///< 主内容表面。
+    SurfaceContainerLow, ///< 侧栏 / 详情 / 任务条的低层容器。
+    PrimaryContainer     ///< 选中行的强调底（条目列表选择集）。
   };
 
   /// @brief 构造面板。
@@ -840,8 +880,9 @@ protected:
   auto on_paint(au::Painter &p, const au::Rect &bounds,
                 const au::BuildContext &ctx) -> void override {
     const auto &roles = au::inherit_theme(ctx).roles;
-    const au::Color color =
-        role_ == Role::Surface ? roles.surface : roles.surface_container_low;
+    const au::Color color = role_ == Role::Surface           ? roles.surface
+                            : role_ == Role::PrimaryContainer ? roles.primary_container
+                                                              : roles.surface_container_low;
     if (radius_ > 0.0F) {
       p.fill_rounded_rect(bounds, radius_, color);
     } else {
@@ -1520,14 +1561,50 @@ void wizard_next(AppState &state) {
 }
 
 /// @brief 打开压缩向导（工具栏 Add / 拖入入口共用）。
-void open_compress_wizard(AppState &state) {
-  if (state.wizard.dialog == nullptr) {
+/// @brief 拖入集合的默认输出路径（同目录 + 输入名/`archive` + `.zip`）。
+/// @param inputs 输入路径集合（UTF-8）。
+/// @return 建议的输出档案路径（UTF-8）；空集合回 `archive.zip`。
+[[nodiscard]] auto suggest_archive_path(const std::vector<std::string> &inputs) -> std::string {
+  if (inputs.empty()) {
+    return std::string{"archive.zip"};
+  }
+  const fs::path first = az::io::to_path(inputs.front());
+  std::string base;
+  if (inputs.size() == 1) {
+    const fs::path name = first.filename();
+    const fs::path stem = name.stem();
+    base = az::io::to_utf8(stem.empty() ? name : stem);
+  } else {
+    base = "archive";
+  }
+  std::error_code ec;
+  fs::path parent = first.parent_path();
+  if (parent.empty()) {
+    parent = fs::current_path(ec);
+  }
+  return az::io::to_utf8(parent / (base + ".zip"));
+}
+
+/// @brief 打开压缩向导（工具栏 Add / 拖入入口共用）。
+/// @param state Root state。
+/// @param inputs 非空时预填输入集合与输出路径（拖入即压缩）。
+void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
+  auto &wizard = state.wizard;
+  if (wizard.dialog == nullptr) {
     return;
   }
-  state.wizard.step.set(0);
-  state.wizard.error.set(std::string{});
-  auto *dialog = state.wizard.dialog;
-  auto *root = state.wizard.scene_root;
+  if (!inputs.empty()) {
+    wizard.inputs = std::move(inputs);
+    wizard.input_count.set(static_cast<int>(wizard.inputs.size()));
+    wizard.input_revision.set(wizard.input_revision.get() + 1);
+    wizard.format.set(static_cast<int>(WizardFormat::Zip));
+    wizard.archive.set(suggest_archive_path(wizard.inputs));
+    state.status.set(std::to_string(wizard.inputs.size()) + " input(s) dropped -- review the wizard");
+  }
+  wizard.step.set(0);
+  wizard.error.set(std::string{});
+  auto *dialog = wizard.dialog;
+  auto *root = wizard.scene_root;
   // aurora-issue: AI-008 —— show()
   // 会推焦点作用域，必须等当前点击派发结束再执行。
   au::detail::post_to_main([dialog, root] {
@@ -1545,10 +1622,12 @@ void open_compress_wizard(AppState &state) {
 [[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
   auto open_button = au::Button(std::string{"Open"});
   open_button.set_on_click([&state] {
-    // Real picking uses au::app::open_file once the wizard is wired (TASK.md
-    // T5.4).
-    state.archive.set(std::string{"sample.7z"});
-    state.status.set(std::string{"archive selected -- ready to compress"});
+    au::file_dialog::Options options;
+    options.title = "Open archive";
+    auto picked = au::file_dialog::open_file(options);
+    if (picked && !picked.value().empty()) {
+      open_archive(state, picked.value().front());
+    }
   });
 
   auto add_button = au::Button(std::string{"Add"});
@@ -1556,6 +1635,10 @@ void open_compress_wizard(AppState &state) {
 
   auto extract_button = au::Button(std::string{"Extract"});
   extract_button.set_on_click([&state] {
+    if (state.archive.get().empty()) {
+      state.status.set(std::string{"Open an archive first"});
+      return;
+    }
     az::JobSpec job;
     job.action = az::AzAction::Extract;
     job.archive = state.archive.get();
@@ -1643,8 +1726,10 @@ void open_compress_wizard(AppState &state) {
 }
 
 /// @brief 条目行（名称弹性 / 大小 92 / 压缩后 92 / 修改时间 104 / 标志 28）。
-[[nodiscard]] auto entry_row(const std::vector<std::string> &cells)
-    -> au::Node {
+/// @brief 条目行的列单元（名称弹性 / 大小 92 / 压缩后 92 / 修改时间 104 / 标志 28）。
+/// @param cells 五列文本。
+/// @return 单元节点，交给 `EntryDragRow` 或 `entry_row` 组装。
+[[nodiscard]] auto entry_row_cells(const std::vector<std::string> &cells) -> std::vector<au::Node> {
   const std::array<float, 5> widths{0.0F, 92.0F, 92.0F, 104.0F, 28.0F};
   std::vector<au::Node> children;
   children.reserve(cells.size());
@@ -1654,7 +1739,11 @@ void open_compress_wizard(AppState &state) {
                              : au::Modifier{}.width(widths[i]));
     children.emplace_back(std::move(cell));
   }
-  au::Row row(std::move(children));
+  return children;
+}
+
+[[nodiscard]] auto entry_row(const std::vector<std::string> &cells) -> au::Node {
+  au::Row row(entry_row_cells(cells));
   row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   row.set_modifier(au::Modifier{}.height(32.0F));
   return au::Node{std::move(row)};
@@ -1716,6 +1805,245 @@ void open_compress_wizard(AppState &state) {
           format_modified(entry.modified), entry.directory ? "D" : "A"};
 }
 
+/// @brief 拖出物化目录：进程级一个暂存目录，退出时整棵删除。
+/// @return 暂存目录的 UTF-8 路径（已创建）。
+[[nodiscard]] auto staging_directory() -> std::string {
+  static std::string cached;
+  if (cached.empty()) {
+    std::error_code ec;
+    fs::path root = fs::temp_directory_path(ec);
+    if (ec) {
+      root = fs::current_path(ec);
+    }
+    fs::path staging = root / "AuroraZip-drag";
+    fs::create_directories(staging, ec);
+    cached = az::io::to_utf8(staging);
+  }
+  return cached;
+}
+
+/// @brief 本地路径 → `file://` URI（供 `text/uri-list` 载荷）。
+/// @param utf8_path UTF-8 绝对路径（Windows 允许反斜杠）。
+/// @return 百分号编码的 URI；非 ASCII 与保留字符逐个转义。
+[[nodiscard]] auto to_file_uri(const std::string &utf8_path) -> std::string {
+  std::string out = "file:///";
+  for (const char raw : utf8_path) {
+    const unsigned char byte = static_cast<unsigned char>(raw);
+    if (raw == '\\' || raw == '/') {
+      out.push_back('/');
+    } else if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+               (byte >= '0' && byte <= '9') || raw == '-' || raw == '_' ||
+               raw == '.' || raw == '~' || raw == ':') {
+      out.push_back(raw);
+    } else {
+      static const char kHex[] = "0123456789ABCDEF";
+      out.push_back('%');
+      out.push_back(kHex[byte >> 4]);
+      out.push_back(kHex[byte & 0x0FU]);
+    }
+  }
+  return out;
+}
+
+/// @brief 选中集合变化后按同一排列重建行（不重排）。
+/// @param state Root state。
+void refresh_selection(AppState &state) {
+  if (state.entry_list == nullptr || state.last_order.empty()) {
+    return;
+  }
+  apply_entry_order(state, state.last_order);
+}
+
+/// @brief 一行条目：点击选中、越阈拖出（03-gui.md §4「拖出=选中条目」）。
+///
+/// 拖出把选中集合交给 `az_archive_extract` 物化到进程暂存目录，再以
+/// `text/uri-list` 交给 OS 会话：源侧只声明文件路径，落放由资源管理器完成（aurora
+/// 的 Win32 桥把 uri-list 折成 `CF_HDROP`）。物化在 `provide` 内同步完成——这条通道
+/// 由 OS 在落放时索取，选择集越大等待越久，属已登记的拖出限制（03-gui.md §4 / AI-012）。
+class EntryDragRow : public au::Row {
+ public:
+  /// @brief 构造。
+  /// @param kids 列单元。
+  /// @param state Root state（读取选中集合与当前档案）。
+  /// @param source_index 本行在 `AppState::entries` 中的下标。
+  EntryDragRow(std::vector<au::Node> kids, AppState &state,
+               std::uint32_t source_index)
+      : au::Row(std::move(kids)), state_(&state), index_(source_index) {
+    set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+    // 挂一个空 clickable：命中链由「自身可点击」进入本行，落点查询与指针事件才会
+    // 落到行上（单元格 Text 不再成为命中目标）。选择逻辑在自己的 on_pointer_event 里。
+    set_modifier(au::Modifier{}.height(32.0F).clickable([] {}));
+  }
+
+  /// @brief 控件类型名。
+  /// @return 字符串字面量。
+  [[nodiscard]] auto type_name() const -> const char * override {
+    return "EntryDragRow";
+  }
+
+  /// @brief 指针：按下记录原点，越 4dp 阈值发起系统拖出，抬指无位移则选中。
+  auto on_pointer_event(au::MouseEvent &e) -> void override {
+    au::Row::on_pointer_event(e);
+    if (e.action == au::MouseAction::Press) {
+      press_origin_ = e.position;
+      armed_ = true;
+      dragged_ = false;
+      return;
+    }
+    if (e.action == au::MouseAction::Move) {
+      if (!armed_) {
+        return;
+      }
+      const float dx = std::abs(e.position.x - press_origin_.x);
+      const float dy = std::abs(e.position.y - press_origin_.y);
+      if (dx + dy > 4.0F) {
+        armed_ = false;
+        dragged_ = true;
+        (void)begin_system_drag();
+      }
+      return;
+    }
+    if (e.action == au::MouseAction::Release) {
+      if (armed_ && !dragged_) {
+        select_(e.modifiers);
+      }
+      armed_ = false;
+    }
+  }
+
+  /// @brief 拖入接受：本行也作为落点（文件拖到条目上即压缩）。
+  [[nodiscard]] auto accepts_system_drag() const -> bool override { return true; }
+
+  /// @brief 询问态：清单里带 `text/uri-list` 就按复制接受。
+  [[nodiscard]] auto query_system_drag_accept(const std::vector<std::string> &formats)
+      -> au::DragAction override {
+    for (const auto &format : formats) {
+      if (format == au::AURORA_MIME_URI_LIST) {
+        return au::DragAction::Copy;
+      }
+    }
+    return au::DragAction::None;
+  }
+
+  /// @brief 落点：文件拖进来即压缩（与条目区背景同一处理）。
+  auto on_system_drop(au::SystemDropEvent &e) -> void override {
+    forward_drop(e, *state_);
+  }
+
+  /// @brief 拖出要约：格式是 URI 清单，落放时物化选中条目。
+  [[nodiscard]] auto on_provide_drag() -> std::optional<au::DragOffer> override {
+    auto *state = state_;
+    if (!state->archive_loaded || state->entries == nullptr) {
+      return std::nullopt;
+    }
+    std::vector<std::uint32_t> indices = state->selection;
+    if (std::find(indices.begin(), indices.end(), index_) == indices.end()) {
+      indices.assign(1, index_);
+    }
+    std::vector<std::string> names;
+    for (const std::uint32_t index : indices) {
+      if (index < state->entries->size()) {
+        names.push_back((*state->entries)[index].name);
+      }
+    }
+    if (names.empty()) {
+      return std::nullopt;
+    }
+    auto archive = state->archive.get();
+    auto secret = state->archive_secret;
+    auto staging = staging_directory();
+    // aurora-issue: AI-012 —— 桥只认 uri-list→CF_HDROP，没有虚拟文件/延迟渲染，
+    // 所以落放前必须先把条目物化到暂存目录；provide 在 UI 线程同步执行。
+    return au::DragOffer{
+        .formats = {std::string{au::AURORA_MIME_URI_LIST}},
+        .provide = [archive, secret, staging,
+                    names](const std::string &mime) -> au::Result<std::vector<std::uint8_t>> {
+          if (mime != au::AURORA_MIME_URI_LIST) {
+            return std::vector<std::uint8_t>{};
+          }
+          auto staged = azgui::extract_entries(archive, staging, names, secret.get());
+          if (!staged.ok) {
+            return au::make_error(au::ErrorCode::SystemDragReadFailed, "drag-out: " + staged.error);
+          }
+          std::string text;
+          for (const auto &name : names) {
+            if (!text.empty()) {
+              text.append("\r\n");
+            }
+            text.append(to_file_uri(staging + "/" + name));
+          }
+          return std::vector<std::uint8_t>(text.begin(), text.end());
+        },
+        .default_action = au::DragAction::Copy,
+    };
+  }
+
+  /// @brief 拖出终态：把结局写到状态行（失败/取消可分辨）。
+  auto on_system_drag_end(au::SystemDragOutcome outcome, au::DragAction action) -> void override {
+    (void)action;
+    auto *state = state_;
+    switch (outcome) {
+    case au::SystemDragOutcome::Succeeded:
+      state->status.set(std::string{"Dragged out to the drop target"});
+      break;
+    case au::SystemDragOutcome::Cancelled:
+      state->status.set(std::string{"Drag cancelled"});
+      break;
+    case au::SystemDragOutcome::Rejected:
+      state->status.set(std::string{"The drop target refused the files"});
+      break;
+    case au::SystemDragOutcome::Failed:
+      state->status.set(std::string{"Drag failed; see the status log"});
+      break;
+    }
+  }
+
+ private:
+  /// @brief 选中本行：Ctrl 切换成员，Shift 从锚点连选，其余单选（03-gui.md §4 选择集）。
+  void select_(au::ModifierKey modifiers) {
+    auto *state = state_;
+    auto &selected = state->selection;
+    const auto mask = static_cast<std::uint8_t>(modifiers);
+    const bool additive = (mask & static_cast<std::uint8_t>(au::ModifierKey::Control)) != 0;
+    const bool range = (mask & static_cast<std::uint8_t>(au::ModifierKey::Shift)) != 0;
+    auto it = std::find(selected.begin(), selected.end(), index_);
+    if (range && state->anchor_valid) {
+      // 连选按「可见顺序」铺开：锚点与当前行在 last_order 里的区间整段入选。
+      const auto &order = state->last_order;
+      auto from = std::find(order.begin(), order.end(), state->anchor);
+      auto to = std::find(order.begin(), order.end(), index_);
+      if (from != order.end() && to != order.end()) {
+        if (from > to) {
+          std::swap(from, to);
+        }
+        selected.assign(from, std::next(to));
+      } else {
+        selected.assign(1, index_);
+        state->anchor = index_;
+      }
+    } else if (additive) {
+      if (it != selected.end()) {
+        selected.erase(it);
+      } else {
+        selected.push_back(index_);
+      }
+      state->anchor = index_;
+      state->anchor_valid = true;
+    } else {
+      selected.assign(1, index_);
+      state->anchor = index_;
+      state->anchor_valid = true;
+    }
+    refresh_selection(*state);
+  }
+
+  AppState *state_;
+  std::uint32_t index_;
+  au::Point press_origin_{};
+  bool armed_ = false;
+  bool dragged_ = false;
+};
+
 /// @brief 把一份下标排列装进虚拟列表（只换 builder，不复制条目）。
 void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
   auto source = state.entries;
@@ -1724,16 +2052,27 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
   if (!state.entry_list) {
     return;
   }
+  state.last_order = order;
   state.entry_list->set_count(count);
   state.entry_list->set_item_builder(
-      [source, order = std::move(order)](int index) -> au::Node {
+      [&state, source, order = std::move(order)](int index) -> au::Node {
         if (!source || index < 0 ||
             static_cast<std::size_t>(index) >= order.size() ||
             order[static_cast<std::size_t>(index)] >= source->size()) {
           return entry_row({"", "", "", "", ""});
         }
-        return entry_row(entry_cells((*source)[static_cast<std::size_t>(
-            order[static_cast<std::size_t>(index)])]));
+        const std::uint32_t source_index = order[static_cast<std::size_t>(index)];
+        auto row = std::make_shared<EntryDragRow>(
+            entry_row_cells(entry_cells((*source)[static_cast<std::size_t>(source_index)])),
+            state, source_index);
+        const bool selected =
+            std::find(state.selection.begin(), state.selection.end(), source_index) != state.selection.end();
+        if (!selected) {
+          return au::Node{std::move(row)};
+        }
+        // 选中行铺 primary_container 底色，与未选中行形成整行对比。
+        ThemedPanel panel(au::Node{std::move(row)}, ThemedPanel::Role::PrimaryContainer, 4.0F);
+        return au::Node{std::move(panel)};
       });
   state.entry_list->invalidate_items();
 }
@@ -1779,6 +2118,85 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   refresh_entries_async(state);
 }
 
+/// @brief 扩展名是否属于本产品可读的容器（拖入分流用）。
+/// @param path 本地路径（UTF-8）。
+/// @return 常规文件且扩展名命中格式表时为 true。
+[[nodiscard]] auto looks_like_archive(const std::string &path) -> bool {
+  std::error_code ec;
+  if (!fs::is_regular_file(az::io::to_path(path), ec) || ec) {
+    return false;
+  }
+  std::string extension = az::io::to_utf8(az::io::to_path(path).extension());
+  std::transform(extension.begin(), extension.end(), extension.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  static const std::array<const char *, 16> kExtensions{".zip", ".zipx", ".7z", ".tar",  ".gz",  ".tgz",
+                                                        ".xz",  ".txz",  ".zst", ".bz2", ".cab", ".iso",
+                                                        ".rpm", ".deb",  ".001", ".lzma"};
+  return std::any_of(kExtensions.begin(), kExtensions.end(),
+                     [&extension](const char *known) { return extension == known; });
+}
+
+/// @brief 打开一份档案：后台读条目，回主线程换列表（03-gui.md §3）。
+/// @param state Root state。
+/// @param path 档案路径（UTF-8）。
+void open_archive(AppState &state, const std::string &path) {
+  state.archive.set(path);
+  state.status.set("Reading " + path_name(path) + " ...");
+  auto secret = state.archive_secret;
+  auto task = au::async([path, secret]() { return list_archive(path, secret.get()); });
+  task.then([&state, path](const au::Result<ArchiveListResult> &outcome) {
+    if (!outcome) {
+      state.status.set(path_name(path) + ": cannot read the archive");
+      return;
+    }
+    const ArchiveListResult &listed = outcome.value();
+    auto holder = std::make_shared<std::vector<EntryInfo>>();
+    if (listed.error.empty()) {
+      *holder = listed.entries;
+    }
+    state.entries = holder;
+    state.selection.clear();
+    state.anchor_valid = false;
+    state.archive_loaded = listed.error.empty();
+    if (listed.error.empty()) {
+      state.status.set(std::to_string(holder->size()) + " entries in " + path_name(path));
+    } else {
+      state.status.set(path_name(path) + ": " + listed.error);
+    }
+    refresh_entries_async(state);
+  });
+}
+
+/// @brief 拖入落点：档案 → 打开；其余 → 压缩向导预填（03-gui.md §4）。
+/// @param state Root state。
+/// @param paths 拖入的本地路径。
+void handle_dropped_paths(AppState &state, std::vector<std::string> paths) {
+  if (paths.empty()) {
+    state.status.set(std::string{"Drop contained no local files"});
+    return;
+  }
+  if (paths.size() == 1 && looks_like_archive(paths.front())) {
+    open_archive(state, paths.front());
+    return;
+  }
+  open_compress_wizard(state, std::move(paths));
+}
+
+void forward_drop(au::SystemDropEvent &e, AppState &state) {
+  if (e.phase != au::SystemDropPhase::Drop || !e.payload) {
+    return;
+  }
+  e.is_handled = true;
+  auto *target_state = &state;
+  e.files_async([target_state](au::Result<std::vector<std::string>> files) {
+    if (!files) {
+      target_state->status.set(std::string{"drop: cannot read the file list"});
+      return;
+    }
+    handle_dropped_paths(*target_state, files.value());
+  });
+}
+
 /// @brief 表头单元：可点击切排序，当前列显示方向。
 [[nodiscard]] auto header_cell(AppState &state, const char *label,
                                EntryColumn column, float width, bool expand)
@@ -1802,10 +2220,11 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   return au::Node{std::move(cell)};
 }
 
-/// @brief 骨架阶段的示例条目（真实枚举经 azapi 在 T5.4 接入）。
+/// @brief 骨架阶段的压测条目：仅 `AURORAZIP_GUI_STRESS=100000` 时合成，
+/// 用于 10 万条目滚动/搜索的手工验收（上限 20 万，避免误用拖垮机器）。
 ///
-/// 设 `AURORAZIP_GUI_STRESS=100000` 时生成同规模的合成条目，仅用于 10 万条目
-/// 滚动/搜索的手工验收（上限 20 万，避免误用拖垮机器）。
+/// 正常启动返回空表：条目来自真实档案（`open_archive` 经 `az_archive_list` 读入），
+/// 没有打开档案时列表为空。
 [[nodiscard]] auto make_sample_entries() -> std::vector<EntryInfo> {
   const std::int64_t base_time = 1765000000; // 本地时间约 12-06 前后
   std::size_t stress_count = 0;
@@ -1830,48 +2249,56 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
     }
     return entries;
   }
-  return {
-      EntryInfo{.name = "docs",
-                .size = 0,
-                .packed = 0,
-                .modified = base_time + 3000,
-                .directory = true},
-      EntryInfo{.name = "docs/readme.md",
-                .size = 4200,
-                .packed = 1840,
-                .modified = base_time + 3000,
-                .directory = false},
-      EntryInfo{.name = "docs/report.pdf",
-                .size = 1258291,
-                .packed = 491520,
-                .modified = base_time + 7320,
-                .directory = false},
-      EntryInfo{.name = "assets",
-                .size = 0,
-                .packed = 0,
-                .modified = base_time - 3600,
-                .directory = true},
-      EntryInfo{.name = "assets/logo.png",
-                .size = 33178,
-                .packed = 32666,
-                .modified = base_time - 3600,
-                .directory = false},
-  };
+  return {};
 }
+
+/// @brief 条目区虚拟列表：列表背景本身也是拖入落点（03-gui.md §4 空态 on_drop）。
+///
+/// 拖放派发只交给命中目标、不上冒泡，所以接受面必须落在真正被命中的控件上：行由
+/// `EntryDragRow` 接受，行下的空白由本类接受，两者都转 `forward_drop`。
+class EntryList : public au::LazyList {
+ public:
+  /// @brief 构造：32dp 行高，空 builder 先占位。
+  /// @param state Root state（落点处理读取它）。
+  explicit EntryList(AppState &state)
+      : au::LazyList(0, [](int) -> au::Node { return entry_row({"", "", "", "", ""}); }, 32.0F),
+        state_(&state) {}
+
+  /// @brief 控件类型名。
+  /// @return 字符串字面量。
+  [[nodiscard]] auto type_name() const -> const char * override { return "EntryList"; }
+
+  /// @brief 拖入接受。
+  [[nodiscard]] auto accepts_system_drag() const -> bool override { return true; }
+
+  /// @brief 询问态：清单里带 `text/uri-list` 就按复制接受。
+  [[nodiscard]] auto query_system_drag_accept(const std::vector<std::string> &formats)
+      -> au::DragAction override {
+    for (const auto &format : formats) {
+      if (format == au::AURORA_MIME_URI_LIST) {
+        return au::DragAction::Copy;
+      }
+    }
+    return au::DragAction::None;
+  }
+
+  /// @brief 落点：交给拖入状态机（档案 → 打开，其余 → 压缩向导）。
+  auto on_system_drop(au::SystemDropEvent &e) -> void override { forward_drop(e, *state_); }
+
+ private:
+  AppState *state_;
+};
 
 /// @brief 构建条目区：可排序表头 + LazyList 虚拟列表（03-gui.md §3）。
 /// @param state Root state（搜索/排序结果写回列表与计数）。
 /// @return 条目区节点。
 [[nodiscard]] auto build_entry_view(AppState &state) -> au::Node {
   if (!state.entries) {
-    auto holder =
-        std::make_shared<std::vector<EntryInfo>>(make_sample_entries());
+    auto holder = std::make_shared<std::vector<EntryInfo>>(make_sample_entries());
     state.entries = holder;
   }
 
-  auto list = std::make_shared<au::LazyList>(
-      0, [](int) -> au::Node { return entry_row({"", "", "", "", ""}); },
-      32.0F);
+  auto list = std::make_shared<EntryList>(state);
   // LazyList 不设 expand：外层承载盒吃满剩余高度并给它约束；列表自身是
   // relayout boundary（构造里 set_relayout_boundary(true)），换内容只需
   // invalidate_items()，窗口按 dirty boundary 局部重排。
@@ -1896,8 +2323,24 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
                           ThemedPanel::Role::Surface);
   list_holder.set_modifier(au::Modifier{}.expand());
 
-  auto column = au::Column(
-      {au::Node{std::move(header)}, au::Node{std::move(list_holder)}});
+  // 空态提示：没开档案时告诉用户「拖文件进来压缩 / 拖档案进来浏览」，这也正是
+  // 条目区落点接受面（EntryList）的位置。
+  auto empty_hint = au::Text(au::TextProps()
+                                 .set_content(au::computed([count = state.visible_entries,
+                                                            archive = state.archive] {
+                                   if (count.get() > 0) {
+                                     return au::LocalizedString{};
+                                   }
+                                   return au::LocalizedString{
+                                       archive.get().empty()
+                                           ? "No archive open - drop files here to compress, or drop an archive to browse it."
+                                           : "No entries match the current filter."};
+                                 }))
+                                 .set_font_size(13.0F));
+  empty_hint.set_modifier(au::Modifier{}.padding(au::EdgeInsets{.left = 0.0F, .top = 12.0F, .right = 0.0F, .bottom = 0.0F}));
+
+  auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(empty_hint)},
+                            au::Node{std::move(list_holder)}});
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   column.set_modifier(au::Modifier{}.expand().padding(12.0F));
   return au::Node{std::move(column)};
@@ -2773,14 +3216,6 @@ auto main(int argc, char **argv) -> int {
 
   azgui::AppState state;
 
-  // 手工验收入口：AURORAZIP_GUI_ARCHIVE 预选档案，便于在无 Open 对话框时
-  // 触发解压反向交互（密码 / 覆盖）。正常启动不受影响。
-  if (const char *archive = std::getenv("AURORAZIP_GUI_ARCHIVE");
-      archive != nullptr && *archive != '\0') {
-    state.archive.set(std::string{archive});
-    state.status.set(std::string{"archive selected"});
-  }
-
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，
   // 保证窗口背景/标题栏与子树观感一致。
@@ -2806,6 +3241,15 @@ auto main(int argc, char **argv) -> int {
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
   state.app = &app;
   start_task_poller(state, app);
+
+  // 手工验收入口：AURORAZIP_GUI_ARCHIVE 在首帧后打开该档案（真实条目入列）。
+  // 不能用启动期同步调用：`au::async` 的结果要主循环在岗才能回投。
+  if (const char *archive = std::getenv("AURORAZIP_GUI_ARCHIVE");
+      archive != nullptr && *archive != '\0') {
+    const std::string path{archive};
+    app.scheduler().set_timeout(std::chrono::milliseconds{50},
+                                [&state, path] { azgui::open_archive(state, path); });
+  }
 
   // 转交来的 URI/JobSpec 目前只落到状态行；真正的导入/解包路由在 T6.2。
   au::SingleInstance::instance().set_on_uri_received(
@@ -2844,6 +3288,11 @@ auto main(int argc, char **argv) -> int {
 
   app.run();
   stop_task_poller(state);
+  // 拖出暂存目录整棵删除（物化文件只在拖放期间有意义）。
+  {
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::temp_directory_path(ec) / "AuroraZip-drag", ec);
+  }
   au::SingleInstance::instance().release();
   return 0;
 }
