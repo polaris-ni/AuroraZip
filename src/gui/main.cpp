@@ -1721,10 +1721,15 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
   auto source = state.entries;
   const int count = static_cast<int>(order.size());
   state.visible_entries.set(count);
+  // AI-011 临时绕行：状态栏 Text 的布局脏让 Window 选“整树重排”分支，但嵌套
+  // relayout boundary（条目区 Column）缓存仍有效，整树入口直接短路，已登记的
+  // LazyList 边界在 run_layout 里被 clear 掉，列表不刷新。框架侧修好前先整树失效。
+  if (state.scene_root != nullptr) {
+    state.scene_root->invalidate_subtree_caches();
+  }
   if (!state.entry_list) {
     return;
   }
-  state.entry_list->set_count(0); // 先清空存活行，避免新排列复用旧文本
   state.entry_list->set_count(count);
   state.entry_list->set_item_builder(
       [source, order = std::move(order)](int index) -> au::Node {
@@ -1737,12 +1742,6 @@ void apply_entry_order(AppState &state, std::vector<std::uint32_t> order) {
             order[static_cast<std::size_t>(index)])]));
       });
   state.entry_list->invalidate_items();
-  // aurora-issue: AI-007 —— LazyList 自身是重排边界，外部数据回调只标脏它时
-  // 祖先布局缓存不失效；这里清整树缓存并从根标脏，保证下一帧真正重排列表。
-  if (state.scene_root != nullptr) {
-    state.scene_root->invalidate_subtree_caches();
-    state.scene_root->mark_needs_layout();
-  }
 }
 
 /// @brief 当前查询参数（主线程读状态后交给后台）。
@@ -1879,8 +1878,9 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
   auto list = std::make_shared<au::LazyList>(
       0, [](int) -> au::Node { return entry_row({"", "", "", "", ""}); },
       32.0F);
-  // 不把 LazyList 自己设为 expand：让它保持非重排边界，脏标记才能上溯到外层
-  // 承载盒；外层 expand 盒负责吃满剩余高度并重排列表（aurora-issue: AI-007）。
+  // LazyList 不设 expand：外层承载盒吃满剩余高度并给它约束；列表自身是
+  // relayout boundary（构造里 set_relayout_boundary(true)），换内容只需
+  // invalidate_items()，窗口按 dirty boundary 局部重排。
   state.entry_list = list;
   // 首屏同步算一次：此时主循环尚未在岗，不能用 au::async。
   apply_entry_order(state,
