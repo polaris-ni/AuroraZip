@@ -53,14 +53,6 @@ namespace azgui {
 
 namespace fs = std::filesystem;
 
-/// @brief 临时崩溃定位日志（定位后删除）。
-void gui_trace(const char *stage) {
-  if (auto *f = std::fopen("D:/Projects/CLionProjects/aurora-zip/build/gui-trace.log", "a")) {
-    std::fprintf(f, "%s\n", stage);
-    std::fclose(f);
-  }
-}
-
 /// @brief 本应用的单实例键（与 shell 关联、协议处理器共用）。
 constexpr const char *kInstanceKey = "aurorazip.gui";
 
@@ -268,11 +260,12 @@ class ActionButton : public au::Container {
   /// @brief 点击回调：装 Clickable 修饰，命中链按「自身可点击」收口到本控件。
   /// @param fn 回调（空即撤销）。
   auto set_on_click(std::function<void()> fn) -> void {
-    click_ = std::move(fn);
+    click_ = std::make_shared<std::function<void()>>(std::move(fn));
+    auto click = click_;
     auto modifier = au::Modifier{}.height(height_of_modifier());
-    modifier = modifier.clickable([this] {
-      if (click_) {
-        click_();
+    modifier = modifier.clickable([click] {
+      if (click && *click) {
+        (*click)();
       }
     });
     set_modifier(std::move(modifier));
@@ -346,7 +339,7 @@ class ActionButton : public au::Container {
   float height_ = 32.0F;
   bool held_ = false;
   std::optional<au::Color> override_bg_;
-  std::function<void()> click_;
+  std::shared_ptr<std::function<void()>> click_;
 };
 
 /// @brief 侧栏导航项：无底容器，选中时铺 `primary_container`，悬停铺 `roles.hover`。
@@ -1098,7 +1091,6 @@ void apply_task_dock_layout(AppState &state) {
 
 /// @brief Main-thread snapshot: sample progress, reap finished handles, refill.
 void refresh_task_center(AppState &state) {
-  gui_trace("refresh_task_center:enter");
   auto &center = state.tasks;
   pump_tasks(center);
   const auto now = std::chrono::duration<double>(
@@ -1256,7 +1248,6 @@ void cancel_all_tasks(AppState &state) {
 /// @param job Compiled task.
 /// @param state Root state to update.
 void submit(const az::JobSpec &job, AppState &state) {
-  gui_trace("submit:enter");
   auto &center = state.tasks;
   az_error_info detail = {};
   detail.struct_size = sizeof(az_error_info);
@@ -2172,7 +2163,6 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
       state, "archive_extract", az::msg::ui::toolbar::extract(),
       ActionButton::Tone::Primary,
       [&state] {
-        gui_trace("extract_click:enter");
         if (state.archive.get().empty()) {
           state.status.set(tr_text(az::msg::ui::status::open_first()));
           return;
@@ -3505,7 +3495,6 @@ void close_prompt_dialog(AppState &state);
 
 /// @brief Reverse-prompt content, rebuilt for every Needs* event.
 [[nodiscard]] auto build_prompt_content(AppState &state) -> au::Node {
-  gui_trace("build_prompt_content:enter");
   auto &prompt = state.prompts;
   const PromptNotice &notice = prompt.current;
 
@@ -3648,7 +3637,6 @@ void close_prompt_dialog(AppState &state);
       au::Modifier{}.width(480.0F).height(notice.kind == AZ_EVENT_NEEDS_PASSWORD
                                                   ? 400.0F
                                                   : 680.0F));
-  gui_trace("build_prompt_content:return");
   return au::Node{std::move(panel)};
 }
 
@@ -3748,7 +3736,6 @@ void cancel_prompt_task(AppState &state) {
 
 /// @brief Open one prompt in the reverse-interaction dialog (main thread).
 void open_prompt_dialog(AppState &state, PromptNotice notice) {
-  gui_trace("open_prompt:enter");
   auto &prompt = state.prompts;
   prompt.active = true;
   prompt.closing = false;
@@ -3765,13 +3752,9 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
   }
   // 内容按事件重建；show() 与换内容同批执行。Dialog 自行压宿主权威焦点作用域，
   // 栈内外现在是同一份栈（AI-010 已由 aurora 0444f773 修复）。
-  gui_trace("open_prompt:before_content");
   auto content = build_prompt_content(state);
-  gui_trace("open_prompt:after_content");
   dialog->set_content(std::move(content));
-  gui_trace("open_prompt:after_set_content");
   dialog->show();
-  gui_trace("open_prompt:after_show");
   if (state.app != nullptr && prompt.focus_target != nullptr) {
     auto *target = prompt.focus_target;
     const std::uint64_t prompt_id = prompt.current.prompt;
@@ -3787,7 +3770,6 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
 
 /// @brief Drain Needs* events and drive the single prompt dialog.
 void refresh_prompts(AppState &state) {
-  gui_trace("refresh_prompts:enter");
   auto &prompt = state.prompts;
   std::vector<PromptNotice> fresh;
   for (const auto &entry : state.tasks.entries) {
@@ -3795,7 +3777,6 @@ void refresh_prompts(AppState &state) {
       entry->sink->take_prompts(fresh);
     }
   }
-  gui_trace("refresh_prompts:after_drain");
   for (auto &notice : fresh) {
     const bool duplicate =
         std::any_of(prompt.backlog.begin(), prompt.backlog.end(),
@@ -3807,10 +3788,8 @@ void refresh_prompts(AppState &state) {
       prompt.backlog.push_back(std::move(notice));
     }
   }
-  gui_trace("refresh_prompts:after_dedupe");
 
   if (prompt.active) {
-    gui_trace("refresh_prompts:active");
     auto entry = find_task(state.tasks, prompt.current.task_id);
     if (entry == nullptr || entry->handle == nullptr ||
         task_terminal(entry->phase)) {
@@ -3821,7 +3800,6 @@ void refresh_prompts(AppState &state) {
   if (prompt.backlog.empty()) {
     return;
   }
-  gui_trace("refresh_prompts:take_backlog");
 
   auto notice = std::move(prompt.backlog.front());
   prompt.backlog.erase(prompt.backlog.begin());
@@ -3850,7 +3828,6 @@ void refresh_prompts(AppState &state) {
     return;
   }
   open_prompt_dialog(state, std::move(notice));
-  gui_trace("refresh_prompts:after_open");
 }
 
 /// @brief Build the current widget tree.
@@ -3991,7 +3968,6 @@ void refresh_prompts(AppState &state) {
 /// @param argv Argument vector.
 /// @return Process exit code.
 auto main(int argc, char **argv) -> int {
-  azgui::gui_trace("main:enter");
   const std::vector<std::string> arguments = azgui::utf8_arguments(argc, argv);
   const std::string executable_path = arguments.front();
 
