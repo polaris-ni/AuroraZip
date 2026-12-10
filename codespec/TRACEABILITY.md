@@ -59,7 +59,7 @@
 | FR-GUI-09 语言 | P0/P1 | 03 §7 | 即改即生效。T5.8：`i18n/messages_en.json`（基准）+ `messages_zh-Hans-CN.json` 经 `aurora_i18n_generate` 出强类型头与 AUM1 词表；`src/gui/i18n.cpp` 载档并按 `Locale` 解析；GUI 文案全量换词条，`check_no_cjk_literals` 守门。T5.10 热切换：`apply_ui_locale` 写 `g_ui_locale` + `Window::set_locale`，占位/状态行就地更新，`g_locale_revision` 驱动表头/页脚/磁盘余量 `computed` 重算；字符串控件与已打开 Dialog 在下一 tick 用 `set_content` 重建。中↔英双向实机换字、设置窗口保持打开；全量 ctest 62/62。遗留：图标按钮 `semantic_label` 静态解析 → T5.11；日期/数字未 locale 化 |
 | FR-GUI-10 最近/收藏 | P1 | ../ARCHITECTURE.md §7 recent | 可清理 |
 | FR-GUI-11 崩溃恢复 | P1 | ../ARCHITECTURE.md §4 journal、03 §8 | 强杀演练 |
-| FR-GUI-12 无障碍 | P1 | 03 §7、06 §8/§12（焦点环/对比度红线） | NVDA 走查。第一批（T5.11）：`ActionButton`=Button+动态读屏名+Enter/Space 激活，`NavItem`/`EntryDragRow`=ListItem（路径名+selected），`EntryList`=List；图标钮改 ActionButton（AI-023）；`utest_gui_theme` 明暗对比门禁（正文/主按钮 ≥4.5、焦点/轮廓 ≥3；浅色主色 blue-600 满足白字 5.17）纳入 ctest 63/63；实机 Tab 焦点环与 Enter 开模态层通过，表头四列 Enter 切换排序通过。待收口：200% 窄视口、NVDA 走查 |
+| FR-GUI-12 无障碍 | P1 | 03 §7、06 §8/§12（焦点环/对比度红线） | NVDA 走查。第一批（T5.11）：`ActionButton`=Button+动态读屏名+Enter/Space 激活，`NavItem`/`EntryDragRow`=ListItem（路径名+selected），`EntryList`=List；图标钮改 ActionButton（AI-023）；`utest_gui_theme` 明暗对比门禁（正文/主按钮 ≥4.5、焦点/轮廓 ≥3；浅色主色 blue-600 满足白字 5.17）纳入 ctest 63/63；实机 Tab 焦点环与 Enter 开模态层通过，表头四列 Enter 切换排序通过；620px 窄窗侧栏/详情折叠、工具栏与表头完整可用（200% 缩放底线）。遗留人工项：NVDA 走查、排序状态播报 |
 | FR-GUI-13 属性面板 | P1 | 03 §8（ArchiveMeta 同源） | 一致性 |
 | FR-GUI-14 空态错误态 | P1 | 03 §3 Resource 三态 | 文案走查 |
 | FR-CLI-01 动作指令集 | P0 | 02 §2/§3 | 逐条自动化。`src/cli/spec.cpp` 的静态声明表含 11 个动作互斥组 + `-?/--help` early view（12 动作），`utest_cli` 断言动作/短名/互斥关系，`utest_cli` + CLI 冒烟覆盖 `-l/--help`；短位冻结由 `docs/cli-reserved.md` + `check_cli_reserved` 镜像门禁钉死；逐条语义对照仍属 T8 |

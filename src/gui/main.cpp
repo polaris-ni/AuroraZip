@@ -649,6 +649,11 @@ struct AppState {
   au::State<int> selection_version{0};
   /// @brief 明暗档（跟随 OS；主题与显式取色的唯一来源）。
   au::State<au::ColorScheme> scheme{au::os_color_scheme()};
+  /// @brief 窄视口折叠：<760dp 收侧栏，<1100dp 收详情（200% 缩放可用的底线）。
+  au::State<bool> show_sidebar{true};
+  au::State<bool> show_details{true};
+  /// @brief 窄视口工具栏：<760dp 隐藏 Test/Delete，搜索框收窄到 160dp。
+  au::State<bool> show_tool_test{true};
   /// @brief 过滤后的可见条目数（状态栏计数）。
   au::State<int> visible_entries{0};
   /// @brief 过滤后可见条目的原始字节总量（列表页脚）。
@@ -2407,8 +2412,10 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     open_settings(state);
   });
 
-  auto bar = bar_node({std::move(extract), std::move(add), std::move(test),
-                       std::move(remove), flexible_gap(), au::Node{search},
+  auto bar = bar_node({std::move(extract), std::move(add),
+                       au::Show(state.show_tool_test, std::move(test)),
+                       au::Show(state.show_tool_test, std::move(remove)),
+                       flexible_gap(), au::Node{search},
                        std::move(tasks_button), std::move(settings_button)},
                       48.0F, 12.0F, 8.0F);
   return bar;
@@ -4909,9 +4916,10 @@ void refresh_prompts(AppState &state) {
   auto details_pane = build_details_pane(state);
 
   // 详情面板固定 288dp，侧栏固定 224dp，条目区吃掉剩余宽度（UI_DESIGN
-  // 基准窗口）。
+  // 基准窗口）。窄视口（含 200% 缩放）按断点折叠侧栏/详情，条目区优先。
   auto body = au::Row(
-      {std::move(side_nav), std::move(entry_view), std::move(details_pane)});
+      {au::Show(state.show_sidebar, std::move(side_nav)), std::move(entry_view),
+       au::Show(state.show_details, std::move(details_pane))});
   body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
   body.set_modifier(au::Modifier{}.expand());
 
@@ -5116,11 +5124,35 @@ auto main(int argc, char **argv) -> int {
   // 窗口语言与词表区域保持一致：标题栏、系统级文本都按同一档走。
   main_window->set_locale(azgui::g_ui_locale);
 
+  // 窄视口断点：逻辑宽度 <760 收侧栏，<1100 收详情。200% 缩放下 1180dp
+  // 窗口只剩 590dp，条目区必须优先拿到宽度；每帧读窗口尺寸推进断点。
+  auto apply_breakpoints = [&state](float width) {
+    state.show_sidebar.set(width >= 760.0F);
+    state.show_details.set(width >= 1100.0F);
+    state.show_tool_test.set(width >= 760.0F);
+    if (state.search_input) {
+      const float search_width = width >= 760.0F ? 236.0F : 160.0F;
+      state.search_input->set_modifier(
+          au::Modifier{}.width(search_width).height(32.0F));
+    }
+  };
+  apply_breakpoints(main_window->size().width);
+  au::Window *main_window_ptr = main_window.get();
+
   auto themed = au::ThemeProvider{theme, azgui::build_root(state)};
+  apply_breakpoints(main_window_ptr->size().width);  // 建树后再对齐一次搜索框宽度
   au::Node root{std::move(themed)};
 
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
   state.app = &app;
+  float last_width = main_window_ptr->size().width;
+  app.set_on_frame([&state, &apply_breakpoints, main_window_ptr, last_width]() mutable {
+    const float width = main_window_ptr->size().width;
+    if (width != last_width) {
+      last_width = width;
+      apply_breakpoints(width);
+    }
+  });
   start_task_poller(state, app);
 
   // 手工验收入口：AURORAZIP_GUI_ARCHIVE 在首帧后打开该档案（真实条目入列）。
