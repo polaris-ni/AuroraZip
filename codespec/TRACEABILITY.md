@@ -90,9 +90,9 @@
 | FR-DEP-03 静默安装 | P1 | 04 §6.4 | SCCM 抽样 | `msiexec /qn` 静默装/卸实测通过；属性面续 SCCM 验证 |
 | FR-DEP-04 自动更新 | P0 | 04 §6.4、../ARCHITECTURE.md §7 策略 | 验签失败中止 |
 | FR-DEP-05 卸载清理 | P0 | 04 §6.4 | 残留扫描 | per-user MSI Registry 表 + RemoveFile：卸载后关联/COM/journal 实测清零，配置 json 保留（保守默认）|
-| FR-DEP-06 崩溃/统计 | P1 | ../ARCHITECTURE.md §6 | 默认关+明示 |
+| FR-DEP-06 崩溃/统计 | P1 | ../ARCHITECTURE.md §6 | 默认关+明示 | `az::diagnostics`：本地 minidump（无上传）+ `advanced.telemetry` 明示开启的 JSONL 匿名事件（标签白名单、无路径）；`AZ_ENABLE_DIAGNOSTICS=OFF` 可整体移除（04 §6.4.3）|
 | FR-DEP-07 配置目录 | P1 | ../ARCHITECTURE.md §7 | 绿色隔离 |
-| FR-DEP-08 离线无强制联网 | P0 | ../ARCHITECTURE.md §6 编译期可移除遥测 | 抓包审计 |
+| FR-DEP-08 离线无强制联网 | P0 | ../ARCHITECTURE.md §6 编译期可移除遥测 | 抓包审计 | diagnostics 模块零网络调用（无 winhttp/socket 依赖，OFF 时零 dbghelp）；抓包审计留发布门槛 |
 
 ## 2 非功能需求
 

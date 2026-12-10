@@ -80,6 +80,14 @@ per-user MSI 结构性承担（`product-user.wxs`，卸载/回滚自动执行，
 
 GUI 启动期 journal 恢复/清理逻辑不变（FR-GUI-11）。
 
+#### 6.4.3 崩溃报告与匿名统计实现（T7.4）
+
+独立模块 `az::diagnostics`（`include/az/diagnostics/diagnostics.h` + `src/diagnostics/`），CMake 选项 `AZ_ENABLE_DIAGNOSTICS`（默认 ON）编译期整体移除——OFF 时全部入口为 no-op 且零 dbghelp 引用（ARCH §6，FR-DEP-06/08）。
+
+- **崩溃转储（本地）**：`install_crash_handler` 注册 `SetUnhandledExceptionFilter`，未处理异常写 `aurorazip-<UTC 时间戳>.dmp` 到 `%LOCALAPPDATA%\AuroraZip\crash`（CLI 同根；便携随程序目录），只保留最新 5 份；filter 写完即终止，`EXCEPTION_EXECUTE_HANDLER`。无任何上传行为（端点未定，隐私声明法务未过）。
+- **匿名统计（明示开启）**：`record_usage` 只接受 `[A-Za-z0-9._-]` 事件标识（>64 字符/含分隔符/引号一律拒绝），写 `usage.jsonl` 单行 `{"ts":"<UTC>","event":"<tag>"}`；`set_usage_enabled` 实时跟随设置页 `advanced.telemetry`（默认关），关闭时事件不落盘。当前埋点：`archive.open`。不收集路径/文件内容；模块零网络调用（FR-DEP-08）。
+- **测试**（`utest_diagnostics`）：开关门禁/匿名内容断言（无 `:\`、`/`、`Users`）/标签拒绝/dump 发现；转储路径以合成 `EXCEPTION_POINTERS` 真调 MiniDumpWriteDump 验证（`detail::force_crash_dump`）；子进程真崩测试在注册了 JIT 调试器的机器上自动跳过——**本机 `AeDebug\Debugger=vsjitdebugger` 会接管 second-chance 异常，`SetUnhandledExceptionFilter` 的用户 filter 不被调用**（最小 repro 复现确认，属开发机环境现象而非产品缺陷），无 JIT 的 CI 环境跑真链路。
+
 ### 6.5 合规产物
 
 SBOM（cyclonedx 自动生成）+ `LICENSES/` 第三方许可文本（LGPL/unRAR/BSD/MIT 原文）随安装包 `legal/` 目录分发（NFR-LEG / SRS 表 3-4）。

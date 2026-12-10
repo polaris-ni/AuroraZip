@@ -43,6 +43,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 
 #include "az/az_api.h"
 #include "az/crypto/password.h"
+#include "az/diagnostics/diagnostics.h"
 #include "az/error.h"
 #include "az/format/format.h"
 #include "az/io/path.h"
@@ -651,6 +652,8 @@ struct PreviewState {
 
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
+  /// @brief 匿名使用统计 JSONL 落盘路径（T7.4；`advanced.telemetry` 开启时才写入）。
+  std::filesystem::path diag_usage_log;
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
   au::State<std::string> archive{std::string{}};
   /// @brief 最近一次打开失败的引擎错误码与原始说明（空说明 = 无错误）。
@@ -3345,6 +3348,8 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
 /// @param state Root state。
 /// @param path 档案路径（UTF-8）。
 void open_archive(AppState &state, const std::string &path) {
+  // 匿名使用统计（T7.4，FR-DEP-06）：仅事件标识，路径与文件内容不离开本进程。
+  (void)az::diagnostics::record_usage(state.diag_usage_log, "archive.open");
   state.archive.set(path);
   state.load_error.set(std::string{});
   state.load_error_code.set(0);
@@ -5019,6 +5024,8 @@ void persist_settings(AppState &state) {
   value.telemetry = ui.telemetry.get();
   state.settings = azgui::sanitize_settings(value);
   apply_theme_mode(state);
+  // 匿名使用统计实时跟随 `advanced.telemetry` 开关（T7.4，FR-DEP-06）。
+  az::diagnostics::set_usage_enabled(state.settings.telemetry);
   if (state.prefs != nullptr) {
     for (const auto &[key, text] :
          azgui::settings_to_map(state.settings)) {
@@ -5902,6 +5909,26 @@ auto main(int argc, char **argv) -> int {
   apply_theme_mode(state);
   // 关联声明（T6.4）：按持久化 mask 幂等同步 HKCU 候选；默认程序不受影响。
   sync_file_associations(state);
+  // 诊断（T7.4，FR-DEP-06/08）：崩溃转储本地落盘（便携随程序目录），使用
+  // 统计仅按 `advanced.telemetry` 明示开启后记录（默认关，无路径无内容，
+  // 无任何联网行为）。设置页保存路径（persist_settings）实时跟随开关。
+  // 诊断根与 journal 同篮（ARCH §6）：%LOCALAPPDATA%\AuroraZip；便携随程序目录。
+  const std::filesystem::path diag_root = [&] {
+    if (portable) {
+      return exe_dir;
+    }
+    char *local = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&local, &len, "LOCALAPPDATA") == 0 && local != nullptr) {
+      std::filesystem::path root = std::filesystem::path{local} / "AuroraZip";
+      free(local);
+      return root;
+    }
+    return std::filesystem::temp_directory_path() / "AuroraZip";
+  }();
+  (void)az::diagnostics::install_crash_handler(diag_root / "crash", 5);
+  az::diagnostics::set_usage_enabled(state.settings.telemetry);
+  state.diag_usage_log = diag_root / "usage.jsonl";
 
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，

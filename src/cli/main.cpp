@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <new>
 #include <string>
@@ -33,6 +34,7 @@
 
 #include "az/az_api.h"
 #include "az/crypto/password.h"
+#include "az/diagnostics/diagnostics.h"
 #include "az/exit_map.h"
 #include "az/jobspec.h"
 #include "spec.h"
@@ -465,6 +467,18 @@ auto main(int argc, char **argv) -> int {
     // FR-CLI-09: the console and the CRT must agree on UTF-8 before any output.
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+    // Crash dumps land locally (T7.4, FR-DEP-06); CLI never records usage.
+    std::filesystem::path diag_root;
+    char *localappdata = nullptr;
+    size_t local_len = 0;
+    if (_dupenv_s(&localappdata, &local_len, "LOCALAPPDATA") == 0 &&
+        localappdata != nullptr) {
+        diag_root = std::filesystem::path{localappdata} / "AuroraZip" / "crash";
+        free(localappdata);
+    } else {
+        diag_root = std::filesystem::temp_directory_path() / "AuroraZip" / "crash";
+    }
+    (void)az::diagnostics::install_crash_handler(diag_root, 5);
     std::vector<std::string> arguments;
     if (unicode_arguments(arguments)) {
         std::vector<char *> pointers;
