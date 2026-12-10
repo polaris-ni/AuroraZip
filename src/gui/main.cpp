@@ -245,13 +245,14 @@ class ActionButton : public au::Container {
     click_ = std::make_shared<std::function<void()>>(std::move(fn));
     // 指针回调按值持有 shared_ptr：控件 move 进 Node 后 `this` 会变，裸捕获必悬垂。
     auto click = click_;
-    auto modifier = au::Modifier{}.height(height_of_modifier());
-    modifier = modifier.clickable([click] {
+    // 基于现有 modifier 追加：调用方先设的宽/expand/focusable 不能被覆盖。
+    auto next = this->modifier().height(height_of_modifier());
+    next = next.clickable([click] {
       if (click && *click) {
         (*click)();
       }
     });
-    set_modifier(std::move(modifier));
+    set_modifier(std::move(next));
   }
 
   /// @brief 触发点击回调（指针命中与 Enter/Space 共用一条路径）。
@@ -3097,15 +3098,22 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
   cell.set_font_weight(au::FontWeight::Medium);
   cell.set_color(variant_color(state));
   cell.set_text_align(align);
-  auto modifier =
-      expand ? au::Modifier{}.expand() : au::Modifier{}.width(width);
+  auto content = au::Row({au::Node{std::move(cell)}});
+  content.set_main_axis_size(au::MainAxisSize::Max);
+  content.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   if (!expand && align == au::TextAlign::Right) {
-    modifier = modifier.padding(au::EdgeInsets{.right = 8.0F});
+    content.set_modifier(au::Modifier{}.padding(
+        au::EdgeInsets{.right = 8.0F}));
   }
-  modifier = modifier.clickable(
-      [&state, column] { toggle_entry_sort(state, column); });
-  cell.set_modifier(std::move(modifier));
-  return au::Node{std::move(cell)};
+  // 表头进 Tab 链：ActionButton(Ghost) 提供 Button 角色 + Enter/Space 激活，
+  // 外观仍是无底文字，悬停才叠色。
+  ActionButton button(au::Node{std::move(content)}, ActionButton::Tone::Ghost,
+                      28.0F, 6.0F);
+  button.set_a11y_label(label);
+  button.set_modifier(expand ? au::Modifier{}.expand().height(28.0F)
+                             : au::Modifier{}.width(width).height(28.0F));
+  button.set_on_click([&state, column] { toggle_entry_sort(state, column); });
+  return au::Node{std::move(button)};
 }
 
 /// @brief 骨架阶段的压测条目：仅 `AURORAZIP_GUI_STRESS=100000` 时合成，
