@@ -217,6 +217,10 @@ namespace iso {
 void register_container();
 }  // namespace iso
 
+namespace msi {
+void register_container();
+}  // namespace msi
+
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
     // the decode-only set). The 7z/zip/tar containers and the gz/bz2/xz/zst
@@ -245,6 +249,7 @@ void register_builtin_containers() {
     iso::register_container();
     cpio::register_container();
     ar::register_container();
+    msi::register_container();
 }
 
 }  // namespace az::format

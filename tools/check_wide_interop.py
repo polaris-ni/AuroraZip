@@ -152,6 +152,48 @@ def check_archive(tar: str, path: pathlib.Path, want_names, want_payloads) -> in
     return problems
 
 
+def check_msi_olefile(corpus: pathlib.Path) -> int:
+    """The CFB fixtures are held against the `olefile` module: a second independent
+    CFB parser. MSI/CFB is outside libarchive's format set, so this is the reverse
+    gate for the msi reader instead of bsdtar."""
+    try:
+        import olefile
+    except ImportError:
+        print("SKIP check_wide_interop: olefile not installed (pip install olefile)")
+        return 0
+    problems = 0
+    for name, wanted in (
+        ("msi_v3_streams.msi", {
+            "SummaryInformation": b"\x05\x01\x02\x03",
+            "Property/storage table": b"storage payload",
+            "big.bin": bytes(range(256)) * 24,
+            "small.txt": b"mini-stream payload\n",
+            "empty.bin": b"",
+        }),
+        ("msi_v4_mini.msi", {"only.txt": b"v4 mini payload\n"}),
+    ):
+        path = corpus / name
+        try:
+            ole = olefile.OleFileIO(str(path))
+        except Exception as error:  # noqa: BLE001 -- any parse failure is a gate failure
+            print(f"FAIL: {name}: olefile cannot parse it: {error}")
+            problems += 1
+            continue
+        with ole:
+            got = {"/".join(parts): ole.openstream(parts).read()
+                   for parts in ole.listdir(streams=True, storages=False)}
+        for stream, expected in wanted.items():
+            if got.get(stream) != expected:
+                print(f"FAIL: {name}: olefile sees {stream!r} as "
+                      f"{(got.get(stream) or b'')[:40]!r}, expected {expected[:40]!r}")
+                problems += 1
+        extra = set(got) - set(wanted)
+        if extra:
+            print(f"FAIL: {name}: olefile lists streams we do not expect: {sorted(extra)!r}")
+            problems += 1
+    return problems
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -222,9 +264,11 @@ def main() -> int:
         print("FAIL: data.tar.xz is not xz-framed")
         problems += 1
 
+    problems += check_msi_olefile(corpus)
+
     if problems:
         return 1
-    print("[OK] wide interop: cab/rpm/deb/iso/cpio/ar fixtures agree with libarchive")
+    print("[OK] wide interop: cab/rpm/deb/iso/cpio/ar/msi fixtures agree with the independent decoders")
     return 0
 
 

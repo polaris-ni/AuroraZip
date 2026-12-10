@@ -619,6 +619,228 @@ def make_ar_with_symbol_table(path):
         handle.write(bytes(out))
 
 
+# ---------------------------------------------------------------------------
+# msi -- Compound File Binary (OLE2): storages become directories, streams become
+# files, and stream bytes are stored uncompressed (which is why the reader has no
+# codec dependency). The builder lays out v3 (512-byte sectors) and v4 (4096).
+# ---------------------------------------------------------------------------
+
+class CfbBuilder:
+    SECTOR_SHIFTS = {3: 9, 4: 12}  # major version -> sector shift
+    MINI_SHIFT = 6
+    CUTOFF = 4096
+    END_OF_CHAIN = 0xFFFFFFFE
+    FREE_SECT = 0xFFFFFFFF
+    FAT_SECT = 0xFFFFFFFD
+
+    def __init__(self, major=3):
+        self.major = major
+        self.sector = 1 << self.SECTOR_SHIFTS[major]
+        self.mini = 1 << self.MINI_SHIFT
+        self.nodes = {0: {"name": "Root Entry", "type": 5, "children": [],
+                          "start": self.END_OF_CHAIN, "size": 0, "mtime": 0, "data": None}}
+        self.next_id = 1         # 0 is reserved for the root
+        self.storages = {}       # path (list of names) -> id
+
+    def _ensure_storage(self, parts):
+        if not parts:
+            return 0
+        key = "/".join(parts)
+        if key in self.storages:
+            return self.storages[key]
+        parent = self._ensure_storage(parts[:-1])
+        node = {"name": parts[-1], "type": 1, "children": [], "start": self.END_OF_CHAIN,
+                "size": 0, "mtime": 0, "data": None}
+        sid = self.next_id
+        self.next_id += 1
+        self.nodes[sid] = node
+        self.storages[key] = sid
+        self.nodes[parent]["children"].append(sid)
+        return sid
+
+    def add_stream(self, path, data, mtime=0):
+        parts = path.split("/")
+        parent = self._ensure_storage(parts[:-1])
+        node = {"name": parts[-1], "type": 2, "children": [], "start": self.END_OF_CHAIN,
+                "size": len(data), "mtime": mtime, "data": data}
+        sid = self.next_id
+        self.next_id += 1
+        self.nodes[sid] = node
+        self.nodes[parent]["children"].append(sid)
+        return sid
+
+    def _alloc_chain(self, data):
+        """Append a whole-sector chain carrying `data` (zero padded); return start id."""
+        padded = data + b"\x00" * ((-len(data)) % self.sector)
+        count = max(1, len(padded) // self.sector)
+        start = self.highest + 1
+        self.highest += count
+        ids = [start + i for i in range(count)]
+        for i, sid in enumerate(ids):
+            self.fat[sid] = ids[i + 1] if i + 1 < count else self.END_OF_CHAIN
+            self.sector_bytes[sid] = padded[i * self.sector:(i + 1) * self.sector]
+        return start
+
+    def _alloc_sectors(self, count):
+        """Reserve `count` consecutive sectors whose content is supplied later."""
+        start = self.highest + 1
+        self.highest += count
+        ids = [start + i for i in range(count)]
+        for i, sid in enumerate(ids):
+            self.fat[sid] = ids[i + 1] if i + 1 < count else self.END_OF_CHAIN
+            self.sector_bytes.setdefault(sid, b"\x00" * self.sector)
+        return ids
+
+    def _mini_chain(self, data):
+        """Split `data` into 64-byte mini sectors and append its mini-FAT chain."""
+        if not data:
+            return self.END_OF_CHAIN
+        padded = data + b"\x00" * ((-len(data)) % self.mini)
+        start = len(self.minifat)
+        count = len(padded) // self.mini
+        for i in range(count):
+            self.minifat.append(start + i + 1 if i + 1 < count else self.END_OF_CHAIN)
+        self.mini_stream += padded
+        return start
+
+    def build(self, root_mtime=0):
+        self.fat = {}           # sector id -> next id
+        self.sector_bytes = {}  # sector id -> content (<= sector bytes)
+        self.highest = -1       # last allocated sector id
+        self.minifat = []
+        self.mini_stream = b""
+
+        # Layout order: directory, mini FAT, mini stream, then large streams. The
+        # mini stream content must exist before _alloc_chain of it is written, so
+        # collect small streams first.
+        small = {sid: n for sid, n in self.nodes.items() if n["type"] == 2 and n["size"] < self.CUTOFF}
+        large = {sid: n for sid, n in self.nodes.items() if n["type"] == 2 and n["size"] >= self.CUTOFF}
+        for sid, node in small.items():
+            node["start"] = self._mini_chain(node["data"] or b"")
+        mini_stream_bytes = self.mini_stream
+
+        entry_count = len(self.nodes) + 1
+        dir_sectors = self._alloc_sectors((entry_count * 128 + self.sector - 1) // self.sector)
+        minifat_count = (len(self.minifat) * 4 + self.sector - 1) // self.sector
+        minifat_ids = self._alloc_sectors(minifat_count) if minifat_count else []
+        self.root_start = self._alloc_chain(mini_stream_bytes) if mini_stream_bytes else self.END_OF_CHAIN
+        for sid, node in large.items():
+            node["start"] = self._alloc_chain(node["data"])
+
+        # FAT sectors themselves live in the FAT: iterate until the count converges.
+        fat_count = 0
+        while True:
+            need = (self.highest + 1 + 127) // 128  # 4-byte entries per sector
+            if need <= fat_count:
+                break
+            for _ in range(need - fat_count):
+                sid = self.highest + 1
+                self.highest += 1
+                self.fat[sid] = self.FAT_SECT
+                self.sector_bytes[sid] = None  # filled below
+            fat_count = need
+        fat_ids = list(range(self.highest - fat_count + 1, self.highest + 1))
+
+        # Root node carries the mini stream facts; its children were collected
+        # during add_stream and must not be rebuilt here.
+        self.nodes[0]["start"] = self.root_start
+        self.nodes[0]["size"] = len(mini_stream_bytes)
+        self.nodes[0]["mtime"] = root_mtime
+        # Sibling chains: each storage's children become a right-linked list.
+        for sid, node in self.nodes.items():
+            kids = node.get("children", [])
+            for i, kid in enumerate(kids):
+                self.nodes[kid]["left"] = self.FREE_SECT
+                self.nodes[kid]["right"] = kids[i + 1] if i + 1 < len(kids) else self.FREE_SECT
+        for sid, node in self.nodes.items():
+            node["child"] = node["children"][0] if node.get("children") else self.FREE_SECT
+
+        # Serialize directory sectors.
+        dir_bytes = bytearray()
+        for sid in [0] + list(range(1, self.next_id)):
+            node = self.nodes[sid]
+            name = node["name"].encode("utf-16-le") + b"\x00\x00"
+            dir_bytes += name.ljust(64, b"\x00")
+            dir_bytes += struct.pack("<H", len(name))
+            dir_bytes += struct.pack("<BB", node["type"], 1)
+            dir_bytes += struct.pack("<III", node.get("left", self.FREE_SECT),
+                                     node.get("right", self.FREE_SECT), node["child"])
+            dir_bytes += b"\x00" * 16          # CLSID
+            dir_bytes += struct.pack("<I", 0)  # state
+            dir_bytes += struct.pack("<Q", 0)  # creation time
+            dir_bytes += struct.pack("<Q", node["mtime"])
+            dir_bytes += struct.pack("<I", node["start"])
+            dir_bytes += struct.pack("<Q", node["size"])
+        for i, sid in enumerate(dir_sectors):
+            self.sector_bytes[sid] = dir_bytes[i * self.sector:(i + 1) * self.sector].ljust(self.sector, b"\x00")
+        # Unused directory entry slots stay zero (type 0): the tree walk never reaches them.
+
+        for i, sid in enumerate(minifat_ids):
+            chunk = b"".join(struct.pack("<I", v)
+                             for v in self.minifat[i * (self.sector // 4):(i + 1) * (self.sector // 4)])
+            self.sector_bytes[sid] = chunk.ljust(self.sector, b"\x00")
+
+        # Serialize FAT sectors (their own ids point at FAT_SECT).
+        fat_bytes = bytearray()
+        for sid in range(0, self.highest + 1):
+            fat_bytes += struct.pack("<I", self.fat.get(sid, self.FREE_SECT))
+        fat_bytes += b"\x00" * ((-len(fat_bytes)) % 4)
+        for i, sid in enumerate(fat_ids):
+            self.sector_bytes[sid] = fat_bytes[i * self.sector:(i + 1) * self.sector].ljust(self.sector, b"\x00")
+
+        # Assemble the file: header + sectors 0..highest.
+        image = bytearray(b"\x00" * ((self.highest + 2) * self.sector))
+        image[0:8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+        image[8:24] = b"\x00" * 16
+        image[24:26] = struct.pack("<H", 0x003E)
+        image[26:28] = struct.pack("<H", self.major)
+        image[28:30] = struct.pack("<H", 0xFFFE)
+        image[30:32] = struct.pack("<H", self.SECTOR_SHIFTS[self.major])
+        image[32:34] = struct.pack("<H", self.MINI_SHIFT)
+        image[40:44] = struct.pack("<I", 0 if self.major == 3 else len(dir_sectors))
+        image[44:48] = struct.pack("<I", fat_count)
+        image[48:52] = struct.pack("<I", dir_sectors[0])
+        image[56:60] = struct.pack("<I", self.CUTOFF)
+        image[60:64] = struct.pack("<I", minifat_ids[0] if minifat_ids else self.END_OF_CHAIN)
+        image[64:68] = struct.pack("<I", len(minifat_ids))
+        image[68:72] = struct.pack("<I", self.END_OF_CHAIN)  # first DIFAT sector
+        image[72:76] = struct.pack("<I", 0)                  # DIFAT sector count
+        for i in range(109):
+            sect = fat_ids[i] if i < len(fat_ids) else self.FREE_SECT
+            image[76 + i * 4:80 + i * 4] = struct.pack("<I", sect)
+        for sid in range(0, self.highest + 1):
+            off = (sid + 1) * self.sector
+            image[off:off + self.sector] = self.sector_bytes.get(sid) or b"\x00" * self.sector
+        return bytes(image)
+
+
+def make_msi_v3(path):
+    """v3 layout: nested storage, a large stream (normal chain), small streams
+    (mini-FAT chain), an empty stream, and one FILETIME timestamp."""
+    big = bytes(range(256)) * 24  # 6144 bytes >= cutoff: ordinary sector chain
+    builder = CfbBuilder(major=3)
+    builder.add_stream("SummaryInformation", b"\x05\x01\x02\x03")
+    builder.add_stream("Property/storage table", b"storage payload")
+    builder.add_stream("big.bin", big)
+    builder.add_stream("small.txt", b"mini-stream payload\n")
+    builder.add_stream("empty.bin", b"")
+    # Give one stream a real FILETIME (2024-01-02T00:00:00Z in 100 ns ticks).
+    filetime = (1704153600 + 11644473600) * 10_000_000
+    for node in builder.nodes.values():
+        if node.get("name") == "small.txt":
+            node["mtime"] = filetime
+    with open(path, "wb") as handle:
+        handle.write(builder.build())
+
+
+def make_msi_v4(path):
+    """v4 layout (4096-byte sectors) with a single small stream in the mini stream."""
+    builder = CfbBuilder(major=4)
+    builder.add_stream("only.txt", b"v4 mini payload\n")
+    with open(path, "wb") as handle:
+        handle.write(builder.build())
+
+
 def main() -> int:
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests/corpus"
     os.makedirs(out_dir, exist_ok=True)
@@ -659,6 +881,9 @@ def main() -> int:
     make_cpio_odc(os.path.join(out_dir, "cpio_odc_1file.cpio"))
 
     make_ar_with_symbol_table(os.path.join(out_dir, "ar_gnu_longnames.a"))
+
+    make_msi_v3(os.path.join(out_dir, "msi_v3_streams.msi"))
+    make_msi_v4(os.path.join(out_dir, "msi_v4_mini.msi"))
 
     print(f"wide corpus written to {out_dir}")
     return 0

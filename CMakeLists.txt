@@ -103,6 +103,7 @@ add_library(az_core STATIC
         src/core/format/ar.cpp
         src/core/format/cpio.cpp
         src/core/format/iso.cpp
+        src/core/format/msi.cpp
         src/core/format/rpm.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
@@ -484,6 +485,12 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_ar PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_ar PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/ar")
     add_test(NAME utest_ar COMMAND utest_ar)
+
+    add_executable(utest_msi tests/utest_msi.cpp)
+    target_link_libraries(utest_msi PRIVATE az_core)
+    target_compile_definitions(utest_msi PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_msi PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/msi")
+    add_test(NAME utest_msi COMMAND utest_msi)
 
     # Reverse golden direction: our writer's archives must decode in libarchive
     # and python zipfile (a second independent parser).

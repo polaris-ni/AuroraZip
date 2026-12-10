@@ -39,6 +39,7 @@ enum class Format : int {
     Deb,       ///< decode only: ar wrapper around control/data tarballs (TASK.md T1.6)
     Cpio,      ///< decode only: newc/crc/odc record stream (TASK.md T1.6)
     Ar,        ///< decode only: member list, also the `.deb`/`.a` base (TASK.md T1.6)
+    Msi,       ///< decode only: CFB compound file streams (TASK.md T1.6 third batch)
 };
 
 /// @brief What a container supports, so the CLI/GUI can pre-check options (AZ-CORE-02).

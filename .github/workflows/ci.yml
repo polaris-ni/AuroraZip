@@ -35,6 +35,9 @@ jobs:
         with:
           arch: x64
 
+      - name: Install interop check dependency (olefile, for check_wide_interop)
+        run: python -m pip install olefile --quiet --disable-pip-version-check
+
       - name: Configure (ninja-x64, aurora via FetchContent)
         run: cmake --preset ninja-x64
 

@@ -46,6 +46,7 @@ constexpr Row kTable[] = {
     {Format::Deb,      "deb",  "deb",  {false, true,  false, false, false, false, "deb"}},
     {Format::Cpio,     "cpio", "cpio", {false, true,  false, false, false, false, "cpio"}},
     {Format::Ar,       "ar",   "ar",   {false, true,  false, false, false, false, "ar"}},
+    {Format::Msi,      "msi",  "msi",  {false, true,  false, false, false, false, "msi"}},
     // clang-format on
 };
 
@@ -131,6 +132,11 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     if (starts_with(header, 257, {0x75, 0x73, 0x74, 0x61, 0x72})) {  // "ustar"
         return Format::Tar;
     }
+    if (starts_with(header, 0, {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1})) {
+        // CFB signature is shared with .doc/.xls and friends; only the extension
+        // decides the identity, mirroring the ar/deb split above.
+        return extension_of(path_hint) == "msi" ? Format::Msi : Format::Unknown;
+    }
 
     // Extension fallback, ordered longest-compound first for tar.gz style names.
     const std::string ext = extension_of(path_hint);
@@ -190,6 +196,9 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     }
     if (ext == "cpio") {
         return Format::Cpio;
+    }
+    if (ext == "msi") {
+        return Format::Msi;  // the CFB signature is ambiguous with office documents, so the name decides
     }
     if (ext == "ar" || ext == "a") {
         return Format::Ar;
