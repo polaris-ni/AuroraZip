@@ -123,3 +123,21 @@ jobs:
         with:
           name: core-coverage
           path: coverage.xml
+
+  sbom:
+    name: SBOM (CycloneDX 1.5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # tools/gen-sbom.py 同时校验版本与 LICENSES/third-party-notices.md 不漂移；
+      # 失败即阻断（NFR-LEG / 04 §6.5）。
+      - name: Generate SBOM
+        run: python3 tools/gen-sbom.py --out sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cdx
+          path: sbom.cdx.json

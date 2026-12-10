@@ -103,3 +103,5 @@ GUI 启动期 journal 恢复/清理逻辑不变（FR-GUI-11）。
 ### 6.5 合规产物
 
 SBOM（cyclonedx 自动生成）+ `LICENSES/` 第三方许可文本（LGPL/unRAR/BSD/MIT 原文）随安装包 `legal/` 目录分发（NFR-LEG / SRS 表 3-4）。
+
+**实现落地（T0.4）**：根 `LICENSE`（MIT）；`LICENSES/` 存放 zlib/bzip2/zstd/lz4/liblzma/7z SDK/LGPL-2.1 七份上游许可原文（索引与来源 URL 见 `LICENSES/README.md`），人工审阅结论在 `LICENSES/third-party-notices.md`（brotli 待 T1.4 接入时补文本）；`tools/gen-sbom.py` 生成 CycloneDX 1.5 SBOM（组件版本与登记表交叉校验，不一致即失败），CI 每次运行产出 `sbom-cdx` artifact；安装包 `legal/` 汇出随发布产物集成落地。
