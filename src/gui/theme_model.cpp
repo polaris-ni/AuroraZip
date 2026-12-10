@@ -18,7 +18,9 @@ auto design_theme(au::ColorScheme scheme) -> au::Theme {
   auto theme = au::Theme::from_style(pinned_theme_style(), scheme);
   const bool dark = scheme == au::ColorScheme::Dark;
   auto &r = theme.roles;
-  r.primary = dark ? au::Color{96, 165, 250} : au::Color{59, 130, 246};
+  // 浅色主色取设计稿 blue-500 的同色相深一档（blue-600）：白字对比 5.17:1，
+  // 满足 NFR-ACC ≥4.5；直接压 blue-500 只有 3.68:1。
+  r.primary = dark ? au::Color{96, 165, 250} : au::Color{37, 99, 235};
   r.on_primary = dark ? au::Color{23, 37, 84} : au::Color{255, 255, 255};
   r.primary_container = dark ? au::Color{30, 58, 95} : au::Color{219, 234, 254};
   r.on_primary_container =

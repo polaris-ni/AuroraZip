@@ -67,9 +67,9 @@ auto main() -> int {
     expect_at_least(name, "focus_ring/surface", r.focus_ring, r.surface, 3.0);
     expect_at_least(name, "outline/surface", r.outline, r.surface, 3.0);
 
-    // 主按钮白字压在 #3B82F6 上按设计稿固定为 3.68:1：同行的大号/粗体阈值 3:1，
-    // 词条与色值由 UI_DESIGN 锚定，不为了通过门禁而改品牌色；其余正文仍按 4.5 守。
-    expect_at_least(name, "on_primary/primary", r.on_primary, r.primary, 3.0);
+    // 主按钮文字：NFR-ACC 要求 ≥4.5。浅色档 primary 取设计稿同色相深一档
+    // （blue-600），白字 5.17:1；不再为 #3B82F6 的 3.68:1 开例外。
+    expect_at_least(name, "on_primary/primary", r.on_primary, r.primary, 4.5);
   }
 
   if (failures != 0) {
