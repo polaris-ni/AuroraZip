@@ -5419,10 +5419,11 @@ auto build_settings(AppState &state) -> au::Node {
 
   // ----- Associations / context menu -----
   auto bit_switch = [&state](au::State<int> &mask, int bit) {
-    auto value = au::State<bool>{(mask.get() & bit) != 0};
-    auto control = au::Switch(value, [&state, &mask, bit](bool on) {
+    const int bit_flag = 1 << bit;
+    auto value = au::State<bool>{(mask.get() & bit_flag) != 0};
+    auto control = au::Switch(value, [&state, &mask, bit, bit_flag](bool on) {
       const int current = mask.get();
-      mask.set(on ? (current | bit) : (current & ~bit));
+      mask.set(on ? (current | bit_flag) : (current & ~bit_flag));
       persist_settings(state);
       apply_file_association(state, bit, on);
     });
@@ -5880,7 +5881,14 @@ auto main(int argc, char **argv) -> int {
 
   // 本地化：先钉区域（设置 → OS 语言 → 支持档，`AURORAZIP_GUI_LOCALE` 可覆盖），
   // 再载入 AUM1 词表；状态栏初值等启动期文案依赖它，故必须早于 `AppState`。
-  auto &boot_prefs = au::preferences::Preferences::instance("aurorazip");
+  // 便携模式（T7.1，FR-DEP-02）：exe 同目录有 portable.flag 时配置就地存
+  // `aurorazip.json`，与安装版（LOCALAPPDATA）数据隔离、并存不串。
+  const std::filesystem::path exe_dir = std::filesystem::path(executable_path).parent_path();
+  const bool portable = !exe_dir.empty() && std::filesystem::exists(exe_dir / "portable.flag");
+  auto &boot_prefs = portable
+                         ? au::preferences::Preferences::instance_at(
+                               "aurorazip", exe_dir / "aurorazip.json")
+                         : au::preferences::Preferences::instance("aurorazip");
   auto boot_settings = azgui::read_settings(boot_prefs);
   azgui::g_ui_locale = azgui::resolve_ui_locale(boot_settings.locale);
   (void)azgui::initialize_i18n();

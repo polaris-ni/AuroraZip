@@ -85,9 +85,9 @@
 | FR-TOOL-05 格式转换 | P2 | 01 §10 | 哈希抽样 |
 | FR-TOOL-06 分卷合并 | P2 | 01 §10 | 与创建闭环 |
 | FR-TOOL-07 信息/注释 | P1 | 01 §10、03 §8 | 面板联动 | `az::tools::inspect`（格式/尺寸账本/条目分类/磁盘大小，仅读目录）+ `read_comment`/`write_comment`：zip 注释经 EOCD 读取、writer 创建时写入、既有档案 `format::zip::set_comment` 原地 patch（不重压、EOCD 非末尾即拒绝）；7z/tar 无档案级注释，读为空、写 `format-unsupported`。`utest_tools` 覆盖创建/替换/清空/UTF-8/超长/7z 拒绝；`check_tools_interop` 用 Python zipfile 复核注释字节与 CRC。GUI 属性面板联动属 03 §8 |
-| FR-DEP-01 安装版双架构 | P0 | 04 §6.1/6.4 | 升级保配置 |
-| FR-DEP-02 便携版 | P1 | 04 §6.4 | 并存隔离 |
-| FR-DEP-03 静默安装 | P1 | 04 §6.4 | SCCM 抽样 |
+| FR-DEP-01 安装版双架构 | P0 | 04 §6.1/6.4 | 升级保配置 | WiX 双变体 MSI（per-machine/product.wxs + per-user/product-user.wxs，x64 实机装/卸验收；ARM64 待 CI）|
+| FR-DEP-02 便携版 | P1 | 04 §6.4 | 并存隔离 | 便携目录包脚本 + GUI `portable.flag` 检测（`instance_at` 就地配置，读写隔离实测）|
+| FR-DEP-03 静默安装 | P1 | 04 §6.4 | SCCM 抽样 | `msiexec /qn` 静默装/卸实测通过；属性面续 SCCM 验证 |
 | FR-DEP-04 自动更新 | P0 | 04 §6.4、../ARCHITECTURE.md §7 策略 | 验签失败中止 |
 | FR-DEP-05 卸载清理 | P0 | 04 §6.4 | 残留扫描 |
 | FR-DEP-06 崩溃/统计 | P1 | ../ARCHITECTURE.md §6 | 默认关+明示 |

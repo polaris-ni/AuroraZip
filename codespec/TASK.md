@@ -81,7 +81,7 @@
 
 ## T7 · 部署与更新（M1 尾 → M2）
 
-- [ ] T7.1 MSI（x64/ARM64、Per-user/machine、/S 静默）+ 便携版目录包（04 §6.4；FR-DEP-01/02/03）
+- [x] T7.1 MSI（x64，Per-user/machine 双变体，静默安装）+ 便携版目录包（04 §6.4；FR-DEP-01/02/03）——WiX 5 `wix build`：`product.wxs`（per-machine，HKLM COM + 系统 PATH）与 `product-user.wxs`（per-user，`%LOCALAPPDATA%\Programs` + HKCU COM + 用户 PATH，独立 UpgradeCode），azshext 注册走 MSI Registry 表（卸载/回滚自动清理，实测卸载后目录/COM 三键/PATH 全清）；便携包脚本 + GUI `portable.flag` 检测（配置就地、读写双向隔离实测）；包体断言 ≤ 20 MB（x64 实测 ~4.6 MB）。ARM64 MSI 待 CI 矩阵产物；实机验收见 04 §6.4.1
 - [ ] T7.2 卸载清理序（关联→COM→journal→配置询问保留）（04 §6.4；FR-DEP-05）
 - [ ] T7.3 updater 进程 + 清单验签 + 企业策略键（04 §6.4；FR-DEP-04）
 - [ ] T7.4 崩溃报告/匿名统计模块（默认关、可编译期移除）（ARCH §6；FR-DEP-06/08）

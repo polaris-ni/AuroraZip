@@ -57,6 +57,18 @@ CLI 目标只链 `core/api/cli` 对象库分组（DESIGN §7.3）：排除窗口
 - 卸载（FR-DEP-05）：卸载序：停任务→清关联（仅摘本应用声明）→反注册 COM→删 journal/临时→询问保留配置。
 - 更新（FR-DEP-04）：独立 `aurorazip-updater.exe`；清单 HTTPS+验签（SRS §6.4，端点待定）；双重校验（Authenticode+摘要）失败即中止；企业策略键可整体禁用；EV 签名纳入发布门槛（表 8-2）。
 
+#### 6.4.1 实现落地（T7.1）
+
+组件清单（Release 分发集，五件）：`aurorazip-gui.exe`、`aurorazip.exe`（进 PATH）、`azapi.dll`、`azshext.dll`、`messages_en.bin`。
+
+- **MSI**（`packaging/msi/`，WiX 5 `wix build`，构建入口 `tools/build-msi.ps1`）：
+  - `product.wxs`（per-machine，ProgramFiles64Folder\AuroraZip，HKLM COM 注册 + 系统 PATH）；`product-user.wxs`（per-user，`%LOCALAPPDATA%\Programs\AuroraZip`，HKCU COM 注册 + 用户 PATH，独立 UpgradeCode）。ARM64 产物待 CI 矩阵出包。
+  - azshext COM 注册写 MSI Registry 表（非 SelfReg）：CLSID InprocServer32（ThreadingModel=Apartment）+ `*\shellex` 与 `Directory\shellex` 两个 ContextMenuHandlers 键；MSI 卸载/回滚自动清理（实测卸载后三键、目录、PATH 全清，T7.2 的 COM/文件清理由 MSI 承担）。
+  - 静默：`msiexec /i <msi> /qn`（MSI 属性面承接 FR-DEP-03，`/S` 是 NSIS 语义，此处以 msiexec 标准属性为准）。
+  - 包体门禁（T7.5 前置断言在 `build-msi.ps1`）：MSI ≤ 20 MB（x64 实测 ~4.6 MB）。
+  - 经验：per-machine MSI 在非提升 shell 静默安装报 1925（需管理员），per-user 变体免提权可全程脚本化验收。
+- **便携版**（`packaging/portable/build-portable.ps1`）：收集五件产物 + 空 `portable.flag`；GUI 启动检测 exe 同目录 `portable.flag` → `Preferences::instance_at("aurorazip", exe_dir/aurorazip.json)`（src/gui/main.cpp），配置就地、与安装版（LOCALAPPDATA）读写双向隔离（实测：预置 mask 0/本机 63，互不串写）；设置页底栏显示"便携模式：配置存于程序目录"。
+
 ### 6.5 合规产物
 
 SBOM（cyclonedx 自动生成）+ `LICENSES/` 第三方许可文本（LGPL/unRAR/BSD/MIT 原文）随安装包 `legal/` 目录分发（NFR-LEG / SRS 表 3-4）。

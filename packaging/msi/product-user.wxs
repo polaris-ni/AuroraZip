@@ -1,0 +1,71 @@
+<!--
+  packaging/msi/product-user.wxs — AuroraZip per-user MSI (TASK.md T7.1,
+  FR-DEP-01). Installs to %LOCALAPPDATA%\Programs\AuroraZip without elevation;
+  shell registration and PATH go to HKCU / the user environment, mirroring the
+  per-machine flavor in product.wxs. Registry-table COM registration means
+  uninstall removes every key automatically (04 §6.4, T7.2 groundwork).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AuroraZip"
+           Manufacturer="AuroraZip Project"
+           Version="0.1.0"
+           UpgradeCode="7C4D2E9B-5A3F-4C18-8D6E-2B9A7C0D1E3F"
+           Scope="perUser"
+           Compressed="yes"
+           Language="1033">
+
+    <SummaryInformation Description="AuroraZip - cross-platform archive tool" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of AuroraZip is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPHELPLINK" Value="https://github.com/polaris-ni/AuroraZip" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AuroraZip" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="GuiExe" Guid="3F2A9C41-8B7D-4C55-9E1A-6D0F2B3C4A5E">
+        <File Id="GuiExeFile" Source="$(BinDir)\aurorazip-gui.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CliExe" Guid="7A4E1D62-9C3B-4F08-8A2D-5E1B6C7D8A9F">
+        <File Id="CliExeFile" Source="$(BinDir)\aurorazip.exe" KeyPath="yes" />
+        <!-- CLI on PATH via the user environment (FR-CLI-01, per-user flavor). -->
+        <Environment Id="CliPath" Name="PATH" Part="last" Value="[INSTALLFOLDER]" Action="set" System="no" />
+      </Component>
+      <Component Id="AzApiDll" Guid="1B8F5A93-4D2E-4A17-B6C9-7E3A8D9F0B1C">
+        <File Id="AzApiDllFile" Source="$(BinDir)\azapi.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="I18nBin" Guid="5C2D8E74-1F6A-4B39-9D0E-8A4C1B2D3E5F">
+        <File Id="I18nBinFile" Source="$(BinDir)\messages_en.bin" KeyPath="yes" />
+      </Component>
+
+      <!-- azshext: DLL plus registry-table COM registration under HKCU. -->
+      <Component Id="AzShextDll" Guid="8E3A6C15-2B9D-4E70-A1F4-C5D6E7F8A9B0">
+        <File Id="AzShextDllFile" Source="$(BinDir)\azshext.dll" KeyPath="yes" />
+        <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{D1F7B1A4-6C2E-4E5B-9B1A-1C4E6F5D3A72}">
+          <RegistryValue Type="string" Value="AuroraZip Context Menu" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]azshext.dll" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\*\shellex\ContextMenuHandlers\AuroraZip">
+          <RegistryValue Type="string" Value="{D1F7B1A4-6C2E-4E5B-9B1A-1C4E6F5D3A72}" />
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shellex\ContextMenuHandlers\AuroraZip">
+          <RegistryValue Type="string" Value="{D1F7B1A4-6C2E-4E5B-9B1A-1C4E6F5D3A72}" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
