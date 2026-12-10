@@ -656,6 +656,11 @@ struct AppState {
   PreviewState preview;
   /// @brief 最近打开的档案（侧栏 Recent 段数据源；最多 6 条）。
   std::vector<std::string> recent;
+  /// @brief 收藏的档案（侧栏 Favorites 段，持久化在同一 Preferences 篮子）。
+  std::vector<std::string> favorites;
+  /// @brief 最近/收藏列表版本：增删后自增，驱动侧栏固定槽位重算。
+  au::State<std::uint32_t> recent_version{0};
+  au::State<std::uint32_t> favorites_version{0};
   /// @brief 当前高亮的侧栏项下标（0 = 第一项）；点击换高亮，不重建树。
   au::State<int> nav_index{0};
   /// @brief 本次构建出的侧栏项（非拥有；每次 `build_side_nav` 重置）。
@@ -843,6 +848,17 @@ struct AppState {
   return au::Node{std::move(heading)};
 }
 
+/// @brief 侧栏空态占位（30dp 行、弱化文字，不可点）。
+/// @param text 空态文案。
+/// @return 占位节点。
+[[nodiscard]] auto nav_empty(au::LocalizedString text) -> au::Node {
+  au::Text hint(au::TextProps().set_content(text).set_font_size(12.0F));
+  hint.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 9.0F, .top = 0.0F, .right = 9.0F, .bottom = 0.0F})
+                            .height(30.0F));
+  return au::Node{std::move(hint)};
+}
+
 /// @brief 侧栏项：图标 + 文案 + 可选右侧计数；点击切换高亮并写 `selected_nav`。
 /// @param state Root state（高亮集合）。
 /// @param index 该项在高亮集合里的下标。
@@ -944,6 +960,11 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs = {})
 
 /// @brief 选中集合变化后按同一排列重建行（不重排）。
 void refresh_selection(AppState &state);
+
+/// @brief 记录/收藏/清理侧栏列表（定义在设置持久化段，供更早的打开路径调用）。
+void record_recent(AppState &state, const std::string &path);
+void toggle_favorite(AppState &state);
+void clear_recent(AppState &state);
 
 /// @brief 把一份下标排列装进虚拟列表（只换 builder，不复制条目）。
 void apply_entry_order(AppState &state, std::vector<std::uint32_t> order);
@@ -2446,20 +2467,62 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   std::vector<au::Node> kids;
   kids.push_back(nav_heading(az::msg::ui::nav::recent()));
   int index = 0;
-  // 最近区第一条绑定「当前档案」：没开档案时显示空态文案，打开后立即换成档案名。
-  kids.push_back(nav_item_live(
-      state, index++, "archive",
-      au::computed([archive = state.archive] {
-        if (archive.get().empty()) {
-          return az::msg::ui::nav::no_recent();
-        }
-        return au::LocalizedString{path_name(archive.get())};
+  // 最近区固定 6 个槽位：文案与可见性都随 `recent_version` 重算，增删不重建树。
+  constexpr std::size_t kRecentSlots = 6;
+  for (std::size_t slot = 0; slot < kRecentSlots; ++slot) {
+    auto visible = au::computed([version = state.recent_version, &state, slot]() {
+      (void)version.get();
+      return slot < state.recent.size();
+    });
+    auto label = au::computed([version = state.recent_version, &state, slot] {
+      (void)version.get();
+      if (slot < state.recent.size()) {
+        return au::LocalizedString{path_name(state.recent[slot])};
+      }
+      return au::LocalizedString{};
+    });
+    kids.push_back(au::Show(
+        visible, nav_item_live(state, ++index, "recent", label, [&state, slot] {
+          if (slot < state.recent.size()) {
+            open_archive(state, state.recent[slot]);
+          }
+        })));
+  }
+  kids.push_back(au::Show(
+      au::computed([version = state.recent_version, &state]() {
+        (void)version.get();
+        return state.recent.empty();
       }),
-      [&state] {
-        if (!state.archive.get().empty()) {
-          open_archive(state, state.archive.get());
-        }
-      }));
+      nav_empty(az::msg::ui::nav::no_recent())));
+
+  kids.push_back(nav_heading(az::msg::ui::nav::favorites()));
+  constexpr std::size_t kFavoriteSlots = 6;
+  for (std::size_t slot = 0; slot < kFavoriteSlots; ++slot) {
+    auto visible = au::computed([version = state.favorites_version, &state, slot]() {
+      (void)version.get();
+      return slot < state.favorites.size();
+    });
+    auto label = au::computed([version = state.favorites_version, &state, slot] {
+      (void)version.get();
+      if (slot < state.favorites.size()) {
+        return au::LocalizedString{path_name(state.favorites[slot])};
+      }
+      return au::LocalizedString{};
+    });
+    kids.push_back(au::Show(
+        visible, nav_item_live(state, ++index, "star", label, [&state, slot] {
+          if (slot < state.favorites.size()) {
+            open_archive(state, state.favorites[slot]);
+          }
+        })));
+  }
+  kids.push_back(au::Show(
+      au::computed([version = state.favorites_version, &state]() {
+        (void)version.get();
+        return state.favorites.empty();
+      }),
+      nav_empty(az::msg::ui::nav::no_favorites())));
+
   kids.push_back(nav_heading(az::msg::ui::nav::this_pc()));
   for (char drive = 'C'; drive <= 'Z'; ++drive) {
     std::string root;
@@ -3205,6 +3268,7 @@ void open_archive(AppState &state, const std::string &path) {
     request_preview(state);
     state.archive_loaded = listed.error.empty();
     if (listed.error.empty()) {
+      record_recent(state, path);
       state.status.set(tr_text(az::msg::ui::status::entries(
         static_cast<std::int64_t>(holder->size()), path_name(path))));
     } else {
@@ -3472,6 +3536,13 @@ class EntryList : public au::LazyList {
                               .set_content(az::msg::ui::details::title())
                               .set_font_size(13.0F));
   heading.set_font_weight(au::FontWeight::SemiBold);
+  auto heading_row =
+      au::Row({au::Node{std::move(heading)},
+               icon_button("star", az::msg::ui::details::favorite(),
+                           [&state] { toggle_favorite(state); })});
+  heading_row.set_main_axis_size(au::MainAxisSize::Max);
+  heading_row.set_main_axis_alignment(au::MainAxisAlignment::SpaceBetween);
+  heading_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
 
   // 预览卡：160dp 高、圆角 12、container_high 底。占位态是类型图标 +
   // “暂无预览”；选中可预览条目后由异步任务把 ImageView / Text 换到前台。
@@ -3594,7 +3665,7 @@ class EntryList : public au::LazyList {
                                                 : az::msg::ui::details::no();
   }));
 
-  auto column = au::Column({au::Node{std::move(heading)},
+  auto column = au::Column({au::Node{std::move(heading_row)},
                             au::Node{std::move(preview)},
                             au::Node{std::move(name)},
                             kv(az::msg::ui::details::size(),
@@ -4477,6 +4548,102 @@ auto read_settings(au::preferences::Preferences &prefs) -> azgui::AppSettings {
   return azgui::settings_from_map(map, azgui::AppSettings{});
 }
 
+/// @brief 收藏档案列表的偏好键（换行分隔；档案路径不含换行）。
+constexpr std::string_view kFavoritesKey{"gui.favorites"};
+
+/// @brief 解析换行分隔的路径列表（空行跳过）。
+auto decode_path_list(std::string_view raw) -> std::vector<std::string> {
+  std::vector<std::string> out;
+  std::size_t start = 0;
+  while (start < raw.size()) {
+    const std::size_t end = raw.find('\n', start);
+    const std::size_t stop = end == std::string_view::npos ? raw.size() : end;
+    if (stop > start) {
+      out.emplace_back(raw.substr(start, stop - start));
+    }
+    start = stop + 1;
+  }
+  return out;
+}
+
+/// @brief 把路径列表编码为换行分隔文本。
+auto encode_path_list(const std::vector<std::string> &paths) -> std::string {
+  std::string out;
+  for (const auto &path : paths) {
+    if (path.empty()) {
+      continue;
+    }
+    if (!out.empty()) {
+      out.push_back('\n');
+    }
+    out.append(path);
+  }
+  return out;
+}
+
+/// @brief 启动时装载最近/收藏列表（呼叫点早于树构建）。
+void load_sidebar_lists(AppState &state, au::preferences::Preferences &prefs) {
+  auto &docs = au::RecentDocuments::instance();
+  docs.attach(prefs);
+  state.recent = docs.list();
+  state.favorites = decode_path_list(prefs.get<std::string>(std::string{kFavoritesKey}, ""));
+}
+
+/// @brief 落盘收藏列表（内存状态已更新，失败不回滚）。
+void persist_favorites(AppState &state) {
+  if (state.prefs == nullptr) {
+    return;
+  }
+  state.prefs->set(std::string{kFavoritesKey}, encode_path_list(state.favorites));
+  (void)state.prefs->flush();
+}
+
+/// @brief 记录一次成功打开：置顶去重、同步偏好并刷新侧栏。
+void record_recent(AppState &state, const std::string &path) {
+  if (path.empty()) {
+    return;
+  }
+  auto &docs = au::RecentDocuments::instance();
+  docs.add(path);
+  docs.sync();
+  state.recent = docs.list();
+  state.recent_version.set(state.recent_version.get() + 1);
+  if (state.prefs != nullptr) {
+    (void)state.prefs->flush();
+  }
+}
+
+/// @brief 清空最近列表（内存 + 偏好墓碑），不动档案本身。
+void clear_recent(AppState &state) {
+  auto &docs = au::RecentDocuments::instance();
+  docs.clear();
+  docs.sync();
+  state.recent.clear();
+  state.recent_version.set(state.recent_version.get() + 1);
+  if (state.prefs != nullptr) {
+    (void)state.prefs->flush();
+  }
+}
+
+/// @brief 切换当前档案的收藏状态（空档案时无动作）。
+void toggle_favorite(AppState &state) {
+  const std::string path = state.archive.get();
+  if (path.empty()) {
+    return;
+  }
+  const auto found = std::ranges::find(state.favorites, path);
+  if (found == state.favorites.end()) {
+    state.favorites.insert(state.favorites.begin(), path);
+    if (state.favorites.size() > 6) {
+      state.favorites.resize(6);
+    }
+  } else {
+    state.favorites.erase(found);
+  }
+  state.favorites_version.set(state.favorites_version.get() + 1);
+  persist_favorites(state);
+}
+
 /// @brief Resolve a persisted language policy into a concrete locale.
 /// @param mode Persisted policy (`System` follows the OS UI language).
 /// @return Locale injected into the window.
@@ -4917,6 +5084,14 @@ auto build_settings(AppState &state) -> au::Node {
            az::msg::ui::settings::telemetry_hint(),
            setting_switch(state, ui.telemetry)),
        settings_row(
+           az::msg::ui::settings::clear_recent(),
+           az::msg::ui::settings::clear_recent_hint(),
+           [&state] {
+             auto clear = text_button(az::msg::ui::settings::clear_recent_action());
+             clear.set_on_click([&state] { clear_recent(state); });
+             return au::Node{std::move(clear)};
+           }()),
+       settings_row(
            az::msg::ui::settings::shell_restart(),
            az::msg::ui::settings::shell_restart_hint(),
            [&state] {
@@ -5278,6 +5453,8 @@ auto main(int argc, char **argv) -> int {
   state.prefs = &boot_prefs;
   state.settings = boot_settings;
   load_settings(state);
+  // 最近档案走 aurora store（Preferences 同篮子持久化）；收藏用同篮子的换行列表。
+  load_sidebar_lists(state, boot_prefs);
   apply_theme_mode(state);
 
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由

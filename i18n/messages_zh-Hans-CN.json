@@ -13,7 +13,9 @@
 
     "ui.nav.recent": "最近打开",
     "ui.nav.this_pc": "此电脑",
+    "ui.nav.favorites": "收藏",
     "ui.nav.no_recent": "暂无最近档案",
+    "ui.nav.no_favorites": "暂无收藏",
     "ui.nav.drive": "此电脑：{root}",
 
     "ui.status.no_archive": "未选择档案。",
@@ -49,6 +51,7 @@
     "ui.list.empty_filter": "当前筛选条件下没有条目。",
 
     "ui.details.title": "详情",
+    "ui.details.favorite": "收藏当前档案",
     "ui.details.no_preview": "无预览",
     "ui.details.size": "大小",
     "ui.details.packed": "压缩后",
@@ -157,6 +160,9 @@
     "ui.settings.telemetry_hint": "默认关闭；绝不收集档案名与路径。",
     "ui.settings.shell_restart": "Shell 集成",
     "ui.settings.shell_restart_hint": "右键菜单与文件关联由安装器或重启生效。",
+    "ui.settings.clear_recent": "最近档案",
+    "ui.settings.clear_recent_hint": "只清空本机列表，不改动档案文件。",
+    "ui.settings.clear_recent_action": "清空列表",
     "ui.settings.restore": "恢复默认",
 
     "ui.tasks.unknown_time": "时间未知",

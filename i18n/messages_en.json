@@ -13,7 +13,9 @@
 
     "ui.nav.recent": "RECENT",
     "ui.nav.this_pc": "THIS PC",
+    "ui.nav.favorites": "FAVORITES",
     "ui.nav.no_recent": "No recent archives",
+    "ui.nav.no_favorites": "No favorites yet",
     "ui.nav.drive": "This PC: {root}",
     "@ui.nav.drive": {"placeholders": {"root": {"type": "string"}}},
 
@@ -59,6 +61,7 @@
     "ui.list.empty_filter": "No entries match the current filter.",
 
     "ui.details.title": "Details",
+    "ui.details.favorite": "Pin this archive to favorites",
     "ui.details.no_preview": "No preview",
     "ui.details.size": "Size",
     "ui.details.packed": "Packed",
@@ -170,6 +173,9 @@
     "ui.settings.telemetry_hint": "Off by default; archive names and paths are never collected.",
     "ui.settings.shell_restart": "Shell integration",
     "ui.settings.shell_restart_hint": "Right-click menu and associations apply after the installer or a restart.",
+    "ui.settings.clear_recent": "Recent archives",
+    "ui.settings.clear_recent_hint": "Removes the local list only; the archives stay untouched.",
+    "ui.settings.clear_recent_action": "Clear list",
     "ui.settings.restore": "Restore defaults",
 
     "ui.tasks.unknown_time": "unknown time",

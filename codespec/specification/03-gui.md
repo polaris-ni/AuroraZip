@@ -43,9 +43,9 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 | 区域 | 实现要点 |
 | --- | --- |
 | 工具栏（48dp） | 主按钮「Extract ▾」+ tonal「Add to archive…」+ tonal「Test」+ ghost 垃圾桶；弹性空白后接 236×32 胶囊搜索框、任务中心与设置图标按钮。左右 12dp、项间 8dp |
-| 侧栏（224dp） | `RECENT` 段一条绑定当前档案（空态显示 `No recent archives`，打开后响应式换成档案名，点击可重开）；`THIS PC` 段按 `fs::exists` 探测 C..Z 盘符生成导航项。项高 30dp、9dp 内边距、选中铺 `primary_container` |
+| 侧栏（224dp） | `RECENT` 段固定 6 个槽位绑 `au::RecentDocuments`（新→旧、去重置顶、Preferences 持久化，打开成功即记录，空态 `No recent archives`）；`FAVORITES` 段固定 6 个槽位，存同一 Preferences 篮子的换行路径表，详情标题栏星标按钮切换当前档案收藏，空态 `No favorites yet`；`THIS PC` 段按 `fs::exists` 探测 C..Z 盘符生成导航项。项高 30dp、9dp 内边距、选中铺 `primary_container` |
 | 条目区 | 列宽 名称弹性 / 大小 92 / 压缩后 92 / 时间 104 / 锁 28（大小与压缩后右对齐、各留 8dp 尾距）；行高 32dp、类型图标 16dp、目录名带 `/`、加密条目锁图标 12dp 取警示色；行底自绘并左右内缩 8dp（选中 `primary_container`、悬停 `roles.hover`、圆角 8）；页脚「N items - X in total」+ 拖出提示 |
-| 详情面板（288dp） | 标题 `Details` + 160dp `container_high` 预览卡（`No preview` 居中）；名称随选中变化（空选中退到档案名）；键值行 Size/Packed/Modified/Type/Encrypted，空选中时显示档案级属性（文件大小/存档时间/`Archive`） |
+| 详情面板（288dp） | 标题 `Details` + 星标收藏按钮（切换当前档案收藏）+ 160dp `container_high` 预览卡（`No preview` 居中）；名称随选中变化（空选中退到档案名）；键值行 Size/Packed/Modified/Type/Encrypted，空选中时显示档案级属性（文件大小/存档时间/`Archive`） |
 | 状态栏（34dp） | 左：档案名与条目数或错误文案；右：选中摘要（`N selected - X`）、磁盘余量、编码 `UTF-8` |
 | 任务 dock | 圆角 14 卡片，`entries` 为空时整块 `au::Show(false)` 隐藏 |
 

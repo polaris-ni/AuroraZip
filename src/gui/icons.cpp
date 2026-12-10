@@ -49,7 +49,7 @@ struct Entry {
 };
 
 /// @brief 语义名表（名与 06-visual 的 icon registry 对齐）。
-constexpr std::array<Entry, 23> kIcons{{
+constexpr std::array<Entry, 24> kIcons{{
     {"app",
      "<rect x=\"3\" y=\"3\" width=\"16\" height=\"16\" rx=\"5\"/>"
      "<polyline points=\"7.5,15 11,7 14.5,15\"/><line x1=\"9\" y1=\"12.5\" x2=\"13\" y2=\"12.5\"/>"},
@@ -121,6 +121,9 @@ constexpr std::array<Entry, 23> kIcons{{
     {"recent",
      "<circle cx=\"11\" cy=\"11\" r=\"7.5\"/>"
      "<polyline points=\"11,6.5 11,11.5 14.5,13.5\"/>"},
+    {"star",
+     "<polygon points=\"11,3.4 13.9,8.5 19.6,9.3 15.4,13.5 16.3,19.2 11,16.4 "
+     "5.7,19.2 6.6,13.5 2.4,9.3 8.1,8.5\"/>"},
     {"play",
      "<polygon points=\"7.5,4.5 18,11 7.5,17.5\"/>"},
 }};
