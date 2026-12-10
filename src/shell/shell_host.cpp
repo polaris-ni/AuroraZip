@@ -39,6 +39,9 @@ namespace az::shell {
         job.action = AzAction::Extract;
         job.extract_mode = AzExtractMode::NamedDir;
         break;
+    case MenuCommand::ListAndPreview:
+        job.action = AzAction::List;
+        break;
     case MenuCommand::CompressToZip:
         job.action = AzAction::Add;
         job.format = "zip";
@@ -57,7 +60,7 @@ namespace az::shell {
 
     // A single-path extract targets that archive; compress takes the archive name
     // from the first selected item's stem at runtime (not needed for validation).
-    if (job.action == AzAction::Extract && !paths.empty()) {
+    if ((job.action == AzAction::Extract || job.action == AzAction::List) && !paths.empty()) {
         job.archive = paths.front();
         job.inputs.clear();
     }
@@ -71,7 +74,7 @@ namespace az::shell {
 /// @param command Menu item chosen.
 /// @return true when the GUI process should own the task.
 [[nodiscard]] auto hands_off_to_gui(MenuCommand command) noexcept -> bool {
-    return command == MenuCommand::AddToArchive;
+    return command == MenuCommand::AddToArchive || command == MenuCommand::ListAndPreview;
 }
 
 }  // namespace az::shell

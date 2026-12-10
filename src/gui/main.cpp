@@ -21,6 +21,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -5721,6 +5722,38 @@ auto main(int argc, char **argv) -> int {
     return 0;
   }
 
+  // Shell 移交（T6.2）：`--job-file <json>` 提交一个已编译任务，`--open <archive>`
+  // 直接打开档案；文件读入后立即删除，JSON 里没有密码。
+  std::string pending_job;
+  std::string pending_open;
+  {
+    std::string job_file;
+    for (std::size_t i = 1; i < arguments.size(); ++i) {
+      if (arguments[i] == "--job-file" && i + 1 < arguments.size()) {
+        job_file = arguments[++i];
+      } else if (arguments[i] == "--open" && i + 1 < arguments.size()) {
+        pending_open = arguments[++i];
+      } else if (pending_open.empty() && i == 1 && !arguments[i].empty() &&
+                 arguments[i][0] != '-') {
+        pending_open = arguments[i];
+      }
+    }
+    if (!job_file.empty()) {
+      std::ifstream in{job_file, std::ios::binary};
+      if (in) {
+        std::ostringstream buffer;
+        buffer << in.rdbuf();
+        pending_job = buffer.str();
+        if (pending_job.size() >= 3 && pending_job.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+          pending_job.erase(0, 3);
+        }
+        in.close();
+      }
+      std::error_code ec;
+      std::filesystem::remove(job_file, ec);
+    }
+  }
+
   // 本地化：先钉区域（设置 → OS 语言 → 支持档，`AURORAZIP_GUI_LOCALE` 可覆盖），
   // 再载入 AUM1 词表；状态栏初值等启动期文案依赖它，故必须早于 `AppState`。
   auto &boot_prefs = au::preferences::Preferences::instance("aurorazip");
@@ -5789,10 +5822,26 @@ auto main(int argc, char **argv) -> int {
     initial_select = std::atoi(select);
   }
   app.set_on_frame([&state, &apply_breakpoints, main_window_ptr, last_width,
-                    initial_archive, initial_select, recovery_done = false]() mutable {
+                    initial_archive, initial_select, recovery_done = false,
+                    pending_job, pending_open]() mutable {
     if (!recovery_done) {
       recovery_done = true;
       (void)recover_journal_tasks(state);
+    }
+    if (!pending_open.empty()) {
+      auto path = std::move(pending_open);
+      pending_open.clear();
+      azgui::open_archive(state, path);
+    }
+    if (!pending_job.empty()) {
+      auto text = std::move(pending_job);
+      pending_job.clear();
+      auto parsed = az::jobspec_from_json(text);
+      if (parsed.ok()) {
+        submit(parsed.value(), state);
+      } else {
+        state.status.set("cannot start the shell task");
+      }
     }
     const float width = main_window_ptr->size().width;
     if (width != last_width) {

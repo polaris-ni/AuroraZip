@@ -16,6 +16,8 @@
 
 `IContextMenu::QueryContextMenu` 插入顶级分组项 **AuroraZip ▸**：`解压到当前位置 / 智能解压 / 解压到 "<档案名>\" / 列出并预览 / 压缩为 ZIP / 压缩为 7z / 添加到压缩包…(向导) / 测试完整性`。多选与混合选择（文件夹+文件）统一编译 JobSpec 输入集合（FR-SHL-03）。`Invoke` 执行策略（AZ-SHL-01）：轻任务（解压到指定目录、非加密）直接 `az_job_execute` 并 `SystemTray` 进度气泡；向导类与重任务 `CreateProcess` 移交 GUI（`--job <base64-jobspec>`）——explorer 进程内不长任务。
 
+- **T6.2 经典菜单已落（2026-12-10）**：八项顺序按上表，`InvokeCommand` 拒绝字符串 verb/越界命令号后，用 `az::shell::build_job` 生成 JobSpec，再以最小 `az.jobspec.v1` 文本（action/archive/inputs/format/extract_mode/overwrite/yes，**不含密码**）写入 `%TEMP%\AuroraZip-job-<pid>-<tick>.azjob`，`CreateProcessW` 启动同目录 `aurorazip-gui.exe --job-file <file>` 移交；GUI 在单实例取得后读入、剥 UTF-8 BOM、关闭句柄并删除文件，首帧 `jobspec_from_json` 成功后 `submit`，失败在状态栏报 “cannot start the shell task”。“列出并预览”走 `--open <archive>`，直接进档案列表而非任务队列。explorer 侧仍不加载引擎、不跑任务；`Invoke` 的路径数组来自 `Initialize` 时缓存的 CF_HDROP（O(n) 复制），菜单查询 O(1)。500 项选择由 `utest_shell_com` 的 `FakeDrop` 注入并在 250 ms 内完成查询。**本轮统一走 GUI 移交**：轻任务直执行与 `SystemTray` 气泡尚未接入，待后续在 azapi 回调 + 驻留托盘进程可用后补；当前“不重活”优先。
+
 ## 3 Windows 11 新式菜单（FR-SHL-02）
 
 `IExplorerCommand` 双级结构：一级 4 项（智能解压/解压到…/压缩为 ZIP/添加到压缩包…），二级「更多选项」Flyout 承接全量；`GetFlags` 依选中项动态显隐（档案/文件夹/多选判定用 `SHGetPropertyForKey` 读扩展名+属性）。`IsEnabled/GetState` 缓存探测结果 100 ms 防抖。注册：`HKLM\SOFTWARE\Classes\CLSID\{...}\InprocServer32` + `Windows.ShellExt` 关联；24H2 抽样验收；注册失败或 OS < Win11 自动回退经典路径（SRS §6.2 回退要求）。Shift 调传统菜单为 OS 内建行为（「其他选项」），文案引导。

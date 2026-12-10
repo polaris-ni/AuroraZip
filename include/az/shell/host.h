@@ -19,6 +19,7 @@ enum class MenuCommand : int {
     ExtractHere = 0,
     SmartExtract,
     ExtractToNamedDir,
+    ListAndPreview,
     CompressToZip,
     CompressTo7z,
     AddToArchive,

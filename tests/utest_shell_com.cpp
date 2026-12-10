@@ -2,16 +2,19 @@
 /// @brief azshext.dll COM skeleton smoke test (TASK.md T6.1).
 ///
 /// Loads the DLL by path, asks its class factory for IContextMenu3, builds a
-/// dummy HMENU and checks the seven commands + one canonical verb. Nothing is
-/// registered and no task is executed.
+/// dummy HMENU and checks the eight commands, one canonical verb and a 500-item
+/// selection. Nothing is registered and no task is executed.
 
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 
+#include <chrono>
+#include <cstring>
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "az/shell/azshext.h"
 
@@ -25,6 +28,86 @@ void expect(bool condition, const char *what) {
     ++failures;
   }
 }
+
+/// @brief IDataObject carrying one CF_HDROP with @p count fake archive paths.
+class FakeDrop final : public IDataObject {
+public:
+  explicit FakeDrop(unsigned count) {
+    const DWORD bytes = static_cast<DWORD>(sizeof(DROPFILES) +
+                                          (count + 2) * (MAX_PATH + 1) * sizeof(wchar_t));
+    drop_ = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    auto *header = static_cast<DROPFILES *>(GlobalLock(drop_));
+    header->pFiles = sizeof(DROPFILES);
+    header->fWide = TRUE;
+    auto *text = reinterpret_cast<wchar_t *>(reinterpret_cast<char *>(header) + sizeof(DROPFILES));
+    for (unsigned i = 0; i < count; ++i) {
+      swprintf(text, MAX_PATH + 1, L"C:\\fake\\archive%03u.zip", i);
+      text += wcslen(text) + 1;
+    }
+    GlobalUnlock(drop_);
+  }
+  ~FakeDrop() { GlobalFree(drop_); }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override {
+    if (out == nullptr) {
+      return E_POINTER;
+    }
+    if (riid == IID_IUnknown || riid == IID_IDataObject) {
+      *out = this;
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --refs_;
+    if (left == 0) {
+      delete this;
+    }
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE GetData(FORMATETC *format, STGMEDIUM *medium) override {
+    if (format == nullptr || medium == nullptr || format->cfFormat != CF_HDROP) {
+      return DV_E_FORMATETC;
+    }
+    const HGLOBAL copy = GlobalAlloc(GMEM_MOVEABLE, GlobalSize(drop_));
+    if (copy == nullptr) {
+      return E_OUTOFMEMORY;
+    }
+    void *src = GlobalLock(drop_);
+    void *dst = GlobalLock(copy);
+    memcpy(dst, src, GlobalSize(drop_));
+    GlobalUnlock(drop_);
+    GlobalUnlock(copy);
+    medium->tymed = TYMED_HGLOBAL;
+    medium->hGlobal = copy;
+    medium->pUnkForRelease = nullptr;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *, STGMEDIUM *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC *format) override {
+    return format != nullptr && format->cfFormat == CF_HDROP ? S_OK : DV_E_FORMATETC;
+  }
+  HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC *, FORMATETC *out) override {
+    if (out != nullptr) {
+      out->ptd = nullptr;
+    }
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE SetData(FORMATETC *, STGMEDIUM *, BOOL) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD, IEnumFORMATETC **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC *, DWORD, IAdviseSink *, DWORD *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA **) override { return E_NOTIMPL; }
+
+private:
+  HGLOBAL drop_ = nullptr;
+  ULONG refs_ = 1;
+};
 
 } // namespace
 
@@ -70,8 +153,8 @@ auto main() -> int {
   if (menu != nullptr) {
     HMENU root = CreatePopupMenu();
     const HRESULT inserted = menu->QueryContextMenu(root, 0, 1, 100, CMF_NORMAL);
-    expect(SUCCEEDED(inserted) && HRESULT_CODE(inserted) == 7,
-           "seven commands are offered");
+    expect(SUCCEEDED(inserted) && HRESULT_CODE(inserted) == 8,
+           "eight commands are offered");
     expect(GetMenuItemCount(root) == 1, "one top-level AuroraZip submenu");
     wchar_t verb[64] = {};
     expect(SUCCEEDED(menu->GetCommandString(0, GCS_VERBW, nullptr,
@@ -79,6 +162,34 @@ auto main() -> int {
                                             sizeof(verb))) &&
                std::wstring{verb} == L"AuroraZip.ExtractHere",
            "the first canonical verb is stable");
+    expect(SUCCEEDED(menu->GetCommandString(3, GCS_VERBW, nullptr,
+                                            reinterpret_cast<LPSTR>(verb),
+                                            sizeof(verb))) &&
+               std::wstring{verb} == L"AuroraZip.ListAndPreview",
+           "list-and-preview keeps the documented slot");
+
+    // FR-SHL-03: a 500-item selection must not make the menu query slow.
+    IShellExtInit *init = nullptr;
+    if (SUCCEEDED(menu->QueryInterface(IID_IShellExtInit,
+                                       reinterpret_cast<void **>(&init))) &&
+        init != nullptr) {
+      FakeDrop drop(500);
+      expect(SUCCEEDED(init->Initialize(nullptr, &drop, nullptr)),
+             "500 selected paths are accepted");
+      HMENU many = CreatePopupMenu();
+      const auto started = std::chrono::steady_clock::now();
+      const HRESULT bulk = menu->QueryContextMenu(many, 0, 1, 100, CMF_NORMAL);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - started)
+                               .count();
+      expect(SUCCEEDED(bulk) && HRESULT_CODE(bulk) == 8,
+             "the menu still inserts eight commands");
+      expect(elapsed < 250, "500-item menu query stays under 250 ms");
+      DestroyMenu(many);
+      init->Release();
+    } else {
+      expect(false, "IShellExtInit is exposed");
+    }
     menu->Release();
     DestroyMenu(root);
   }

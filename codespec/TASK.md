@@ -72,8 +72,8 @@
 
 ## T6 · Shell 集成与平台层（M1）
 
-- [x] T6.1 azshext.dll：COM 出口骨架、动态加载 azapi、explorer 内禁重活（04 §1、ARCH §1）——`src/shell/azshext.cpp` + `azshext.def` 产出 35 KB DLL，`IShellExtInit`+`IContextMenu3`+`IObjectWithSite`（Apartment），`Initialize` 只复制 CF_HDROP 路径，`QueryContextMenu` 插 `AuroraZip` 子菜单七项（静态标签 + 稳定 verb/帮助），`InvokeCommand` 返回 `E_NOTIMPL` 把执行留给 T6.2；首次查询仅 `ApiHost::load` 自检，不跑任务。`DllRegisterServer` 写 HKLM CLSID/InprocServer32 与 `*\shellex`、`Directory\shellex` 两键，卸载对称删除；`dumpbin /dependents` 无 azapi/az_core。`utest_shell_com` 加载 DLL、取 `IContextMenu3`、插七项并校验 verb/卸载计数，65→66 项测试
-- [ ] T6.2 经典右键菜单全项（含多选/混合选择 500 项无超时）（04 §2；FR-SHL-01/03）
+- [x] T6.1 azshext.dll：COM 出口骨架、动态加载 azapi、explorer 内禁重活（04 §1、ARCH §1）——`src/shell/azshext.cpp` + `azshext.def` 产出 35 KB DLL，`IShellExtInit`+`IContextMenu3`+`IObjectWithSite`（Apartment），`Initialize` 只复制 CF_HDROP 路径，`QueryContextMenu` 插 `AuroraZip` 子菜单八项（静态标签 + 稳定 verb/帮助），`InvokeCommand` 把任务写成临时 `.azjob` 并移交 GUI（`--job-file`）；首次查询仅 `ApiHost::load` 自检，不跑任务。`DllRegisterServer` 写 HKLM CLSID/InprocServer32 与 `*\shellex`、`Directory\shellex` 两键，卸载对称删除；`dumpbin /dependents` 无 azapi/az_core。`utest_shell_com` 加载 DLL、取 `IContextMenu3`、插八项并校验 verb/卸载计数，另用 CF_HDROP 500 项选择计时（65→66 项测试
+- [x] T6.2 经典右键菜单全项（含多选/混合选择 500 项无超时）（04 §2；FR-SHL-01/03）——八项顺序对齐 04 §2（含“列出并预览”）；`InvokeCommand` 校验命令号后 `build_job` → 最小 `az.jobspec.v1`（action/archive/inputs/format/yes，无密码）写入 `%TEMP%\AuroraZip-job-<pid>-<tick>.azjob`，`CreateProcessW` 启动同目录 `aurorazip-gui.exe --job-file`；GUI 读入即删文件并在首帧 `jobspec_from_json` + `submit`，支持 UTF-8 BOM。列表项走 `--open <archive>` 直接进浏览器视图。500 项 CF_HDROP 经 `IShellExtInit` 注入后菜单查询 <250 ms（实测毫秒级）。`utest_shell_com` 校验八项、slot 3 verb 与 500 项时限；实机 `--job-file` 解压 `preview-demo.zip` 到 `build\t62-out` 成功，`--open` 打开条目列表
 - [ ] T6.3 Win11 IExplorerCommand 二级 + 图标 + 回退（04 §3；FR-SHL-02）
 - [ ] T6.4 文件关联声明候选（不抢默认）+ 拖程序图标（04 §4；FR-SHL-04/05、SRS §6.3）
 - [ ] T6.5 pa 门面：时间戳/扩展属性/CSPRNG/DPAPI/通知/占位符（04 §5）

@@ -44,6 +44,7 @@ const wchar_t *const kLabels[] = {
     L"Extract here",
     L"Smart extract",
     L"Extract to \"<name>\\\"",
+    L"List and preview",
     L"Compress to ZIP",
     L"Compress to 7z",
     L"Add to archive...",
@@ -54,6 +55,7 @@ const wchar_t *const kVerbs[] = {
     L"AuroraZip.ExtractHere",
     L"AuroraZip.SmartExtract",
     L"AuroraZip.ExtractToNamedDir",
+    L"AuroraZip.ListAndPreview",
     L"AuroraZip.CompressToZip",
     L"AuroraZip.CompressTo7z",
     L"AuroraZip.AddToArchive",
@@ -64,6 +66,7 @@ const wchar_t *const kHelp[] = {
     L"Extract the selected archive next to itself",
     L"Choose extraction behaviour automatically",
     L"Extract into a folder named after the archive",
+    L"Open the archive in AuroraZip and list its entries",
     L"Compress the selection into a ZIP archive",
     L"Compress the selection into a 7z archive",
     L"Open AuroraZip to configure a new archive",
@@ -72,13 +75,191 @@ const wchar_t *const kHelp[] = {
 
 constexpr UINT kCommandCount = static_cast<UINT>(std::size(kLabels));
 
-auto module_path() -> std::wstring {
-  wchar_t buffer[MAX_PATH * 4] = {};
+auto utf8_to_wide(const std::string &text) -> std::wstring {
+  if (text.empty()) {
+    return {};
+  }
+  const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                         nullptr, 0);
+  if (length <= 0) {
+    return {};
+  }
+  std::wstring wide(static_cast<std::size_t>(length), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+  return wide;
+}
+
+auto json_escape(const std::string &text) -> std::string {
+  std::string out;
+  out.reserve(text.size() + 2);
+  for (const char ch : text) {
+    switch (ch) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(ch) < 0x20) {
+        out += '?';
+      } else {
+        out += ch;
+      }
+    }
+  }
+  return out;
+}
+
+/// @brief Minimal az.jobspec.v1 document for the fields the menu sets.
+auto job_json(const az::JobSpec &job) -> std::string {
+  const char *action = "add";
+  switch (job.action) {
+  case az::AzAction::Extract:
+    action = "extract";
+    break;
+  case az::AzAction::List:
+    action = "list";
+    break;
+  case az::AzAction::Test:
+    action = "test";
+    break;
+  default:
+    action = "add";
+    break;
+  }
+  const char *mode = "smart";
+  switch (job.extract_mode) {
+  case az::AzExtractMode::Here:
+    mode = "here";
+    break;
+  case az::AzExtractMode::NamedDir:
+    mode = "named-dir";
+    break;
+  case az::AzExtractMode::Flat:
+    mode = "flat";
+    break;
+  default:
+    mode = "smart";
+    break;
+  }
+  std::string out = "{\"schema\":\"az.jobspec.v1\",\"action\":\"";
+  out += action;
+  out += "\",\"archive\":\"" + json_escape(job.archive) + "\",\"format\":\"" +
+         json_escape(job.format) + "\",\"extract_mode\":\"" + mode +
+         "\",\"overwrite\":\"ask\",\"yes\":";
+  out += job.assume_yes ? "true" : "false";
+  out += ",\"inputs\":[";
+  for (std::size_t i = 0; i < job.inputs.size(); ++i) {
+    if (i != 0) {
+      out += ',';
+    }
+    out += '"' + json_escape(job.inputs[i]) + '"';
+  }
+  out += "]}";
+  return out;
+}
+
+auto module_path() -> std::wstring {  wchar_t buffer[MAX_PATH * 4] = {};
   const DWORD length = GetModuleFileNameW(g_module, buffer, static_cast<DWORD>(std::size(buffer)));
   if (length == 0 || length >= std::size(buffer)) {
     return {};
   }
   return std::wstring{buffer, length};
+}
+
+/// @brief Absolute path of the GUI next to this DLL (empty when absent).
+auto gui_path() -> std::wstring {
+  std::wstring dir = module_path();
+  if (dir.empty()) {
+    return {};
+  }
+  const std::size_t slash = dir.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) {
+    return {};
+  }
+  dir.resize(slash + 1);
+  dir += L"aurorazip-gui.exe";
+  return GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring{} : dir;
+}
+
+/// @brief Write the JobSpec to a private temp file the GUI consumes and deletes.
+auto write_job_file(const std::string &json) -> std::wstring {
+  wchar_t temp[MAX_PATH] = {};
+  if (GetTempPathW(static_cast<DWORD>(std::size(temp)), temp) == 0) {
+    return {};
+  }
+  const std::wstring file = std::wstring{temp} + L"AuroraZip-job-" +
+                            std::to_wstring(GetCurrentProcessId()) + L"-" +
+                            std::to_wstring(GetTickCount64()) + L".azjob";
+  HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return {};
+  }
+  DWORD written = 0;
+  const bool ok = WriteFile(handle, json.data(), static_cast<DWORD>(json.size()), &written,
+                            nullptr) != 0 &&
+                  written == json.size();
+  CloseHandle(handle);
+  if (!ok) {
+    DeleteFileW(file.c_str());
+    return {};
+  }
+  return file;
+}
+
+/// @brief Hand one compiled JobSpec to a fresh GUI process (never run work here).
+auto launch_gui_job(const std::string &json) -> bool {
+  const std::wstring file = write_job_file(json);
+  if (file.empty()) {
+    return false;
+  }
+  const std::wstring gui = gui_path();
+  std::wstring command = L"\"" + (gui.empty() ? std::wstring{L"aurorazip-gui.exe"} : gui) +
+                         L"\" --job-file \"" + file + L"\"";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
+                                      nullptr, nullptr, &startup, &process);
+  if (started != 0) {
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+  }
+  DeleteFileW(file.c_str());
+  return false;
+}
+
+/// @brief Hand one archive path to a fresh GUI process (list & preview).
+auto launch_gui_open(const std::string &path) -> bool {
+  if (path.empty()) {
+    return false;
+  }
+  const std::wstring gui = gui_path();
+  std::wstring command = L"\"" + (gui.empty() ? std::wstring{L"aurorazip-gui.exe"} : gui) +
+                         L"\" --open \"" + utf8_to_wide(path) + L"\"";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0,
+                                      nullptr, nullptr, &startup, &process);
+  if (started != 0) {
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+  }
+  return false;
 }
 
 auto clsid_string() -> std::wstring {
@@ -232,9 +413,21 @@ class ContextMenu final : public IContextMenu3, public IShellExtInit, public IOb
       if (info == nullptr || HIWORD(reinterpret_cast<UINT_PTR>(info->lpVerb)) != 0) {
         return E_INVALIDARG;
       }
-      // T6.1 只搭出口：真正的轻任务直执行与 GUI 移交在 T6.2 接线，避免在
-      // explorer 内启动长任务（04 §1/§2）。
-      return E_NOTIMPL;
+      const UINT command = LOWORD(reinterpret_cast<UINT_PTR>(info->lpVerb));
+      if (command >= kCommandCount || paths_.empty()) {
+        return E_INVALIDARG;
+      }
+      if (command == static_cast<UINT>(az::shell::MenuCommand::ListAndPreview)) {
+        return launch_gui_open(paths_.front()) ? S_OK : E_FAIL;
+      }
+      // explorer 内不跑任务：把经典菜单选择编译成 JobSpec，交给同目录的
+      // aurorazip-gui.exe --job-file 执行（T6.2 移交路径；轻任务直执行另列）。
+      const az::JobSpec job =
+          az::shell::build_job(static_cast<az::shell::MenuCommand>(command), paths_);
+      if (!launch_gui_job(job_json(job))) {
+        return E_FAIL;
+      }
+      return S_OK;
     }
 
     auto HandleMenuMsg(UINT message, WPARAM wparam, LPARAM lparam) -> HRESULT override {

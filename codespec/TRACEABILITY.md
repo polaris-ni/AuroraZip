@@ -72,9 +72,9 @@
 | FR-CLI-08 GUI/CLI 一致 | P0 | DESIGN AZ-DES-01、02 §8、../ARCHITECTURE.md §3.2 | 哈希一致回归。两端先把意图编译为同一 `az.jobspec.v1`，再经同一 C ABI `az_job_execute`/`az_task_wait` 执行（T3.1，`utest_api`）；求解路径一致由同 JobSpec 保证。`tools/check_cli_consistency.py` 对同一输入分别跑 CLI 与 `azapi.dll` 的 `az_job_execute`（GUI 同款 JobSpec），比对两档案 SHA-256；已接入 ctest。JobSpec 已冻结 31 键（`codespec/schemas/az.jobspec.v1.schema.json` + `specification/07-jobspec.md`）：`to_json()` 规范形、`jobspec_from_json()` 严格类型/必填/未知/重复/尾随，`utest_jobspec` 往返与拒绝用例，`check_jobspec_schema` 门禁核对三处键集 |
 | FR-CLI-09 Unicode 输出 | P0 | 02 §4 | 中文回显。Windows 入口 `SetConsole{Output,Input}CP(CP_UTF8)` 并用 `GetCommandLineW`/`CommandLineToArgvW` 重取 UTF-8 argv；`io::fopen_utf8` 统一所有容器/日志/列表文件的 UTF-8 打开，7z SDK 读侧用 `InFile_OpenW`，`fs::enumerate` 的根与条目名走 `io::to_path`/`io::to_utf8`。`tools/check_cli_unicode.py` 用 CP936 不可表示的 emoji+CJK 名对 zip/7z/tar 做建包、JSON 列名、文本回显与 `-e` 解包往返 |
 | FR-CLI-10 环境变量 | P2 | 02 §7 | 冲突规则。`src/cli/env_options.cpp` shell 式切分 + 策略护栏：动作/位置/`--`/help/version 拒绝，按 arity 跳过选项值；token 插在 `argv[0]` 与用户参数之间，显式参数 last-wins。`utest_cli` 覆盖切分与拒绝矩阵，`tools/check_cli_env.py` 断言策略 `--json` 生效、显式 `--level 1` 覆盖策略 `--level 9` 后档案哈希一致、违规均 7 |
-| FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖 |
+| FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖。`azshext.dll` 的 `ContextMenu` 插 `AuroraZip` 子菜单八项（Extract here / Smart extract / Extract to named dir / List and preview / ZIP / 7z / Add wizard / Test）；`InvokeCommand` 编 JobSpec → `%TEMP%\AuroraZip-job-*.azjob` → `aurorazip-gui.exe --job-file`，GUI 首帧消费并删文件；`--open` 进列表。`utest_shell_com` 覆盖八项、verb 与 500 项时限；实机 job-file 解压与 --open 已验。轻任务直执行/托盘气泡待后续 |
 | FR-SHL-02 新式菜单 | P0 | 04 §3 | 24H2 抽样+回退 |
-| FR-SHL-03 多选批量 | P0 | 04 §1/§2、../ARCHITECTURE.md §3.2 | 500 项无超时。`include/az/shell/host.h` 的 `build_job` 纯函数按选中路径直接填 `JobSpec.inputs`（不复制路径内容、不做 I/O），`utest_shell` 用 500 项断言数量与 O(n) 组装；COM 接口与真实菜单枚举属 T6.1/T6.2 |
+| FR-SHL-03 多选批量 | P0 | 04 §1/§2、../ARCHITECTURE.md §3.2 | 500 项无超时。`include/az/shell/host.h` 的 `build_job` 纯函数按选中路径直接填 `JobSpec.inputs`（不复制路径内容、不做 I/O），`utest_shell` 用 500 项断言数量与 O(n) 组装；`utest_shell_com` 的 `FakeDrop` 注入 500 项 CF_HDROP，`Initialize` 复制路径后 `QueryContextMenu` 实测 <250 ms，菜单仍八项 |
 | FR-SHL-04 拖程序图标 | P1 | 04 §4 | 默认值来自设置 |
 | FR-SHL-05 关联管理 | P0 | 04 §4、§6.4 卸载 | 卸载自动清理 |
 | FR-SHL-06 预览处理器 | P2 | 04 §4 | 冲突检测 |
