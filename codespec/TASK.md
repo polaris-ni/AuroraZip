@@ -72,7 +72,7 @@
 
 ## T6 · Shell 集成与平台层（M1）
 
-- [ ] T6.1 azshext.dll：COM 出口骨架、动态加载 azapi、explorer 内禁重活（04 §1、ARCH §1）
+- [x] T6.1 azshext.dll：COM 出口骨架、动态加载 azapi、explorer 内禁重活（04 §1、ARCH §1）——`src/shell/azshext.cpp` + `azshext.def` 产出 35 KB DLL，`IShellExtInit`+`IContextMenu3`+`IObjectWithSite`（Apartment），`Initialize` 只复制 CF_HDROP 路径，`QueryContextMenu` 插 `AuroraZip` 子菜单七项（静态标签 + 稳定 verb/帮助），`InvokeCommand` 返回 `E_NOTIMPL` 把执行留给 T6.2；首次查询仅 `ApiHost::load` 自检，不跑任务。`DllRegisterServer` 写 HKLM CLSID/InprocServer32 与 `*\shellex`、`Directory\shellex` 两键，卸载对称删除；`dumpbin /dependents` 无 azapi/az_core。`utest_shell_com` 加载 DLL、取 `IContextMenu3`、插七项并校验 verb/卸载计数，65→66 项测试
 - [ ] T6.2 经典右键菜单全项（含多选/混合选择 500 项无超时）（04 §2；FR-SHL-01/03）
 - [ ] T6.3 Win11 IExplorerCommand 二级 + 图标 + 回退（04 §3；FR-SHL-02）
 - [ ] T6.4 文件关联声明候选（不抢默认）+ 拖程序图标（04 §4；FR-SHL-04/05、SRS §6.3）

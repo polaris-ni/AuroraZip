@@ -10,6 +10,7 @@
 - 进程内**禁止**静态链引擎（../ARCHITECTURE.md §1）；仅 `LoadLibrary("azapi.dll")` 动态获取 C ABI；`DllRegisterServer` 由安装器调用。
 - 任何异常不得越过 COM 边界；菜单查询回调 O(选中数) 内返回（≤ 500 项多选无超时，FR-SHL-03：仅缓存路径指针数组，延迟到 Invoke 才物化 JobSpec）。
 - **动态 ABI 已落地形态（TASK.md T3.3）**：`include/az/shell/api_host.h` + `src/shell/api_host.cpp` 的 `ApiHost` 用 `LoadLibraryW`/`dlopen` 显式加载 `azapi.dll`/`libazapi.so`，逐个解析 13 个导出并保存函数指针；`ApiHost` 不复制引擎对象、不静态链接 `az_core`，析构/`unload()` 释放模块。CMake 共享目标 `azapi` 以 `AZ_API_SHARED`/`AZ_API_BUILDING` 导出 C ABI，`az_shell` 只含菜单 JobSpec 编译与加载器。`include/az/shell/host.h` 的 `build_job` 是经典菜单与 Win11 菜单共用的纯函数。COM 接口本体与注册表（T6.1/T6.2）在此之上拼接，不新增引擎路径。
+- **T6.1 骨架已落（2026-12-10）**：`src/shell/azshext.cpp` + `azshext.def` 产出 35 KB `azshext.dll`，导出 `DllGetClassObject` / `DllCanUnloadNow` / `DllRegisterServer` / `DllUnregisterServer`；`ContextMenu` 实现 `IShellExtInit` + `IContextMenu3` + `IObjectWithSite`（Apartment），`IShellExtInit::Initialize` 只把 CF_HDROP 路径复制成 UTF-8 数组，`QueryContextMenu` 用静态标签插一个 `AuroraZip` 子菜单七项（Extract here / Smart extract / Extract to "<name>\" / Compress to ZIP / Compress to 7z / Add to archive... / Test integrity），`GetCommandString` 给稳定 verb 与帮助文本；`InvokeCommand` 暂返回 `E_NOTIMPL`，把实际轻任务直执行与 GUI 移交留给 T6.2，保证 explorer 内不启长任务。首次 `QueryContextMenu` 仅尝试 `ApiHost::load` 自检，不执行任务；`dumpbin /dependents` 无 `azapi/az_core`，DLL 不含引擎。注册写 `HKLM\Software\Classes\CLSID\{D1F7B1A4-…}\InprocServer32`（Apartment）与 `*\shellex`、`Directory\shellex` 两个 ContextMenuHandlers 键，卸载对称删除。`utest_shell_com` 直接 `LoadLibrary` 该 DLL，经类工厂取 `IContextMenu3`、插七项、校验首个 verb 与卸载计数。
 
 ## 2 经典右键菜单（FR-SHL-01）
 

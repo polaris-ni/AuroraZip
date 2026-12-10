@@ -1,0 +1,6 @@
+LIBRARY azshext
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow
+    DllRegisterServer PRIVATE
+    DllUnregisterServer PRIVATE

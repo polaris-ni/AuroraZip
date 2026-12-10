@@ -168,6 +168,15 @@ add_library(az_shell STATIC src/shell/shell_host.cpp src/shell/api_host.cpp)
 target_include_directories(az_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_shell PUBLIC ${CMAKE_DL_LIBS})
 
+if (WIN32)
+    # T6.1：azshext.dll 出口骨架（COM 住 explorer，引擎只经 azapi.dll 动态加载）。
+    add_library(azshext SHARED src/shell/azshext.cpp src/shell/azshext.def)
+    target_include_directories(azshext PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(azshext PRIVATE az_shell ole32 shlwapi shell32)
+    target_compile_definitions(azshext PRIVATE AZSHEXT_BUILDING=1)
+    set_target_properties(azshext PROPERTIES PREFIX "" OUTPUT_NAME "azshext")
+endif ()
+
 # The CLI declaration table lives in its own target so the table itself can be
 # validated/tested without launching the process (TASK.md T4.1).
 add_library(az_cli STATIC src/cli/spec.cpp src/cli/rules.cpp src/cli/credentials.cpp src/cli/listfiles.cpp
@@ -488,6 +497,15 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_shell PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     add_dependencies(utest_shell azapi)
     add_test(NAME utest_shell COMMAND utest_shell)
+
+    if (WIN32)
+        # T6.1：azshext.dll 的 COM 出口骨架（类工厂 + IContextMenu3 七项）。
+        add_executable(utest_shell_com tests/utest_shell_com.cpp)
+        target_include_directories(utest_shell_com PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_link_libraries(utest_shell_com PRIVATE azshext ole32 shlwapi shell32)
+        add_dependencies(utest_shell_com azshext)
+        add_test(NAME utest_shell_com COMMAND utest_shell_com)
+    endif ()
 
     add_executable(utest_cli tests/utest_cli.cpp)
     target_link_libraries(utest_cli PRIVATE az_cli)
