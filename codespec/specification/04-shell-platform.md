@@ -27,6 +27,8 @@
 - 关联：设置中心调 aurora 的文件关联接口（aurora:specification/06-app-platform.md §8.14；HKCU ProgID 声明候选，**不抢默认**，符合 6.3「遵循 UserChoice 不劫持」）；双击经 URL 方案/`-k` 打开参数进入 GUI 主窗口。卸载清理见 §6.4。
 - 拖到程序图标（FR-SHL-04，P1）：`IDropTarget`（快捷方式目标）与 GUI 窗口共用「拖入即按默认设置压缩/解压」逻辑，默认值读 Preferences。
 - 预览处理器（FR-SHL-06，P2）：`IPreviewHandler` zip/7z 清单页；冲突检测：仅注册自己 ProgID 下。
+- **T6.4 关联声明已落（2026-12-10）**：GUI 启动按 `shell.assoc_mask`（持久化位掩码，ZIP/7Z/TAR/GZ 各一位）对 aurora `register_file_association` / `unregister_file_association` 做幂等同步（声明=替换、撤销无登记=成功）；设置页开关切换即时声明/撤销并以状态栏反馈（`ui.settings.assoc_applied/removed/failed`）。zip/7z/tar/gz 不在 aurora MIME 词汇表，声明显式携带 MIME（application/zip、x-7z-compressed、x-tar、gzip）；Windows 后端只写 `HKCU\Software\Classes\Aurora.<stem>.<ext>`（open command 为 `"exe" "%1"`、DefaultIcon）+ `Software\AuroraApplications\<stem>\Capabilities\FileAssociations` + `RegisteredApplications`，默认处理程序由用户决定。双击链路：ProgID command 的 `%1` 作为裸路径参数进 GUI（`--open` 的无标志回退），已实机验证打开档案列表；拖到程序图标同此 argv 路径（快捷方式 `IDropTarget` 属安装器阶段）。实机验证：mask=63 全注册（4 ProgID + Capabilities + RegisteredApplications）、mask=0 全撤销；`AssociatedQueryString` 归属查询不受本应用声明干扰（当前归属 Bandizip，符合"不抢默认"）。
+- 经验教训：设置值全部按**字符串**持久化（`prefs.get<std::string>`）；手改 `aurorazip.json` 时数字类型会导致读取回退默认值——排查 T6.4"撤销未生效"实为测试方法假象，代码无缺陷。
 
 ## 5 平台层（pa）
 

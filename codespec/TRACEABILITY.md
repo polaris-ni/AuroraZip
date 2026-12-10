@@ -75,8 +75,8 @@
 | FR-SHL-01 经典菜单 | P0 | 04 §2 | Win10 全覆盖。`azshext.dll` 的 `ContextMenu` 插 `AuroraZip` 子菜单八项（Extract here / Smart extract / Extract to named dir / List and preview / ZIP / 7z / Add wizard / Test）；`InvokeCommand` 编 JobSpec → `%TEMP%\AuroraZip-job-*.azjob` → `aurorazip-gui.exe --job-file`，GUI 首帧消费并删文件；`--open` 进列表。`utest_shell_com` 覆盖八项、verb 与 500 项时限；实机 job-file 解压与 --open 已验。轻任务直执行/托盘气泡待后续 |
 | FR-SHL-02 新式菜单 | P0 | 04 §3 | 24H2 抽样+回退 |
 | FR-SHL-03 多选批量 | P0 | 04 §1/§2、../ARCHITECTURE.md §3.2 | 500 项无超时。`include/az/shell/host.h` 的 `build_job` 纯函数按选中路径直接填 `JobSpec.inputs`（不复制路径内容、不做 I/O），`utest_shell` 用 500 项断言数量与 O(n) 组装；`utest_shell_com` 的 `FakeDrop` 注入 500 项 CF_HDROP，`Initialize` 复制路径后 `QueryContextMenu` 实测 <250 ms，菜单仍八项 |
-| FR-SHL-04 拖程序图标 | P1 | 04 §4 | 默认值来自设置 |
-| FR-SHL-05 关联管理 | P0 | 04 §4、§6.4 卸载 | 卸载自动清理 |
+| FR-SHL-04 拖程序图标 | P1 | 04 §4 | 默认值来自设置。argv 裸路径作为 `--open` 的无标志回退进 GUI 打开/压缩（T6.2 顺手落地，双击链路同一路径实机验证）；快捷方式 `IDropTarget` 属安装器阶段 |
+| FR-SHL-05 关联管理 | P0 | 04 §4、§6.4 卸载 | 卸载自动清理。设置页按 `shell.assoc_mask` 调 aurora §8.14（HKCU ProgID + Capabilities + RegisteredApplications，**不抢默认**）：启动幂等同步 + 开关即时切换 + 状态栏反馈；zip/7z/tar/gz 显式带 MIME。mask=63/0 实机核验注册/撤销；归属查询确认不干扰现有默认（Bandizip） |
 | FR-SHL-06 预览处理器 | P2 | 04 §4 | 冲突检测 |
 | FR-TOOL-01 基准 | P1 | 01 §10 | 量级对照 | `az::tools::benchmark`：三块合成语料（文本/随机/混合，块大小可调）固定切 1 MiB 分片，经 `codec::Registry` + `pipeline::JobPipeline` 并行编解码，预热后 `rounds` 轮取中位数，报压缩/解压 MB/s 与压缩率；`threads` 参数化且分片固定，packed 字节数与线程数无关（`utest_benchmark` 钉住）。`to_json`/`to_csv` 导出，`check_tools_interop` 用 Python `json`/`csv` 复核结构与比值。口径为内存编解码（对齐 7-Zip Benchmark），含 I/O 的端到端墙钟归 SPEC §8.3 外部方案 |
 | FR-TOOL-02 批量哈希 | P1 | 01 §10 | 标准向量 | `az::tools::Hasher`/`hash_file`：crc32/crc64/md5/sha1/sha256/blake3 六算法，流式接口任意分块一致；MD5/SHA-1/SHA-256 用 7z SDK 公有领域实现，CRC64 为 ECMA-182，BLAKE3 产品自持（分块/树/根输出）。`utest_hash` 用空串/abc/1024/102400 四组向量 + 1/7/63/64/65/1023/1024/1025 边界复跑，`check_tools_interop` 用 hashlib/zlib 独立重算。BLAKE2sp（§10 候选）未准入，理由见 01 §10 |

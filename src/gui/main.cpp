@@ -34,6 +34,7 @@ extern "C" __declspec(dllimport) wchar_t **__stdcall
 CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #endif
 
+#include "aurora/app/file_association.h"
 #include "aurora/app/file_dialog.h"
 #include "aurora/app/scheduler.h"
 #include "aurora/aurora.h"
@@ -5027,6 +5028,128 @@ void persist_settings(AppState &state) {
   }
 }
 
+/// @brief Extension handled by the association switch at `bit` (T6.4).
+/// @param bit Association bit index (0..3).
+/// @return Extension without the leading dot, or nullptr for unused bits.
+[[nodiscard]] auto assoc_extension_for_bit(int bit) -> const char * {
+  switch (bit) {
+  case 0:
+    return "zip";
+  case 1:
+    return "7z";
+  case 2:
+    return "tar";
+  case 3:
+    return "gz";
+  default:
+    return nullptr;
+  }
+}
+
+/// @brief MIME for the association extension.
+///
+/// zip/7z/tar/gz are outside the aurora MIME vocabulary table, and
+/// `register_file_association` requires a MIME when the table has no mapping;
+/// the Windows backend does not consume it, but Linux/macOS declarations do.
+[[nodiscard]] auto assoc_mime_for_bit(int bit) -> const char * {
+  switch (bit) {
+  case 0:
+    return "application/zip";
+  case 1:
+    return "application/x-7z-compressed";
+  case 2:
+    return "application/x-tar";
+  case 3:
+    return "application/gzip";
+  default:
+    return "";
+  }
+}
+
+/// @brief Absolute path of the running GUI (argv[0] may be relative).
+[[nodiscard]] auto current_executable_path() -> std::string {
+#ifdef _WIN32
+  wchar_t buffer[MAX_PATH * 4] = {};
+  const DWORD length =
+      GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+  if (length == 0 || length >= std::size(buffer)) {
+    return {};
+  }
+  // `-1` 让返回值包含终止符；显式长度的返回值不含终止符，会截掉末字符。
+  const int bytes =
+      WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
+  if (bytes <= 1) {
+    return {};
+  }
+  std::string value(static_cast<std::size_t>(bytes - 1), '\0');
+  (void)WideCharToMultiByte(CP_UTF8, 0, buffer, -1, value.data(), bytes,
+                            nullptr, nullptr);
+  return value;
+#else
+  return {};
+#endif
+}
+
+/// @brief Identity used for association declarations (exe path feeds the OS
+///        command template).
+[[nodiscard]] auto association_identity() -> au::AppIdentity {
+  au::AppIdentity identity;
+  identity.executable_path = current_executable_path();
+  identity.instance_key = azgui::kInstanceKey;
+  return identity;
+}
+
+/// @brief Declare / retract the OS "Open with" candidacy for one extension.
+///
+/// The default handler is never touched: aurora writes only HKCU ProgID +
+/// Capabilities + RegisteredApplications (04 §4, FR-SHL-05; Windows forbids
+/// changing the default programmatically since Win8 anyway).
+/// @param state Root state (status-bar feedback).
+/// @param bit Association bit (0..3).
+/// @param on true declares, false retracts.
+void apply_file_association(AppState &state, int bit, bool on) {
+  const char *ext = assoc_extension_for_bit(bit);
+  if (ext == nullptr) {
+    return;
+  }
+  const au::AppIdentity identity = association_identity();
+  const aurora::Result<void> outcome =
+      on ? aurora::register_file_association(
+               aurora::AssociationDeclaration{ext, assoc_mime_for_bit(bit), "AuroraZip"},
+               identity)
+         : aurora::unregister_file_association(ext, identity);
+  if (outcome.ok()) {
+    state.status.set(tr_text(on ? az::msg::ui::settings::assoc_applied(ext)
+                                : az::msg::ui::settings::assoc_removed(ext)));
+    return;
+  }
+  const std::string reason =
+      outcome.error().message.empty() ? "unknown error" : outcome.error().message;
+  state.status.set(tr_text(az::msg::ui::settings::assoc_failed(reason)));
+}
+
+/// @brief Sync the stored association mask once at startup (both sides are
+///        idempotent: declare replaces, retract without a registration succeeds).
+/// @param state Root state with `settings.assoc_mask` already loaded.
+void sync_file_associations(AppState &state) {
+  const au::AppIdentity identity = association_identity();
+  for (int bit = 0; bit < 4; ++bit) {
+    const char *ext = assoc_extension_for_bit(bit);
+    if (ext == nullptr) {
+      continue;
+    }
+    if ((state.settings.assoc_mask & (1 << bit)) != 0) {
+      aurora::AssociationDeclaration declaration;
+      declaration.extension = ext;
+      declaration.mime_type = assoc_mime_for_bit(bit);
+      declaration.display_name = "AuroraZip";
+      (void)aurora::register_file_association(declaration, identity);
+    } else {
+      (void)aurora::unregister_file_association(ext, identity);
+    }
+  }
+}
+
 /// @brief One settings row: title + hint on the left, control on the right.
 auto settings_row(au::LocalizedString title, au::LocalizedString hint,
                   au::Node control) -> au::Node {
@@ -5301,6 +5424,7 @@ auto build_settings(AppState &state) -> au::Node {
       const int current = mask.get();
       mask.set(on ? (current | bit) : (current & ~bit));
       persist_settings(state);
+      apply_file_association(state, bit, on);
     });
     control.set_modifier(au::Modifier{}.width(42.0F).height(24.0F));
     return au::Node{std::move(control)};
@@ -5768,6 +5892,8 @@ auto main(int argc, char **argv) -> int {
   // 最近档案走 aurora store（Preferences 同篮子持久化）；收藏用同篮子的换行列表。
   load_sidebar_lists(state, boot_prefs);
   apply_theme_mode(state);
+  // 关联声明（T6.4）：按持久化 mask 幂等同步 HKCU 候选；默认程序不受影响。
+  sync_file_associations(state);
 
   // 主题：显式钉风格档，明暗档跟随 OS。`scheme` 初值现读一次，运行期由
   // Application 的 OS 偏好回调推进；ThemeProvider 与窗口根主题两条路同时生效，
