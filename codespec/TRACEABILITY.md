@@ -89,7 +89,7 @@
 | FR-DEP-02 便携版 | P1 | 04 §6.4 | 并存隔离 | 便携目录包脚本 + GUI `portable.flag` 检测（`instance_at` 就地配置，读写隔离实测）|
 | FR-DEP-03 静默安装 | P1 | 04 §6.4 | SCCM 抽样 | `msiexec /qn` 静默装/卸实测通过；属性面续 SCCM 验证 |
 | FR-DEP-04 自动更新 | P0 | 04 §6.4、../ARCHITECTURE.md §7 策略 | 验签失败中止 |
-| FR-DEP-05 卸载清理 | P0 | 04 §6.4 | 残留扫描 |
+| FR-DEP-05 卸载清理 | P0 | 04 §6.4 | 残留扫描 | per-user MSI Registry 表 + RemoveFile：卸载后关联/COM/journal 实测清零，配置 json 保留（保守默认）|
 | FR-DEP-06 崩溃/统计 | P1 | ../ARCHITECTURE.md §6 | 默认关+明示 |
 | FR-DEP-07 配置目录 | P1 | ../ARCHITECTURE.md §7 | 绿色隔离 |
 | FR-DEP-08 离线无强制联网 | P0 | ../ARCHITECTURE.md §6 编译期可移除遥测 | 抓包审计 |

@@ -69,6 +69,17 @@ CLI 目标只链 `core/api/cli` 对象库分组（DESIGN §7.3）：排除窗口
   - 经验：per-machine MSI 在非提升 shell 静默安装报 1925（需管理员），per-user 变体免提权可全程脚本化验收。
 - **便携版**（`packaging/portable/build-portable.ps1`）：收集五件产物 + 空 `portable.flag`；GUI 启动检测 exe 同目录 `portable.flag` → `Preferences::instance_at("aurorazip", exe_dir/aurorazip.json)`（src/gui/main.cpp），配置就地、与安装版（LOCALAPPDATA）读写双向隔离（实测：预置 mask 0/本机 63，互不串写）；设置页底栏显示"便携模式：配置存于程序目录"。
 
+#### 6.4.2 卸载清理序实现（T7.2）
+
+per-user MSI 结构性承担（`product-user.wxs`，卸载/回滚自动执行，实测全部清零）：
+
+- **关联清理**（FR-DEP-05）：`AssocRegistration` 组件组写 GUI 幂等同步所用的同一批 HKCU 键——4 个 ProgID（`Aurora.aurorazip-gui.<ext>`，含 `shell\open\command` 与 `DefaultIcon`）、`AuroraApplications\aurorazip-gui\Capabilities`（含 FileAssociations 映射）、`RegisteredApplications\aurorazip-gui`；组件随包卸载，被移除的安装不残留"打开方式"候选。GUI 运行时重写同键后，卸载对已删值是 no-op。GUI `mask=0` 幂等撤销与 MSI 预写键兼容。
+- **journal/任务临时**：`RemoveFile`/`RemoveFolder` 卸载时清 `%LOCALAPPDATA%\AuroraZip\journal` 及其父目录。
+- **配置保留**：`%LOCALAPPDATA%\aurorazip.json` 不在 MSI 管理范围，卸载保留——"询问保留配置"的保守默认（保留），询问式 UI 留安装器 UI 阶段。
+- **已知限制**：per-machine MSI 不清 HKCU（多用户上下文），其关联残留由 per-user 口径覆盖或用户手动撤销；运行中的 GUI 由 Windows 重启管理器在卸载时处理（静默模式下按 MSI 默认关闭/计划重启删除）。
+
+GUI 启动期 journal 恢复/清理逻辑不变（FR-GUI-11）。
+
 ### 6.5 合规产物
 
 SBOM（cyclonedx 自动生成）+ `LICENSES/` 第三方许可文本（LGPL/unRAR/BSD/MIT 原文）随安装包 `legal/` 目录分发（NFR-LEG / SRS 表 3-4）。

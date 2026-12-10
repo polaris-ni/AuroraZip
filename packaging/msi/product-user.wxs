@@ -25,10 +25,18 @@
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="AuroraZip" />
       </Directory>
+      <!-- Uninstall-time cleanup (T7.2, FR-DEP-05): crash-recovery journal and
+           task temp files; aurorazip.json is kept (the conservative default of
+           the "ask to keep configuration" step until installer UI exists). -->
+      <Directory Id="AppDataAuroraZip" Name="AuroraZip">
+        <Directory Id="JournalDir" Name="journal" />
+      </Directory>
     </StandardDirectory>
 
     <Feature Id="Main" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="AssocRegistration" />
+      <ComponentGroupRef Id="UninstallCleanup" />
     </Feature>
   </Package>
 
@@ -65,6 +73,49 @@
         <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shellex\ContextMenuHandlers\AuroraZip">
           <RegistryValue Type="string" Value="{D1F7B1A4-6C2E-4E5B-9B1A-1C4E6F5D3A72}" />
         </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <!-- File-association keys written by the same tree the GUI manages
+         (aurora file_association: ProgID + Capabilities + RegisteredApplications).
+         They live under HKCU and uninstall with the package, so a removed
+         install leaves no dangling "open with" candidates (T7.2, FR-DEP-05).
+         The GUI rewrites these exact keys at runtime (idempotent sync), and
+         removing values it re-declared is a no-op at uninstall time. -->
+    <ComponentGroup Id="AssocRegistration" Directory="INSTALLFOLDER">
+      <?foreach EXT in zip;7z;tar;gz?>
+      <Component Id="AssocProgId.$(var.EXT)" Guid="*">
+        <RegistryKey Root="HKCU" Key="Software\Classes\Aurora.aurorazip-gui.$(var.EXT)">
+          <RegistryValue Type="string" Value="AuroraZip file" KeyPath="yes" />
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value='"[INSTALLFOLDER]aurorazip-gui.exe" "%1"' />
+          </RegistryKey>
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value='"[INSTALLFOLDER]aurorazip-gui.exe",0' />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\AuroraApplications\aurorazip-gui\Capabilities\FileAssociations">
+          <RegistryValue Name=".$(var.EXT)" Type="string" Value="Aurora.aurorazip-gui.$(var.EXT)" />
+        </RegistryKey>
+      </Component>
+      <?endforeach?>
+      <Component Id="AssocCapabilities" Guid="*">
+        <RegistryKey Root="HKCU" Key="Software\AuroraApplications\aurorazip-gui\Capabilities">
+          <RegistryValue Name="ApplicationName" Type="string" Value="AuroraZip" KeyPath="yes" />
+          <RegistryValue Name="ApplicationDescription" Type="string" Value="AuroraZip (Aurora application)" />
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\RegisteredApplications">
+          <RegistryValue Name="aurorazip-gui" Type="string" Value="Software\AuroraApplications\aurorazip-gui\Capabilities" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="UninstallCleanup" Directory="JournalDir">
+      <Component Id="JournalCleanup" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\AuroraZip" Name="UninstallCleanup" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFile Id="JournalFiles" Directory="JournalDir" Name="*" On="uninstall" />
+        <RemoveFolder Id="JournalFolder" Directory="JournalDir" On="uninstall" />
+        <RemoveFolder Id="AppDataAuroraZipFolder" Directory="AppDataAuroraZip" On="uninstall" />
       </Component>
     </ComponentGroup>
   </Fragment>
