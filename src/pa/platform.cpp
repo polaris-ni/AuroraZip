@@ -1,41 +1,25 @@
 /// @file src/pa/platform.cpp
-/// @brief Platform abstraction stub (codespec/specification/04 §5).
+/// @brief Platform abstraction facade, Windows implementation (04 §5, T6.5).
 ///
-/// The engine never calls OS APIs directly; it goes through this façade so the
-/// macOS / Linux implementations (TASK.md T9.4) can be dropped in unchanged.
+/// The engine never calls OS APIs directly; it goes through this facade so the
+/// macOS / Linux implementations (TASK.md M3) can be dropped in unchanged.
+/// The header documents what belongs here versus what lives in the engine's
+/// io layer or in aurora.
 
-#include <cstddef>
+#include "az/pa/platform.h"
+
 #include <string>
 
 #include "az/crypto/cipher.h"
-#include "az/error.h"
 
-namespace az::pa {
-
-/// @brief Operating system family label.
-enum class Os : int { Windows, MacOS, Linux, Unknown };
-
-/// @brief Detect the current OS family at run time.
-/// @return OS label.
-[[nodiscard]] auto current_os() noexcept -> Os;
-
-/// @brief Human-readable OS label used in diagnostics banners.
-/// @return "windows" / "macos" / "linux" / "unknown".
-[[nodiscard]] auto os_label() -> std::string;
-
-/// @brief Fill a buffer with cryptographically strong random bytes.
-///
-/// Windows uses BCryptGenRandom; the POSIX path reads the system entropy source.
-/// @param out Destination buffer.
-/// @param length Byte count.
-/// @return Success, or an error when no entropy source is reachable.
-[[nodiscard]] auto fill_random(unsigned char *out, std::size_t length) -> Result<void>;
-
-/// @brief Total physical memory in bytes (dictionary sizing hint, FR-CMP-02).
-/// @return Byte count, or 0 when unavailable.
-[[nodiscard]] auto physical_memory_bytes() -> std::size_t;
-
-}  // namespace az::pa
+#ifdef _WIN32
+// clang-format off
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <dpapi.h>
+// clang-format on
+#endif
 
 namespace az::pa {
 
@@ -75,9 +59,84 @@ auto fill_random(unsigned char *out, std::size_t length) -> Result<void> {
     return crypto::fill_random(out, length);
 }
 
-auto physical_memory_bytes() -> std::size_t {
-    // Memory probe belongs to the pre-flight checker (TASK.md T1.8).
-    return 0;
+#ifdef _WIN32
+
+auto physical_memory_bytes() -> std::uint64_t {
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status) == 0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(status.ullTotalPhys);
 }
+
+/// @brief Run one DPAPI call and copy the LOCAL-allocated blob into a vector.
+[[nodiscard]] auto dpapi_call(bool protect, const std::vector<std::uint8_t> &input,
+                              const std::vector<std::uint8_t> &entropy)
+    -> Result<std::vector<std::uint8_t>> {
+    DATA_BLOB in{};
+    in.pbData = const_cast<BYTE *>(input.data());
+    in.cbData = static_cast<DWORD>(input.size());
+    DATA_BLOB entropy_blob{};
+    DATA_BLOB *entropy_arg = nullptr;
+    if (!entropy.empty()) {
+        entropy_blob.pbData = const_cast<BYTE *>(entropy.data());
+        entropy_blob.cbData = static_cast<DWORD>(entropy.size());
+        entropy_arg = &entropy_blob;
+    }
+    DATA_BLOB out{};
+    const BOOL ok = protect ? CryptProtectData(&in, L"AuroraZip", entropy_arg, nullptr, nullptr, 0, &out)
+                            : CryptUnprotectData(&in, nullptr, entropy_arg, nullptr, nullptr, 0, &out);
+    if (ok == 0) {
+        const DWORD error = GetLastError();
+        return Result<std::vector<std::uint8_t>>::failure(make_error(
+            AzErrorCode::Unknown, "dpapi call failed (win32 error " + std::to_string(error) + ")",
+            "the blob may be corrupt, foreign, or the entropy may differ"));
+    }
+    std::vector<std::uint8_t> bytes(out.pbData, out.pbData + out.cbData);
+    LocalFree(out.pbData);
+    return Result<std::vector<std::uint8_t>>::success(std::move(bytes));
+}
+
+auto dpapi_protect(const std::vector<std::uint8_t> &plaintext,
+                   const std::vector<std::uint8_t> &entropy) -> Result<std::vector<std::uint8_t>> {
+    // CryptProtectData rejects zero-length blobs; an empty secret stays empty.
+    if (plaintext.empty()) {
+        return Result<std::vector<std::uint8_t>>::success(std::vector<std::uint8_t>{});
+    }
+    return dpapi_call(true, plaintext, entropy);
+}
+
+auto dpapi_unprotect(const std::vector<std::uint8_t> &ciphertext,
+                     const std::vector<std::uint8_t> &entropy) -> Result<std::vector<std::uint8_t>> {
+    if (ciphertext.empty()) {
+        return Result<std::vector<std::uint8_t>>::success(std::vector<std::uint8_t>{});
+    }
+    return dpapi_call(false, ciphertext, entropy);
+}
+
+#else  // POSIX placeholder (M3: Keychain / libsecret)
+
+auto physical_memory_bytes() -> std::uint64_t {
+    return 0;  // M3: sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE)
+}
+
+auto dpapi_protect(const std::vector<std::uint8_t> &plaintext,
+                   const std::vector<std::uint8_t> &entropy) -> Result<std::vector<std::uint8_t>> {
+    static_cast<void>(plaintext);
+    static_cast<void>(entropy);
+    return Result<std::vector<std::uint8_t>>::failure(make_error(
+        AzErrorCode::EngineNotImplemented, "os secret store is a macOS/Linux M3 deliverable"));
+}
+
+auto dpapi_unprotect(const std::vector<std::uint8_t> &ciphertext,
+                     const std::vector<std::uint8_t> &entropy) -> Result<std::vector<std::uint8_t>> {
+    static_cast<void>(ciphertext);
+    static_cast<void>(entropy);
+    return Result<std::vector<std::uint8_t>>::failure(make_error(
+        AzErrorCode::EngineNotImplemented, "os secret store is a macOS/Linux M3 deliverable"));
+}
+
+#endif
 
 }  // namespace az::pa

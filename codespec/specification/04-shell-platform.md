@@ -34,6 +34,8 @@
 
 `src/pa/` 接口 + win32/darwin/linux 实现，为 zipcore `az::pa` 注入点与 GUI/Shell 系统能力提供统一门面：文件系统扩展属性/时间戳精度、CSPRNG（`BCryptGenRandom`）、DPAPI、通知、注册表/HKCU 策略键、Defender 调用（P2）、OneDrive 占位符检测（`io-cloud-placeholder`）。macOS/Linux 在 M3 交付同源构建（Q1）：Linux 侧对应 `.desktop` + `mimeapps.list`（aurora file_association 已覆盖）、Wayland/X11 集成由 aurora Surface 承担；SFX 仅 Windows，扩展平台降级为自解压脚本模板（P2 评估）。
 
+- **T6.5 门面已落（2026-12-10）**：`include/az/pa/platform.h` 成为 `az::pa` 唯一公共入口。实际归属：**CSPRNG** 转发 `crypto::fill_random`（T2.4 已落）；**DPAPI** `dpapi_protect/unprotect`（`Crypt[Un]ProtectData` 用户域 + 可选附加熵，空输入对称短路，坏密文/异熵/异机报错）作为密码库（T2.5 P2，05 §6）的存储原语，POSIX 占位 `EngineNotImplemented`（M3 换 Keychain/libsecret）；**物理内存探针** `physical_memory_bytes`（`GlobalMemoryStatusEx`，FR-CMP-02 字典提示）。**不在本层**：时间戳/权限走引擎内 `std::filesystem`（`apply_mtime`/`apply_mode`，跨平台）；云占位符已在 io 层（T1.13 `io-cloud-placeholder`）；通知走 aurora `NotificationCenter`；Defender/注册表策略键随 P2 任务按需上收。`utest_pa` 覆盖 OS 探测、CSPRNG 转发、内存探针、DPAPI 往返/异熵拒绝/坏密文拒绝/空输入对称（66→67 项测试）。
+
 ## 6 构建与部署（FR-DEP）
 
 ### 6.1 引入 aurora

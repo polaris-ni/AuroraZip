@@ -152,6 +152,10 @@ endif ()
 add_library(az_pa STATIC src/pa/platform.cpp)
 target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_pa PUBLIC az_core)
+if (WIN32)
+    # DPAPI backs pa::dpapi_protect/unprotect (05 §6, T6.5).
+    target_link_libraries(az_pa PUBLIC crypt32)
+endif ()
 
 add_library(az_api STATIC src/api/az_api.cpp)
 target_include_directories(az_api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -321,6 +325,10 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_io PRIVATE az_core)
     target_compile_definitions(utest_io PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/io")
     add_test(NAME utest_io COMMAND utest_io)
+
+    add_executable(utest_pa tests/utest_pa.cpp)
+    target_link_libraries(utest_pa PRIVATE az_pa)
+    add_test(NAME utest_pa COMMAND utest_pa)
 
     add_executable(utest_tools tests/utest_tools.cpp)
     target_link_libraries(utest_tools PRIVATE az_core)

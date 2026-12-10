@@ -76,7 +76,7 @@
 - [x] T6.2 经典右键菜单全项（含多选/混合选择 500 项无超时）（04 §2；FR-SHL-01/03）——八项顺序对齐 04 §2（含“列出并预览”）；`InvokeCommand` 校验命令号后 `build_job` → 最小 `az.jobspec.v1`（action/archive/inputs/format/yes，无密码）写入 `%TEMP%\AuroraZip-job-<pid>-<tick>.azjob`，`CreateProcessW` 启动同目录 `aurorazip-gui.exe --job-file`；GUI 读入即删文件并在首帧 `jobspec_from_json` + `submit`，支持 UTF-8 BOM。列表项走 `--open <archive>` 直接进浏览器视图。500 项 CF_HDROP 经 `IShellExtInit` 注入后菜单查询 <250 ms（实测毫秒级）。`utest_shell_com` 校验八项、slot 3 verb 与 500 项时限；实机 `--job-file` 解压 `preview-demo.zip` 到 `build\t62-out` 成功，`--open` 打开条目列表
 - [ ] T6.3 Win11 IExplorerCommand 二级 + 图标 + 回退（04 §3；FR-SHL-02）
 - [x] T6.4 文件关联声明候选（不抢默认）+ 拖程序图标（04 §4；FR-SHL-04/05、SRS §6.3）——GUI 启动按 `shell.assoc_mask` 对 aurora `register/unregister_file_association` 幂等同步（HKCU ProgID + Capabilities + RegisteredApplications），设置页开关即时声明/撤销并状态栏反馈；zip/7z/tar/gz 显式携带 MIME（不在 aurora 词表）。双击/拖图标经 `%1` 裸路径进 GUI 打开档案列表（实机验证）；mask=63 全注册 / mask=0 全撤销均已实机核验。快捷方式 `IDropTarget` 属安装器阶段
-- [ ] T6.5 pa 门面：时间戳/扩展属性/CSPRNG/DPAPI/通知/占位符（04 §5）
+- [x] T6.5 pa 门面：时间戳/扩展属性/CSPRNG/DPAPI/通知/占位符（04 §5）——`include/az/pa/platform.h` 统一入口：DPAPI `dpapi_protect/unprotect`（Crypt[Un]ProtectData 用户域 + 附加熵，密码库 T2.5 P2 的存储原语；POSIX 占位 M3）、`physical_memory_bytes`（GlobalMemoryStatusEx）、CSPRNG 转发 `crypto::fill_random`。时间戳/权限走引擎 `std::filesystem`、占位符在 io 层（T1.13）、通知走 aurora NotificationCenter，不再重复抽象。`utest_pa` 覆盖 DPAPI 往返/异熵/坏密文/空输入与 OS 探测（66→67 项测试）
 - [ ] T6.6 P2：IPreviewHandler、任务工作进程隔离（04 §4、ARCH §1）
 
 ## T7 · 部署与更新（M1 尾 → M2）
