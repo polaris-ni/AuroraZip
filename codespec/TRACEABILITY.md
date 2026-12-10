@@ -61,7 +61,7 @@
 | FR-GUI-11 崩溃恢复 | P1 | ../ARCHITECTURE.md §4 journal、03 §8 | 强杀演练 |
 | FR-GUI-12 无障碍 | P1 | 03 §7、06 §8/§12（焦点环/对比度红线） | NVDA 走查。第一批（T5.11）：`ActionButton`=Button+动态读屏名+Enter/Space 激活，`NavItem`/`EntryDragRow`=ListItem（路径名+selected），`EntryList`=List；图标钮改 ActionButton（AI-023）；`utest_gui_theme` 明暗对比门禁（正文/主按钮 ≥4.5、焦点/轮廓 ≥3；浅色主色 blue-600 满足白字 5.17）纳入 ctest 63/63；实机 Tab 焦点环与 Enter 开模态层通过，表头四列 Enter 切换排序通过；620px 窄窗侧栏/详情折叠、工具栏与表头完整可用（200% 缩放底线）。遗留人工项：NVDA 走查、排序状态播报 |
 | FR-GUI-13 属性面板 | P1 | 03 §8（ArchiveMeta 同源） | 一致性 |
-| FR-GUI-14 空态错误态 | P1 | 03 §3 Resource 三态 | 文案走查 |
+| FR-GUI-14 空态错误态 | P1 | 03 §3 Resource 三态 | 无档案空态保留「拖入压缩/浏览」引导；打开失败按错误码分密码/损坏/不支持格式/缺分卷/通用五类，条目区中央标题+建议（`warning` 图标），状态栏只留本地化失败句。实机损坏 zip 与 AES 头加密 7z 均显示对应错误态。遗留：错误态没有就地「重新打开/输入密码」按钮 |
 | FR-CLI-01 动作指令集 | P0 | 02 §2/§3 | 逐条自动化。`src/cli/spec.cpp` 的静态声明表含 11 个动作互斥组 + `-?/--help` early view（12 动作），`utest_cli` 断言动作/短名/互斥关系，`utest_cli` + CLI 冒烟覆盖 `-l/--help`；短位冻结由 `docs/cli-reserved.md` + `check_cli_reserved` 镜像门禁钉死；逐条语义对照仍属 T8 |
 | FR-CLI-02 选项指令集 | P0 | 02 §3（短/长/连写哈希一致用例） | 同上。`src/cli/spec.cpp` 覆盖表 6-2 全量选项与扩展（preset/codepage/progress/log/post-action/extract-mode/`--no-*`），V1.4 冻结位 `-z/--dict/-l/-d` 由 `utest_cli` 钉死；`src/cli/rules.cpp` 在解析前落实规则二/三/四（短组首位动作、末位取值复检、单值 last-wins 归并与告警），`utest_cli` + CLI 冒烟覆盖；`docs/cli-reserved.md` 与声明表由 `tools/check_cli_reserved.py` 逐字比对（23 个短位，含内置 `-V`），短/长/连写哈希一致用例属 T4.9 |
 | FR-CLI-03 退出码 | P0 | 02 §5 单源映射表 | 每码触发用例。`include/az/exit_map.h` + `src/core/exit_map.cpp` 是唯一映射表，`utest_exit` 覆盖全部 19 个 `AzErrorCode` 并实测取消 255/缺失档 2；CLI 冒烟实测 0/1/2/7 |

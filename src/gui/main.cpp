@@ -41,6 +41,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 
 #include "az/az_api.h"
 #include "az/crypto/password.h"
+#include "az/error.h"
 #include "az/io/path.h"
 #include "az/jobspec.h"
 #include "az/version.h"
@@ -647,6 +648,9 @@ struct PreviewState {
 struct AppState {
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
   au::State<std::string> archive{std::string{}};
+  /// @brief 最近一次打开失败的引擎错误码与原始说明（空说明 = 无错误）。
+  au::State<int> load_error_code{0};
+  au::State<std::string> load_error{std::string{}};
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
@@ -3248,15 +3252,25 @@ void toggle_entry_sort(AppState &state, EntryColumn column) {
 /// @param path 档案路径（UTF-8）。
 void open_archive(AppState &state, const std::string &path) {
   state.archive.set(path);
+  state.load_error.set(std::string{});
+  state.load_error_code.set(0);
   state.status.set(tr_text(az::msg::ui::status::reading(path_name(path))));
   auto secret = state.archive_secret;
   auto task = au::async([path, secret]() { return list_archive(path, secret.get()); });
   task.then([&state, path](const au::Result<ArchiveListResult> &outcome) {
     if (!outcome) {
+      state.load_error.set("internal");
       state.status.set(tr_text(az::msg::ui::status::read_failed(path_name(path))));
       return;
     }
     const ArchiveListResult &listed = outcome.value();
+    if (listed.error.empty()) {
+      state.load_error.set(std::string{});
+      state.load_error_code.set(0);
+    } else {
+      state.load_error.set(listed.error);
+      state.load_error_code.set(listed.code);
+    }
     auto holder = std::make_shared<std::vector<EntryInfo>>();
     if (listed.error.empty()) {
       *holder = listed.entries;
@@ -3272,7 +3286,8 @@ void open_archive(AppState &state, const std::string &path) {
       state.status.set(tr_text(az::msg::ui::status::entries(
         static_cast<std::int64_t>(holder->size()), path_name(path))));
     } else {
-      state.status.set(tr_text(az::msg::ui::status::list_failed(path_name(path), listed.error)));
+      // 详细原因在条目区错误块按错误码本地化；状态栏只给一句可读的失败提示。
+      state.status.set(tr_text(az::msg::ui::status::read_failed(path_name(path))));
     }
     refresh_entries_async(state);
   });
@@ -3426,6 +3441,42 @@ class EntryList : public au::LazyList {
   AppState *state_;
 };
 
+/// @brief 打开失败的错误标题（按引擎错误码分类，未知码落通用文案）。
+[[nodiscard]] auto load_error_title(int code) -> au::LocalizedString {
+  switch (static_cast<az::AzErrorCode>(code)) {
+    case az::AzErrorCode::CryptoHeadEncrypted:
+    case az::AzErrorCode::CryptoWrongPassword:
+      return az::msg::ui::list::error_title_password();
+    case az::AzErrorCode::FormatCorrupt:
+    case az::AzErrorCode::FormatCorruptPartial:
+      return az::msg::ui::list::error_title_corrupt();
+    case az::AzErrorCode::FormatUnsupported:
+      return az::msg::ui::list::error_title_unsupported();
+    case az::AzErrorCode::IoVolumeMissing:
+      return az::msg::ui::list::error_title_volume();
+    default:
+      return az::msg::ui::list::error_title_generic();
+  }
+}
+
+/// @brief 打开失败的修复建议（与标题同源的分类）。
+[[nodiscard]] auto load_error_body(int code) -> au::LocalizedString {
+  switch (static_cast<az::AzErrorCode>(code)) {
+    case az::AzErrorCode::CryptoHeadEncrypted:
+    case az::AzErrorCode::CryptoWrongPassword:
+      return az::msg::ui::list::error_body_password();
+    case az::AzErrorCode::FormatCorrupt:
+    case az::AzErrorCode::FormatCorruptPartial:
+      return az::msg::ui::list::error_body_corrupt();
+    case az::AzErrorCode::FormatUnsupported:
+      return az::msg::ui::list::error_body_unsupported();
+    case az::AzErrorCode::IoVolumeMissing:
+      return az::msg::ui::list::error_body_volume();
+    default:
+      return az::msg::ui::list::error_body_generic();
+  }
+}
+
 /// @brief 构建条目区：可排序表头 + LazyList 虚拟列表（03-gui.md §3）。
 /// @param state Root state（搜索/排序结果写回列表与计数）。
 /// @return 条目区节点。
@@ -3490,11 +3541,12 @@ class EntryList : public au::LazyList {
       .left = 16.0F, .top = 0.0F, .right = 16.0F, .bottom = 0.0F}));
 
   // 空态提示：没开档案时告诉用户「拖文件进来压缩 / 拖档案进来浏览」，这也正是
-  // 条目区落点接受面（EntryList）的位置。
+  // 条目区落点接受面（EntryList）的位置。打开失败时改由上方错误块说明，不再重复。
   auto empty_hint = au::Text(au::TextProps()
                                  .set_content(au::computed([count = state.visible_entries,
-                                                            archive = state.archive] {
-                                   if (count.get() > 0) {
+                                                            archive = state.archive,
+                                                            error = state.load_error] {
+                                   if (count.get() > 0 || !error.get().empty()) {
                                      return au::LocalizedString{};
                                    }
                                    return au::LocalizedString{
@@ -3506,7 +3558,39 @@ class EntryList : public au::LazyList {
   empty_hint.set_text_align(au::TextAlign::Center);
   empty_hint.set_modifier(au::Modifier{}.padding(au::EdgeInsets{.left = 0.0F, .top = 16.0F, .right = 0.0F, .bottom = 16.0F}));
 
-  auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(empty_hint)},
+  // 错误态：损坏 / 缺密码 / 不支持格式 / 缺分卷等给出标题 + 修复建议，占位文案不再抢戏。
+  auto error_title = au::Text(au::TextProps()
+                                  .set_content(au::computed([code = state.load_error_code] {
+                                    return load_error_title(code.get());
+                                  }))
+                                  .set_font_size(14.0F));
+  error_title.set_font_weight(au::FontWeight::SemiBold);
+  auto error_body = au::Text(au::TextProps()
+                                 .set_content(au::computed([code = state.load_error_code] {
+                                   return load_error_body(code.get());
+                                 }))
+                                 .set_font_size(12.0F)
+                                 .set_max_lines(3));
+  error_body.set_text_align(au::TextAlign::Center);
+  auto error_icon = icon_node("warning", 28.0F);
+  auto error_column = au::Column({au::Node{std::move(error_icon)},
+                                  au::Node{std::move(error_title)},
+                                  au::Node{std::move(error_body)}});
+  error_column.set_gap(8.0F);
+  error_column.set_main_axis_size(au::MainAxisSize::Min);
+  error_column.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  auto error_row = au::Row({au::Node{std::move(error_column)}});
+  error_row.set_main_axis_size(au::MainAxisSize::Max);
+  error_row.set_main_axis_alignment(au::MainAxisAlignment::Center);
+  error_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  error_row.set_modifier(au::Modifier{}.height(140.0F));
+  auto error_visible = au::computed([error = state.load_error] {
+    return !error.get().empty();
+  });
+  auto error_block = au::Show(error_visible, au::Node{std::move(error_row)});
+
+  auto column = au::Column({au::Node{std::move(header)}, au::Node{std::move(error_block)},
+                            au::Node{std::move(empty_hint)},
                             au::Node{std::move(list_holder)},
                             au::Node{std::move(footer_row)}});
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);

@@ -23,6 +23,7 @@ struct ArchiveListResult {
     std::vector<EntryInfo> entries;  ///< entries in archive order (empty on failure)
     std::string error;  ///< human-readable failure text; empty on success
     int status = 0;  ///< az_status value (0 = AZ_OK)
+    int code = 0;  ///< az::AzErrorCode value from `az_last_error` (0 = unknown)
 };
 
 /// @brief Enumerate one archive through `az_archive_list`.

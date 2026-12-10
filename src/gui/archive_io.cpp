@@ -59,6 +59,7 @@ auto list_archive(const std::string &path, const az::SecureBuffer *password) -> 
         result.entries.clear();
         result.error =
             detail.message != nullptr && *detail.message != '\0' ? detail.message : "cannot list the archive";
+        result.code = detail.code;
         if (detail.suggestion != nullptr && *detail.suggestion != '\0') {
             result.error += " (" + std::string{detail.suggestion} + ")";
         }
