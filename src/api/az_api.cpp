@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -570,6 +571,47 @@ az_status az_archive_list(const char *archive_utf8, const char *password_utf8, s
             cb(&record, user);
         }
     }
+    return AZ_OK;
+}
+
+az_status az_archive_meta_read(const char *archive_utf8, const char *password_utf8, size_t password_length,
+                               az_archive_meta *meta_out, az_error_info *err_out) {
+    clear(err_out);
+    if (archive_utf8 == nullptr || *archive_utf8 == '\0') {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "archive path is required"));
+        return AZ_COMMAND_LINE;
+    }
+    if (meta_out == nullptr || meta_out->struct_size != sizeof(az_archive_meta)) {
+        fill(err_out, az::make_error(az::AzErrorCode::CliOptionInvalid, "struct_size does not match az_archive_meta"));
+        return AZ_COMMAND_LINE;
+    }
+    std::shared_ptr<az::SecureBuffer> secret;
+    if (password_utf8 != nullptr && password_length != 0) {
+        secret = std::make_shared<az::SecureBuffer>(std::string_view(password_utf8, password_length));
+    }
+    az::engine_init();
+    auto opened = az::io::open_archive(archive_utf8, az::format::Format::Unknown, 0, false, secret.get());
+    if (!opened) {
+        fill(err_out, opened.error());
+        return to_status(az::exit_for(opened.error().code));
+    }
+    auto meta = opened.value().reader->meta();
+    if (!meta) {
+        fill(err_out, meta.error());
+        return to_status(az::exit_for(meta.error().code));
+    }
+    *meta_out = az_archive_meta{};
+    meta_out->struct_size = sizeof(az_archive_meta);
+    meta_out->format = static_cast<int32_t>(meta.value().format);
+    meta_out->total_size = meta.value().total_size;
+    meta_out->packed_size = meta.value().packed_size;
+    meta_out->entry_count = meta.value().entry_count;
+    meta_out->solid = meta.value().solid ? 1 : 0;
+    meta_out->encrypted_names = meta.value().encrypted_names ? 1 : 0;
+    meta_out->volumes = meta.value().volumes ? 1 : 0;
+    meta_out->truncated = meta.value().truncated ? 1 : 0;
+    meta_out->index_rebuilt = meta.value().index_rebuilt ? 1 : 0;
+    std::snprintf(meta_out->comment, sizeof(meta_out->comment), "%s", meta.value().comment.c_str());
     return AZ_OK;
 }
 

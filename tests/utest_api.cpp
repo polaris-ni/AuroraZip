@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "az/az_api.h"
+#include "az/format/format.h"
 #include "az/jobspec.h"
 #include "az/version.h"
 
@@ -330,6 +331,20 @@ void test_archive_list() {
     detail = error_record();
     expect(az_archive_list("", nullptr, 0, on_entry, &missing, &detail) == AZ_COMMAND_LINE,
            "an empty path is a usage error");
+
+    az_archive_meta meta{};
+    meta.struct_size = sizeof(az_archive_meta);
+    detail = error_record();
+    expect(az_archive_meta_read(archive.c_str(), nullptr, 0, &meta, &detail) == AZ_OK,
+           "container facts are readable");
+    expect(meta.format == static_cast<std::int32_t>(az::format::Format::Zip), "the zip format is identified");
+    expect(meta.entry_count == 5, "the entry count matches the listing");
+    expect(meta.total_size >= 1000 && meta.packed_size >= 0, "byte totals are reported");
+
+    az_archive_meta wrong{};
+    wrong.struct_size = sizeof(az_archive_meta) - 1;
+    expect(az_archive_meta_read(archive.c_str(), nullptr, 0, &wrong, &detail) == AZ_COMMAND_LINE,
+           "a struct_size mismatch is rejected");
 }
 
 /// @brief TASK.md T5.7: drag-out materialisation through the ABI.

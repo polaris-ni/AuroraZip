@@ -248,6 +248,36 @@ AZ_API void az_task_free(az_task task);
 AZ_API az_status az_archive_list(const char *archive_utf8, const char *password_utf8, size_t password_length,
                                  az_entry_cb cb, void *user, az_error_info *err_out);
 
+/// @brief Container-level facts for the details pane / `-i` (versioned by struct_size).
+///
+/// `format` mirrors `az::format::Format` (0 = unknown); sizes are -1 when the container cannot
+/// report them; `comment` is copied into the record (UTF-8, truncated to the field size).
+typedef struct az_archive_meta {
+    uint32_t struct_size;      ///< sizeof(az_archive_meta)
+    int32_t format;            ///< az::format::Format value
+    int64_t total_size;        ///< sum of uncompressed sizes; -1 when not scanned
+    int64_t packed_size;       ///< stored payload bytes; -1 when unknown
+    uint64_t entry_count;      ///< entries in the index
+    int32_t solid;             ///< entries share compression state
+    int32_t encrypted_names;   ///< header/name encryption in use
+    int32_t volumes;           ///< part of a split set
+    int32_t truncated;         ///< structure ended early
+    int32_t index_rebuilt;     ///< index was rebuilt by scanning headers
+    char comment[256];         ///< archive comment slot (UTF-8, NUL-terminated)
+} az_archive_meta;
+
+/// @brief Read container-level facts without starting a task (details pane, FR-GUI-13).
+///
+/// Same private-reader path as `az_archive_list`; callable from a worker thread.
+/// @param archive_utf8 Archive path (or first volume), UTF-8.
+/// @param password_utf8 Password bytes; may be NULL only when length is 0.
+/// @param password_length Byte count.
+/// @param meta_out Caller-allocated record; `struct_size` must be preset.
+/// @param err_out Optional error detail.
+/// @return AZ_OK when filled; otherwise the failure status.
+AZ_API az_status az_archive_meta_read(const char *archive_utf8, const char *password_utf8, size_t password_length,
+                                      az_archive_meta *meta_out, az_error_info *err_out);
+
 /// @brief Extract named entries into a directory (GUI drag-out materialisation).
 ///
 /// Same engine path as `-x`: directory names select their subtree, layout is `Here`

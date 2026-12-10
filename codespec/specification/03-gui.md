@@ -45,7 +45,7 @@ OverwriteDialog · SettingsWindow(独立窗口, TabBar) · ErrorReportPanel · T
 | 工具栏（48dp） | 主按钮「Extract ▾」+ tonal「Add to archive…」+ tonal「Test」+ ghost 垃圾桶；弹性空白后接 236×32 胶囊搜索框、任务中心与设置图标按钮。左右 12dp、项间 8dp |
 | 侧栏（224dp） | `RECENT` 段固定 6 个槽位绑 `au::RecentDocuments`（新→旧、去重置顶、Preferences 持久化，打开成功即记录，空态 `No recent archives`）；`FAVORITES` 段固定 6 个槽位，存同一 Preferences 篮子的换行路径表，详情标题栏星标按钮切换当前档案收藏，空态 `No favorites yet`；`THIS PC` 段按 `fs::exists` 探测 C..Z 盘符生成导航项。项高 30dp、9dp 内边距、选中铺 `primary_container` |
 | 条目区 | 列宽 名称弹性 / 大小 92 / 压缩后 92 / 时间 104 / 锁 28（大小与压缩后右对齐、各留 8dp 尾距）；行高 32dp、类型图标 16dp、目录名带 `/`、加密条目锁图标 12dp 取警示色；行底自绘并左右内缩 8dp（选中 `primary_container`、悬停 `roles.hover`、圆角 8）；页脚「N items - X in total」+ 拖出提示 |
-| 详情面板（288dp） | 标题 `Details` + 星标收藏按钮（切换当前档案收藏）+ 160dp `container_high` 预览卡（`No preview` 居中）；名称随选中变化（空选中退到档案名）；键值行 Size/Packed/Modified/Type/Encrypted，空选中时显示档案级属性（文件大小/存档时间/`Archive`） |
+| 详情面板（288dp） | 标题 `Details` + 星标收藏按钮（切换当前档案收藏）+ 160dp `container_high` 预览卡（`No preview` 居中）；名称随选中变化（空选中退到档案名）；键值行 Size/Packed/Modified/Type/Format/Entries/Encrypted + 可选注释块，空选中时显示档案级属性（元数据总大小/压缩后字节/存档时间/`Archive`/容器格式/条目数/注释，来自 `az_archive_meta_read`） |
 | 状态栏（34dp） | 左：档案名与条目数或错误文案；右：选中摘要（`N selected - X`）、磁盘余量、编码 `UTF-8` |
 | 任务 dock | 圆角 14 卡片，`entries` 为空时整块 `au::Show(false)` 隐藏 |
 
@@ -116,5 +116,6 @@ TabBar：常规 / 关联与右键（文件关联候选声明见分册 04 §4；�
 
 - 预览（FR-GUI-06，P1）：`ImageView`/`Text` 读条目解压到会话临时目录 `AuroraZip-preview-<stamp>/g<代际>/`，随切随删；不解压整档（reader 单条解压）。扩展名判定与文本裁剪在 `preview_model`（图片 ≤32 MiB、文本 ≤256 KiB；文本显示上限 8 KB/80 行、非法 UTF-8 替换、NUL 与 C0 控制符丢弃）。异步任务按「档案 + 源条目下标」去重，主线程用代际丢弃迟到结果；目录、未知类型、超限与解压/解码失败一律回落占位。退出 `app.run()` 后整树删除临时目录。当前缺口：错误态不区分超限/解码失败/加密，文本不可滚动复制，无缩略图缓存。
 - 空态/错误态（FR-GUI-14）：无档案时显示「拖入文件压缩 / 拖入档案浏览」；打开失败按 `az::AzErrorCode` 分类为密码缺失/错误、结构损坏、不支持格式、缺分卷与通用失败，条目区中央给标题 + 修复建议（`warning` 图标），状态栏只留一句本地化失败提示，原始引擎文本不再透出。筛选无结果仍走 `empty_filter`。
+- 属性面板（FR-GUI-13）：容器级事实与条目列表同批经 `azgui::list_archive` 取回（`az_archive_meta_read`），空选中时详情显示 Format（`ZIP/7z/TAR…`，未知回落 `--`）、Entries（索引条目数）、元数据 Size（未压缩合计，引擎未扫描时退文件大小）、Packed（存储字节）、Modified/Type/Encrypted 与有值时出现的 Comment 块；条目选中仍显示单条属性。`meta_version` 随打开自增驱动 `computed` 重算，失败时清空回退 `--`。
 - 崩溃恢复（FR-GUI-11）：启动读 journal 对账，Toast + 任务中心恢复队列（不含密码，重启需重输）。
 - 属性面板（FR-GUI-13）：`-i/--info` 同源数据（ArchiveMeta）。

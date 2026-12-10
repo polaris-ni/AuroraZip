@@ -42,6 +42,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/az_api.h"
 #include "az/crypto/password.h"
 #include "az/error.h"
+#include "az/format/format.h"
 #include "az/io/path.h"
 #include "az/jobspec.h"
 #include "az/version.h"
@@ -651,6 +652,9 @@ struct AppState {
   /// @brief 最近一次打开失败的引擎错误码与原始说明（空说明 = 无错误）。
   au::State<int> load_error_code{0};
   au::State<std::string> load_error{std::string{}};
+  /// @brief 档案级事实（详情面板 FR-GUI-13）；`meta_version` 驱动属性行重算。
+  azgui::ArchiveMetaSnapshot archive_meta;
+  au::State<std::uint32_t> meta_version{0};
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
@@ -3276,6 +3280,8 @@ void open_archive(AppState &state, const std::string &path) {
       *holder = listed.entries;
     }
     state.entries = holder;
+    state.archive_meta = listed.has_meta ? listed.meta : azgui::ArchiveMetaSnapshot{};
+    state.meta_version.set(state.meta_version.get() + 1);
     state.selection.clear();
     state.anchor_valid = false;
     state.selection_version.set(state.selection_version.get() + 1);
@@ -3440,6 +3446,57 @@ class EntryList : public au::LazyList {
  private:
   AppState *state_;
 };
+
+/// @brief 容器格式的展示名（空串表示未知）。
+[[nodiscard]] auto format_label(int code) -> std::string {
+  switch (static_cast<az::format::Format>(code)) {
+    case az::format::Format::Zip:
+      return "ZIP";
+    case az::format::Format::SevenZip:
+      return "7z";
+    case az::format::Format::Tar:
+      return "TAR";
+    case az::format::Format::Gzip:
+      return "gzip";
+    case az::format::Format::BZip2:
+      return "bzip2";
+    case az::format::Format::Xz:
+      return "xz";
+    case az::format::Format::Zstd:
+      return "zstd";
+    case az::format::Format::Lz4:
+      return "lz4";
+    case az::format::Format::Brotli:
+      return "brotli";
+    case az::format::Format::Cab:
+      return "CAB";
+    case az::format::Format::Iso:
+      return "ISO";
+    case az::format::Format::Wim:
+      return "WIM";
+    case az::format::Format::Esd:
+      return "ESD";
+    case az::format::Format::Chm:
+      return "CHM";
+    case az::format::Format::Vhd:
+      return "VHD";
+    case az::format::Format::Rar4:
+      return "RAR4";
+    case az::format::Format::Rar5:
+      return "RAR5";
+    case az::format::Format::Rpm:
+      return "RPM";
+    case az::format::Format::Deb:
+      return "DEB";
+    case az::format::Format::Cpio:
+      return "CPIO";
+    case az::format::Format::Ar:
+      return "AR";
+    case az::format::Format::Unknown:
+    default:
+      return {};
+  }
+}
 
 /// @brief 打开失败的错误标题（按引擎错误码分类，未知码落通用文案）。
 [[nodiscard]] auto load_error_title(int code) -> au::LocalizedString {
@@ -3702,9 +3759,10 @@ class EntryList : public au::LazyList {
                              std::function<std::string(const EntryInfo &)> formatter,
                              std::function<std::string(const std::string &)> archive_formatter)
       -> au::ReadOnlyState<au::LocalizedString> {
-    return au::computed([version = state.selection_version, selected, formatter,
+    return au::computed([version = state.selection_version, meta = state.meta_version, selected, formatter,
                          archive_formatter, archive = state.archive] {
       (void)version.get();
+      (void)meta.get();
       if (const EntryInfo *entry = selected()) {
         if (!formatter) {
           return entry->directory ? az::msg::ui::details::type_folder()
@@ -3723,7 +3781,10 @@ class EntryList : public au::LazyList {
     });
   };
 
-  const auto archive_size = [](const std::string &path) -> std::string {
+  const auto archive_size = [&state](const std::string &path) -> std::string {
+    if (state.archive_meta.total_size >= 0) {
+      return format_bytes(static_cast<std::uint64_t>(state.archive_meta.total_size));
+    }
     std::error_code ec;
     const auto bytes = fs::file_size(path, ec);
     return ec ? std::string{"--"} : format_bytes(bytes);
@@ -3741,6 +3802,46 @@ class EntryList : public au::LazyList {
     return format_modified(static_cast<std::int64_t>(epoch));
   };
 
+  auto format_row = kv(
+      az::msg::ui::details::format(),
+      au::computed([version = state.meta_version, &state]() -> au::LocalizedString {
+        (void)version.get();
+        const auto label = format_label(state.archive_meta.format);
+        return au::LocalizedString{label.empty() ? "--" : label};
+      }));
+  auto entries_row = kv(
+      az::msg::ui::details::entries(),
+      au::computed([version = state.meta_version, &state]() -> au::LocalizedString {
+        (void)version.get();
+        if (state.archive.get().empty()) {
+          return au::LocalizedString{"--"};
+        }
+        return au::LocalizedString{std::to_string(state.entries->size())};
+      }));
+
+  auto archive_comment = au::Text(
+      au::TextProps()
+          .set_content(au::computed([version = state.meta_version, &state]() -> au::LocalizedString {
+            (void)version.get();
+            return au::LocalizedString{state.archive_meta.comment};
+          }))
+          .set_font_size(11.0F));
+  archive_comment.set_max_lines(4);
+  archive_comment.set_overflow(au::TextOverflow::Ellipsis);
+  auto comment_label = au::Text(au::TextProps()
+                                    .set_content(az::msg::ui::details::comment())
+                                    .set_font_size(12.0F));
+  auto comment_body = au::Column({au::Node{std::move(comment_label)},
+                                  au::Node{std::move(archive_comment)}});
+  comment_body.set_gap(2.0F);
+  comment_body.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  auto comment_block = au::Show(
+      au::computed([version = state.meta_version, &state] {
+        (void)version.get();
+        return !state.archive_meta.comment.empty();
+      }),
+      au::Node{std::move(comment_body)});
+
   auto encrypted = kv(az::msg::ui::details::encrypted(),
                       au::computed([version = state.selection_version, selected] {
     (void)version.get();
@@ -3756,8 +3857,11 @@ class EntryList : public au::LazyList {
                                value_for(format_size, archive_size)),
                             kv(az::msg::ui::details::packed(),
                                value_for(format_packed,
-                                         [](const std::string &) {
-                                           return std::string{"--"};
+                                         [&state](const std::string &) {
+                                           return state.archive_meta.packed_size >= 0
+                                                      ? format_bytes(static_cast<std::uint64_t>(
+                                                           state.archive_meta.packed_size))
+                                                     : std::string{"--"};
                                          })),
                             kv(az::msg::ui::details::modified(),
                                value_for([](const EntryInfo &entry) {
@@ -3766,6 +3870,9 @@ class EntryList : public au::LazyList {
                                          archive_modified)),
                             kv(az::msg::ui::details::type(),
                                value_for(nullptr, nullptr)),
+                            std::move(format_row),
+                            std::move(entries_row),
+                            au::Node{std::move(comment_block)},
                             std::move(encrypted)});
   column.set_gap(10.0F);
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);

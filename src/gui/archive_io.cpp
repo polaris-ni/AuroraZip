@@ -63,6 +63,25 @@ auto list_archive(const std::string &path, const az::SecureBuffer *password) -> 
         if (detail.suggestion != nullptr && *detail.suggestion != '\0') {
             result.error += " (" + std::string{detail.suggestion} + ")";
         }
+        return result;
+    }
+
+    // 容器级事实与条目列表同批取；失败只让详情退回「未知」，不影响浏览。
+    az_archive_meta meta{};
+    meta.struct_size = sizeof(az_archive_meta);
+    az_error_info meta_detail = {};
+    if (az_archive_meta_read(path.c_str(), secret, secret_length, &meta, &meta_detail) == AZ_OK) {
+        result.meta.format = meta.format;
+        result.meta.total_size = meta.total_size;
+        result.meta.packed_size = meta.packed_size;
+        result.meta.entry_count = meta.entry_count;
+        result.meta.solid = meta.solid != 0;
+        result.meta.encrypted_names = meta.encrypted_names != 0;
+        result.meta.volumes = meta.volumes != 0;
+        result.meta.truncated = meta.truncated != 0;
+        result.meta.index_rebuilt = meta.index_rebuilt != 0;
+        result.meta.comment = meta.comment;
+        result.has_meta = true;
     }
     return result;
 }
