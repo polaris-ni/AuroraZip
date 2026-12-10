@@ -124,8 +124,11 @@ constexpr const char *kInstanceKey = "aurorazip.gui";
   return theme;
 }
 
-/// @brief 进程级界面区域：`main()` 启动期取一次（本版本不做运行期切档）。
+/// @brief 进程级界面区域：启动读设置、运行期切档时更新。
 au::Locale g_ui_locale{};
+
+/// @brief 区域世代：`computed` 里的 `tr_text` 缓存靠它失效。
+au::State<int> g_locale_revision{0};
 
 /// @brief 当前界面区域。
 /// @return 启动期钉下的区域设置。
@@ -635,6 +638,8 @@ struct AppState {
   au::State<int> submissions{0};
   /// @brief 侧栏当前节点（详情面板标题与后续路径过滤源）。
   au::State<std::string> selected_nav{std::string{"Favorites"}};
+  /// @brief 搜索框（语言切档时就地更新占位文案；共享所有权保证指针不随节点移动失效）。
+  std::shared_ptr<au::TextInput> search_input;
   /// @brief 最近打开的档案（侧栏 Recent 段数据源；最多 6 条）。
   std::vector<std::string> recent;
   /// @brief 当前高亮的侧栏项下标（0 = 第一项）；点击换高亮，不重建树。
@@ -948,6 +953,10 @@ void persist_settings(AppState &state);
 /// @brief Show the settings dialog with freshly loaded control states.
 /// @param state Root state.
 void open_settings(AppState &state);
+
+/// @brief Rebuild open dialogs next tick after a language change.
+/// @param state Root state.
+void refresh_localized_dialogs_soon(AppState &state);
 
 /// @brief 点击表头：同列切方向，异列换键并回到升序。
 void toggle_entry_sort(AppState &state, EntryColumn column);
@@ -2360,7 +2369,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
     state.status.set(tr_text(az::msg::ui::status::delete_wip()));
   });
 
-  auto search = au::TextInput(
+  auto search = std::make_shared<au::TextInput>(
       au::TextInputProps()
           // aurora-issue: AI-017 —— `TextInputProps::set_placeholder` 只收 `std::string`，
           // 无 `LocalizedString` 重载（`Text`/`Button` 都有），故此处就地解析一次。
@@ -2368,9 +2377,10 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
           .set_corner_radius(99.0F)
           .set_padding(au::EdgeInsets{
               .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
-  search.set_modifier(au::Modifier{}.width(236.0F).height(32.0F));
+  search->set_modifier(au::Modifier{}.width(236.0F).height(32.0F));
+  state.search_input = search;
   // 增量搜索：每次编辑只把词写入状态，真正的过滤在后台线程算，回主线程换表。
-  search.set_on_changed([&state](const std::string &text) {
+  search->set_on_changed([&state](const std::string &text) {
     state.query.set(text);
     refresh_entries_async(state);
   });
@@ -2383,7 +2393,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   });
 
   auto bar = bar_node({std::move(extract), std::move(add), std::move(test),
-                       std::move(remove), flexible_gap(), au::Node{std::move(search)},
+                       std::move(remove), flexible_gap(), au::Node{search},
                        std::move(tasks_button), std::move(settings_button)},
                       48.0F, 12.0F, 8.0F);
   return bar;
@@ -3019,7 +3029,9 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
     -> au::Node {
   au::Text cell;
   cell.set_content(au::computed([label, column, sort_column = state.sort_column,
-                                 ascending = state.sort_ascending] {
+                                 ascending = state.sort_ascending,
+                                 locale_revision = g_locale_revision] {
+    (void)locale_revision.get();  // 语言切档：重算已解析的表头文本
     std::string text = tr_text(label);
     if (sort_column.get() == column) {
       text += ascending.get() ? " ^" : " v";
@@ -3158,6 +3170,7 @@ class EntryList : public au::LazyList {
       au::Text(au::TextProps()
                    .set_content(au::computed([count = state.visible_entries,
                                               bytes = state.visible_bytes] {
+                     (void)azgui::g_locale_revision.get();
                      return tr_now(az::msg::ui::list::footer(
                          static_cast<std::int64_t>(count.get()),
                          format_bytes(bytes.get())));
@@ -3577,18 +3590,22 @@ class EntryList : public au::LazyList {
                    }))
                    .set_font_size(11.0F));
 
-  std::string disk;
-  {
-    std::error_code ec;
-    const std::string archive = state.archive.get();
-    const fs::path target =
-        archive.empty() ? fs::current_path(ec) : az::io::to_path(archive).parent_path();
-    const fs::space_info space = fs::space(target, ec);
-    if (!ec) {
-      disk = tr_text(az::msg::ui::status::free(format_bytes(space.available)));
-    }
-  }
-  auto disk_text = au::Text(au::TextProps().set_content(disk).set_font_size(11.0F));
+  auto disk_text = au::Text(au::TextProps()
+                                .set_content(au::computed([archive = state.archive] {
+                                  (void)azgui::g_locale_revision.get();
+                                  std::error_code ec;
+                                  const std::string path = archive.get();
+                                  const fs::path target =
+                                      path.empty() ? fs::current_path(ec)
+                                                   : az::io::to_path(path).parent_path();
+                                  const fs::space_info space = fs::space(target, ec);
+                                  if (ec) {
+                                    return au::LocalizedString{};
+                                  }
+                                  return tr_now(az::msg::ui::status::free(
+                                      format_bytes(space.available)));
+                                }))
+                                .set_font_size(11.0F));
   // UTF-8 是编码标识，不是句子，保持字面量。
   auto encoding =
       au::Text(au::TextProps().set_content(std::string{"UTF-8"}).set_font_size(11.0F));
@@ -4209,6 +4226,40 @@ auto read_settings(au::preferences::Preferences &prefs) -> azgui::AppSettings {
   return azgui::settings_from_map(map, azgui::AppSettings{});
 }
 
+/// @brief Resolve a persisted language policy into a concrete locale.
+/// @param mode Persisted policy (`System` follows the OS UI language).
+/// @return Locale injected into the window.
+auto resolve_ui_locale(azgui::LocaleMode mode) -> au::Locale {
+  switch (mode) {
+    case azgui::LocaleMode::English:
+      return au::Locale{.language = "en"};
+    case azgui::LocaleMode::Chinese:
+      return au::Locale{.language = "zh", .script = "Hans", .region = "CN"};
+    case azgui::LocaleMode::System:
+    default:
+      return azgui::app_locale();
+  }
+}
+
+/// @brief Push the language policy into the live window (next frame applies).
+void apply_ui_locale(AppState &state, azgui::LocaleMode mode) {
+  azgui::g_ui_locale = resolve_ui_locale(mode);
+  if (state.search_input != nullptr) {
+    state.search_input->set_placeholder(
+        tr_text(az::msg::ui::toolbar::search()));
+  }
+  if (state.archive.get().empty()) {
+    state.status.set(tr_text(az::msg::ui::status::no_archive()));
+  }
+  if (state.app != nullptr) {
+    if (auto *window = state.app->window(); window != nullptr) {
+      window->set_locale(azgui::g_ui_locale);
+    }
+  }
+  // 最后自增版本号，让依赖它的 computed（表头、列表页脚、状态栏余量）按新区域重算。
+  azgui::g_locale_revision.set(azgui::g_locale_revision.get() + 1);
+}
+
 /// @brief Load the persisted settings snapshot into `state` and UI states.
 void load_settings(AppState &state) {
   if (state.prefs == nullptr) {
@@ -4433,7 +4484,12 @@ auto build_settings(AppState &state) -> au::Node {
                 tr_text(az::msg::ui::settings::locale_english()),
                 tr_text(az::msg::ui::settings::locale_chinese())},
                ui.locale.get(),
-               [&ui](int index) { ui.locale.set(index); })),
+               [&ui, &state](int index) {
+                 ui.locale.set(index);
+                 apply_ui_locale(
+                     state, static_cast<azgui::LocaleMode>(std::clamp(index, 0, 2)));
+                 refresh_localized_dialogs_soon(state);
+               })),
        settings_row(
            az::msg::ui::settings::accent(),
            az::msg::ui::settings::accent_hint(),
@@ -4669,6 +4725,36 @@ auto build_settings(AppState &state) -> au::Node {
   root.set_modifier(au::Modifier{}.width(860.0F).height(560.0F));
   ThemedPanel panel(au::Node{std::move(root)}, ThemedPanel::Role::Surface);
   return au::Node{std::move(panel)};
+}
+
+/// @brief Rebuild every open dialog so `std::string`-only controls pick the new locale.
+void refresh_localized_dialogs(AppState &state) {
+  auto &ui = state.settings_ui;
+  if (ui.dialog != nullptr && ui.dialog->is_open()) {
+    ui.dialog->set_content(build_settings(state));
+  }
+  if (auto *dialog = state.wizard.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_wizard(state));
+  }
+  if (auto *dialog = state.prompts.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_prompt_content(state));
+  }
+  if (auto *dialog = state.report.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_error_report(state));
+  }
+  if (auto *dialog = state.tasks.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_task_center(state));
+  }
+}
+
+/// @brief Rebuild dialogs on the next main-thread tick (never during dispatch).
+void refresh_localized_dialogs_soon(AppState &state) {
+  if (state.app == nullptr) {
+    return;
+  }
+  (void)state.app->scheduler().set_timeout(
+      std::chrono::milliseconds{120},
+      [&state] { refresh_localized_dialogs(state); });
 }
 
 /// @brief Show the settings dialog and refresh its content from the store.
@@ -4933,19 +5019,7 @@ auto main(int argc, char **argv) -> int {
   // 再载入 AUM1 词表；状态栏初值等启动期文案依赖它，故必须早于 `AppState`。
   auto &boot_prefs = au::preferences::Preferences::instance("aurorazip");
   auto boot_settings = azgui::read_settings(boot_prefs);
-  azgui::g_ui_locale = azgui::app_locale();
-  switch (boot_settings.locale) {
-    case azgui::LocaleMode::English:
-      azgui::g_ui_locale = au::Locale{.language = "en"};
-      break;
-    case azgui::LocaleMode::Chinese:
-      azgui::g_ui_locale =
-          au::Locale{.language = "zh", .script = "Hans", .region = "CN"};
-      break;
-    case azgui::LocaleMode::System:
-    default:
-      break;
-  }
+  azgui::g_ui_locale = azgui::resolve_ui_locale(boot_settings.locale);
   (void)azgui::initialize_i18n();
 
   azgui::AppState state;

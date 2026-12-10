@@ -96,7 +96,7 @@
     "ui.settings.theme_light": "浅色",
     "ui.settings.theme_dark": "深色",
     "ui.settings.locale": "界面语言",
-    "ui.settings.locale_hint": "下次启动生效；热切换在 T5.10 落地。",
+    "ui.settings.locale_hint": "即改即生效，无需重启。",
     "ui.settings.locale_system": "跟随系统",
     "ui.settings.locale_english": "English",
     "ui.settings.locale_chinese": "简体中文",

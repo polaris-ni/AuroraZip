@@ -56,7 +56,7 @@
 | FR-GUI-07 设置中心 | P0 | 03 §6 | 即改即生效 |
 | FR-GUI-07 证据 | P0 | `settings_model.{h,cpp}` + `utest_gui_settings`；`main.cpp` 860×560 六页签 Dialog，`Preferences::instance("aurorazip")` 全量 set+flush，主题即时、压缩/解压默认与关窗闸门已接线（T5.9） | ctest 62/62；实机开关回读一致 |
 | FR-GUI-08 主题 | P0 | 03 §1（跟随系统链）、**06 全册**（色板/令牌标定） | 免重启切换；色板回归逐成员断言。T5.1：`src/gui/main.cpp` 以 `Theme::from_style(pinned_style, scheme)` 锁风格档（Windows/macOS/GNOME），`ThemeProvider` + `Window::set_theme_style` 双路注入；`Application::refresh_os_color_scheme()` 初读、`set_on_os_color_scheme` 推 `State<ColorScheme>`，运行期免重启跟随；`SingleInstance` 同轮落地 |
-| FR-GUI-09 语言 | P0/P1 | 03 §7 | 即改即生效。T5.8：`i18n/messages_en.json`（基准）+ `messages_zh-Hans-CN.json` 经 `aurora_i18n_generate` 出强类型头与 AUM1 词表；`src/gui/i18n.cpp` 载档并按 `Locale`（OS 语言 → zh-Hans-CN/en，`AURORAZIP_GUI_LOCALE` 可强制）解析；GUI 文案全量换词条，`check_no_cjk_literals` 守门。运行期热切换（`LocaleProvider` 重注入）仍 P1 |
+| FR-GUI-09 语言 | P0/P1 | 03 §7 | 即改即生效。T5.8：`i18n/messages_en.json`（基准）+ `messages_zh-Hans-CN.json` 经 `aurora_i18n_generate` 出强类型头与 AUM1 词表；`src/gui/i18n.cpp` 载档并按 `Locale` 解析；GUI 文案全量换词条，`check_no_cjk_literals` 守门。T5.10 热切换：`apply_ui_locale` 写 `g_ui_locale` + `Window::set_locale`，占位/状态行就地更新，`g_locale_revision` 驱动表头/页脚/磁盘余量 `computed` 重算；字符串控件与已打开 Dialog 在下一 tick 用 `set_content` 重建。中↔英双向实机换字、设置窗口保持打开；全量 ctest 62/62。遗留：图标按钮 `semantic_label` 静态解析 → T5.11；日期/数字未 locale 化 |
 | FR-GUI-10 最近/收藏 | P1 | ../ARCHITECTURE.md §7 recent | 可清理 |
 | FR-GUI-11 崩溃恢复 | P1 | ../ARCHITECTURE.md §4 journal、03 §8 | 强杀演练 |
 | FR-GUI-12 无障碍 | P1 | 03 §7、06 §8/§12（焦点环/对比度红线） | NVDA 走查 |

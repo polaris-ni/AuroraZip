@@ -109,7 +109,7 @@
     "ui.settings.theme_light": "Light",
     "ui.settings.theme_dark": "Dark",
     "ui.settings.locale": "Interface language",
-    "ui.settings.locale_hint": "Applied on the next launch until hot switching lands.",
+    "ui.settings.locale_hint": "Applied immediately across the window; no restart needed.",
     "ui.settings.locale_system": "System",
     "ui.settings.locale_english": "English",
     "ui.settings.locale_chinese": "Chinese",
