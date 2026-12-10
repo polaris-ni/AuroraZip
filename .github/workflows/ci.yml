@@ -38,6 +38,11 @@ jobs:
       - name: Install interop check dependency (olefile, for check_wide_interop)
         run: python -m pip install olefile --quiet --disable-pip-version-check
 
+      # Windows 内置 tar.exe（System32）的 libarchive 太老，读不了 PAX/长名 ar；
+      # choco 的 bsdtar shim 会排在 PATH 前面，find_tar() 因此优先选到它。
+      - name: Install libarchive (bsdtar) for interop checks
+        run: choco install libarchive -y --no-progress
+
       - name: Configure (ninja-x64, aurora via FetchContent)
         run: cmake --preset ninja-x64
 
@@ -109,14 +114,20 @@ jobs:
       - name: Run utest_core under coverage
         shell: pwsh
         run: |
-          $exe = "$env:ChocolateyInstall\bin\OpenCppCoverage.exe"
-          if (-not (Test-Path $exe)) { $exe = "OpenCppCoverage" }
+          $candidates = @(
+            "$env:ChocolateyInstall\bin\OpenCppCoverage.exe",
+            "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe"
+          ) + @((Get-Command OpenCppCoverage.exe -ErrorAction SilentlyContinue).Source)
+          $exe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $exe) { throw "OpenCppCoverage.exe not found after choco install" }
+          Write-Output "using $exe"
           & $exe --sources "src/core" `
                  --excluded_sources "_deps" `
                  --excluded_sources "third_party" `
                  --cover_type "cobertura" `
                  --export_type "coverage.xml" `
                  -- "build\ninja-x64\Release\utest_core.exe"
+          if ($LASTEXITCODE -ne 0) { throw "utest_core under coverage exited $LASTEXITCODE" }
           $xml = Get-Content coverage.xml -Raw
           if ($xml -notmatch "line-rate") { throw "coverage report missing" }
           Write-Output "coverage.xml written (threshold check lands with T8.1)"

@@ -1,0 +1,6 @@
+# 语料与产物是字节级断言的输入，禁止任何行尾/编码改写（CI runner 的
+# autocrlf=true 曾把文本型语料 CRLF 化损坏，见 TASK.md T1.6 第三批记录）。
+tests/corpus/** binary
+*.png binary
+*.dmp binary
+*.bin binary
