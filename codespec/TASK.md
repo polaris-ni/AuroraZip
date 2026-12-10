@@ -6,9 +6,9 @@
 
 ## T0 · 仓库与工程骨架（M0）
 
-- [ ] T0.1 目录骨架：`include/az/`、`src/core/`、`src/api/`、`src/cli/`、`src/gui/`、`src/shell/`、`src/pa/`、`tests/`、`third_party/`、`cmake/`、`tools/`（落点：codespec/DESIGN.md §5）
-- [ ] T0.2 CMake 工程：接入 aurora（`find_package(Aurora)` 安装态 + `add_subdirectory` 联调态双模式）、对象库分组（core/api/cli/gui/shell）、x64/ARM64 × MSVC/Clang 预设（落点：04 §6.1；FR-DEP-01）
-- [ ] T0.3 CI 流水线：构建 + ctest + 分层门禁脚本（引擎禁 include aurora 头等，I-1/I-2）、覆盖率统计口径 `src/core/**`（FR-* / NFR-MNT）
+- [x] T0.1 目录骨架：`include/az/`、`src/core/`、`src/api/`、`src/cli/`、`src/gui/`、`src/shell/`、`src/pa/`、`tests/`、`third_party/`、`cmake/`、`tools/`（落点：codespec/DESIGN.md §5）——随 M0 PoC 落地，长期事实存在
+- [x] T0.2 CMake 工程：接入 aurora（`cmake/AddAurora.cmake` 三模式：本地源码树 / `find_package(Aurora)` 安装态 / FetchContent 远端 `dev-1.0.0-alpha.12`，六项产物开关在挂载前 FORCE 预置）、对象库分组（core/api/cli/gui/shell/pa/diagnostics/updater）、x64/ARM64 × MSVC/Clang 预设矩阵（`vs-x64`/`vs-arm64`/`ninja-x64`/`ninja-arm64`/`ninja-clang-x64`；vs-x64-local 本地联调；ARM64 组件本机未装，实机构建在 CI runner 验证）（落点：04 §6.1；FR-DEP-01）
+- [x] T0.3 CI 流水线（`.github/workflows/ci.yml`）：MSVC x64 全量构建 + ctest（69 项，含全部 `check_*` 分层门禁：引擎禁含 aurora 头、ABI 兼容、CLI 语法、codespec 交叉引用、CJK 字面量、硬编码路径等）；MSVC ARM64 与 clang-cl x64 构建冒烟（runner 无法执行 ARM64 二进制，测试在 x64 job 全量跑）；覆盖率口径 `src/core/**` 以 OpenCppCoverage（Cobertura）落进流水线（≥70% 门槛断言属 T8.1）；aurora 经 FetchContent 公开仓库拉取，无需 CI 凭据
 - [ ] T0.4 合规骨架：`LICENSES/` 第三方许可文本、SBOM 生成（cyclonedx）、MIT 头（NFR-LEG / 04 §6.5）
 
 ## T1 · 核心引擎 zipcore（M0 PoC → M1 主体）

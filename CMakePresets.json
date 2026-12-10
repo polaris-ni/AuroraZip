@@ -22,6 +22,13 @@
       "architecture": { "value": "x64", "strategy": "set" }
     },
     {
+      "name": "vs-arm64",
+      "displayName": "MSVC ARM64 (aurora from GitHub)",
+      "inherits": "base",
+      "generator": "Visual Studio 18 2026",
+      "architecture": { "value": "ARM64", "strategy": "set" }
+    },
+    {
       "name": "vs-x64-local",
       "displayName": "MSVC x64 (local aurora source tree)",
       "description": "Uses an existing aurora checkout; override AZ_AURORA_SOURCE_DIR as needed",
@@ -32,20 +39,46 @@
     },
     {
       "name": "ninja-x64",
-      "displayName": "Ninja + MSVC x64",
+      "displayName": "Ninja + MSVC x64 (MSVC dev env required)",
       "inherits": "base",
       "generator": "Ninja Multi-Config"
+    },
+    {
+      "name": "ninja-arm64",
+      "displayName": "Ninja + MSVC ARM64 cross (msvc-dev-cmd -arch arm64 required)",
+      "inherits": "base",
+      "generator": "Ninja Multi-Config",
+      "cacheVariables": { "CMAKE_GENERATOR_PLATFORM": "ARM64" }
+    },
+    {
+      "name": "ninja-clang-x64",
+      "displayName": "Ninja + clang-cl x64 (MSVC dev env required)",
+      "inherits": "base",
+      "generator": "Ninja Multi-Config",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      }
     }
   ],
   "buildPresets": [
     { "name": "vs-x64", "configurePreset": "vs-x64", "configuration": "Release" },
+    { "name": "vs-arm64", "configurePreset": "vs-arm64", "configuration": "Release" },
     { "name": "vs-x64-local", "configurePreset": "vs-x64-local", "configuration": "Release" },
-    { "name": "ninja-x64", "configurePreset": "ninja-x64", "configuration": "Release" }
+    { "name": "ninja-x64", "configurePreset": "ninja-x64", "configuration": "Release" },
+    { "name": "ninja-arm64", "configurePreset": "ninja-arm64", "configuration": "Release" },
+    { "name": "ninja-clang-x64", "configurePreset": "ninja-clang-x64", "configuration": "Release" }
   ],
   "testPresets": [
     {
       "name": "vs-x64-local",
       "configurePreset": "vs-x64-local",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ninja-x64",
+      "configurePreset": "ninja-x64",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     }

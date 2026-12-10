@@ -42,6 +42,8 @@
 
 方式 A（发布构建）：`find_package(Aurora REQUIRED)` + `target_link_libraries(aurorazip-gui PRIVATE Aurora::aurora)`，feature 宏经 INTERFACE 自动传播；消费者自行声明 `NOMINMAX`。方式 B（联调）：`add_subdirectory` + `aurora_setup_consumer_target`，六项构建开关前置关闭（aurora:BUILD_OPTIONS.md）。CI 双矩阵：x64/ARM64（Q6 待定项以 x64 基线先行）× {MSVC, Clang}。
 
+**CI 实现落地（T0.3，`.github/workflows/ci.yml`）**：aurora 经 FetchContent 公开仓库拉取（`cmake/AddAurora.cmake` 默认模式，无需凭据）；MSVC x64 全量构建 + ctest（全部 `check_*` 门禁随测试集执行），MSVC ARM64 与 clang-cl x64 构建冒烟（runner 无法执行 ARM64 二进制，测试集中在 x64 job）；覆盖率口径 `src/core/**` 以 OpenCppCoverage（Cobertura 报告 artifact）落进流水线，≥70% 门槛断言属 T8.1。runner 无本地 VS18 生成器，CI 统一走 Ninja Multi-Config 预设 + msvc-dev-cmd（`ninja-x64` / `ninja-arm64` / `ninja-clang-x64`）。
+
 ### 6.2 引擎构建开关
 
 zipcore 每算法独立 CMake option（`AZ_CODEC_*`），安装包按平台剪裁（≤ 20 MB，NFR-PER）；压缩能力恒编入不受 aurora 开关影响。

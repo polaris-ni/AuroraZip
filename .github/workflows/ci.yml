@@ -1,0 +1,125 @@
+# T0.3 —— CI 流水线：构建 + ctest（含分层门禁）+ 覆盖率（口径 src/core/**）
+#
+# aurora 通过 cmake/AddAurora.cmake 的默认 FetchContent 模式从公开仓库
+# dev-1.0.0-alpha.12 分支拉取，无需任何凭据。
+#
+# 预设矩阵（AGENTS.md §3）：x64/ARM64 × {MSVC, Clang}。
+#   - MSVC x64：全量构建 + ctest（check_* 门禁随 ctest 一起跑）
+#   - MSVC ARM64 / clang-cl x64：构建冒烟（runner 无法执行 ARM64 二进制）
+# 本地 VS18 生成器（vs-x64/vs-arm64）不在 runner 上存在，CI 统一走
+# Ninja Multi-Config 预设 + msvc-dev-cmd 激活 MSVC 开发环境。
+
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  msvc-x64:
+    name: MSVC x64 · build + ctest
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate MSVC dev environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (ninja-x64, aurora via FetchContent)
+        run: cmake --preset ninja-x64
+
+      - name: Build (Release)
+        run: cmake --build --preset ninja-x64 --parallel
+
+      - name: ctest (full suite incl. check_* gates)
+        run: ctest --preset ninja-x64
+
+  msvc-arm64:
+    name: MSVC ARM64 · build smoke
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate MSVC dev environment (ARM64 cross)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - name: Configure (ninja-arm64)
+        run: cmake --preset ninja-arm64
+
+      - name: Build (Release)
+        run: cmake --build --preset ninja-arm64 --parallel
+
+  clang-x64:
+    name: clang-cl x64 · build smoke
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate MSVC dev environment (x64, for clang-cl headers/libs)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (ninja-clang-x64)
+        run: cmake --preset ninja-clang-x64
+
+      - name: Build (Release)
+        run: cmake --build --preset ninja-clang-x64 --parallel
+
+  coverage:
+    name: Coverage (src/core/**)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate MSVC dev environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install OpenCppCoverage
+        run: choco install opencppcoverage -y --no-progress
+
+      - name: Configure (ninja-x64)
+        run: cmake --preset ninja-x64
+
+      - name: Build core tests (Release)
+        run: cmake --build build/ninja-x64 --config Release --target utest_core --parallel
+
+      # 覆盖率口径仅 src/core/**（AGENTS.md §3；SRS 表 2-3）。
+      # ≥70% 的门槛断言属 T8.1；本 job 先把口径与报告落进流水线。
+      - name: Run utest_core under coverage
+        shell: pwsh
+        run: |
+          $exe = "$env:ChocolateyInstall\bin\OpenCppCoverage.exe"
+          if (-not (Test-Path $exe)) { $exe = "OpenCppCoverage" }
+          & $exe --sources "src/core" `
+                 --excluded_sources "_deps" `
+                 --excluded_sources "third_party" `
+                 --cover_type "cobertura" `
+                 --export_type "coverage.xml" `
+                 -- "build\ninja-x64\Release\utest_core.exe"
+          $xml = Get-Content coverage.xml -Raw
+          if ($xml -notmatch "line-rate") { throw "coverage report missing" }
+          Write-Output "coverage.xml written (threshold check lands with T8.1)"
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-coverage
+          path: coverage.xml
