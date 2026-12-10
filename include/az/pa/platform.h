@@ -76,4 +76,17 @@ enum class Os : int {
                                    const std::vector<std::uint8_t> &entropy = {})
     -> Result<std::vector<std::uint8_t>>;
 
+/// @brief Whether the enterprise policy disables automatic updates (FR-DEP-04).
+///
+/// Reads `HKLM\SOFTWARE\Policies\AuroraZip\DisableUpdates` (DWORD, nonzero =
+/// disabled). A missing key or value means "not managed" and returns false —
+/// enterprise policy can only ever restrict, never enable (ARCH §7).
+[[nodiscard]] auto policy_disables_updates() noexcept -> bool;
+
+/// @brief Whether the enterprise policy disables telemetry/analytics.
+///
+/// Same mechanism with `DisableTelemetry` (FR-DEP-06); when set, the runtime
+/// telemetry gate stays closed regardless of the user preference.
+[[nodiscard]] auto policy_disables_telemetry() noexcept -> bool;
+
 }  // namespace az::pa

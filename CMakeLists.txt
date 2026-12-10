@@ -342,6 +342,18 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_pa PRIVATE az_pa)
     add_test(NAME utest_pa COMMAND utest_pa)
 
+    # Update-plan skeleton + updater shell (T7.3, FR-DEP-04): manifests are
+    # local in the skeleton; the endpoint, HTTPS fetch and Authenticode land
+    # with the real update service. Policy keys come from az_pa.
+    add_library(az_updater STATIC src/updater/updater.cpp)
+    target_include_directories(az_updater PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(az_updater PUBLIC az_core az_pa)
+    add_executable(aurorazip-updater src/updater/main.cpp)
+    target_link_libraries(aurorazip-updater PRIVATE az_updater)
+    add_executable(utest_updater tests/utest_updater.cpp)
+    target_link_libraries(utest_updater PRIVATE az_updater)
+    add_test(NAME utest_updater COMMAND utest_updater)
+
     add_executable(utest_diagnostics tests/utest_diagnostics.cpp)
     target_link_libraries(utest_diagnostics PRIVATE az_diagnostics)
     add_test(NAME utest_diagnostics COMMAND utest_diagnostics)

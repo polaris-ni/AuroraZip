@@ -48,6 +48,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/format/format.h"
 #include "az/io/path.h"
 #include "az/jobspec.h"
+#include "az/pa/platform.h"
 #include "az/version.h"
 #include "gui/archive_io.h"
 #include "gui/entry_index.h"
@@ -5024,8 +5025,10 @@ void persist_settings(AppState &state) {
   value.telemetry = ui.telemetry.get();
   state.settings = azgui::sanitize_settings(value);
   apply_theme_mode(state);
-  // 匿名使用统计实时跟随 `advanced.telemetry` 开关（T7.4，FR-DEP-06）。
-  az::diagnostics::set_usage_enabled(state.settings.telemetry);
+  // 匿名使用统计实时跟随 `advanced.telemetry` 开关（T7.4，FR-DEP-06），
+  // 且被企业策略键 DisableTelemetry 强制关闭（T7.3，FR-DEP-04；ARCH §7）。
+  az::diagnostics::set_usage_enabled(state.settings.telemetry &&
+                                     !az::pa::policy_disables_telemetry());
   if (state.prefs != nullptr) {
     for (const auto &[key, text] :
          azgui::settings_to_map(state.settings)) {

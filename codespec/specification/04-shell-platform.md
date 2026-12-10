@@ -55,7 +55,7 @@ CLI 目标只链 `core/api/cli` 对象库分组（DESIGN §7.3）：排除窗口
 - WiX MSI（Per-machine/Per-user 双模式，FR-DEP-01；ARM64 单独 MSI）+ 静默 `/S` 与 MSI 属性面（FR-DEP-03，SCCM/Intune 抽样）。
 - 便携版（FR-DEP-02）：目录包，`portable.flag` 触发 `Preferences::with_location(exe_dir)`，配置就地、数据隔离，与安装版并存（HKCU 键位带 `Portable` 后缀实例区分）。
 - 卸载（FR-DEP-05）：卸载序：停任务→清关联（仅摘本应用声明）→反注册 COM→删 journal/临时→询问保留配置。
-- 更新（FR-DEP-04）：独立 `aurorazip-updater.exe`；清单 HTTPS+验签（SRS §6.4，端点待定）；双重校验（Authenticode+摘要）失败即中止；企业策略键可整体禁用；EV 签名纳入发布门槛（表 8-2）。
+- 更新（FR-DEP-04）：独立 `aurorazip-updater.exe`；清单 HTTPS+验签（SRS §6.4，端点待定）；双重校验（Authenticode+摘要）失败即中止；企业策略键可整体禁用；EV 签名纳入发布门槛（表 8-2）。骨架范围见 §6.4.4。
 
 #### 6.4.1 实现落地（T7.1）
 
@@ -87,6 +87,16 @@ GUI 启动期 journal 恢复/清理逻辑不变（FR-GUI-11）。
 - **崩溃转储（本地）**：`install_crash_handler` 注册 `SetUnhandledExceptionFilter`，未处理异常写 `aurorazip-<UTC 时间戳>.dmp` 到 `%LOCALAPPDATA%\AuroraZip\crash`（CLI 同根；便携随程序目录），只保留最新 5 份；filter 写完即终止，`EXCEPTION_EXECUTE_HANDLER`。无任何上传行为（端点未定，隐私声明法务未过）。
 - **匿名统计（明示开启）**：`record_usage` 只接受 `[A-Za-z0-9._-]` 事件标识（>64 字符/含分隔符/引号一律拒绝），写 `usage.jsonl` 单行 `{"ts":"<UTC>","event":"<tag>"}`；`set_usage_enabled` 实时跟随设置页 `advanced.telemetry`（默认关），关闭时事件不落盘。当前埋点：`archive.open`。不收集路径/文件内容；模块零网络调用（FR-DEP-08）。
 - **测试**（`utest_diagnostics`）：开关门禁/匿名内容断言（无 `:\`、`/`、`Users`）/标签拒绝/dump 发现；转储路径以合成 `EXCEPTION_POINTERS` 真调 MiniDumpWriteDump 验证（`detail::force_crash_dump`）；子进程真崩测试在注册了 JIT 调试器的机器上自动跳过——**本机 `AeDebug\Debugger=vsjitdebugger` 会接管 second-chance 异常，`SetUnhandledExceptionFilter` 的用户 filter 不被调用**（最小 repro 复现确认，属开发机环境现象而非产品缺陷），无 JIT 的 CI 环境跑真链路。
+
+#### 6.4.4 updater 骨架与企业策略键实现（T7.3）
+
+`az_updater` 静态库（`include/az/updater/updater.h` + `src/updater/`，链 az_core/az_pa）+ 薄壳 `aurorazip-updater.exe`。骨架边界：清单来自本地路径；HTTPS 拉取、Authenticode 验签与更新端点随真实更新服务落地（SRS §6.4 端点待定），落点已在 `src/updater/main.cpp` 注明。
+
+- **清单解析**（`parse_manifest`）：窄 JSON 解析器，仅接受 `version` 与 `files[{name,sha256,source,url}]`（`url` 骨架忽略、`source` 驱动本地 staging）；未知键、非法转义、路径分隔符（`name` 只允许裸文件名）、非 64 hex 摘要一律拒绝。字符串转义只支持 `\\` 与 `\"`（清单值为路径与 hex 摘要）；清单文件含 CRLF 尾随空白可正常解析。
+- **企业策略键**（FR-DEP-04，ARCH §7）：`az::pa::policy_disables_updates()` / `policy_disables_telemetry()` 读 `HKLM\SOFTWARE\Policies\AuroraZip\DisableUpdates|DisableTelemetry`（DWORD≠0 为真，缺省视为未托管=false），restrict-only；updater 命中即拒（退出码 6），GUI 遥测开关被 `policy_disables_telemetry()` 二次门禁（src/gui/main.cpp persist_settings）。缺省路径实机验证；键翻转需 HKLM 写权限（admin/CI）。
+- **事务换装**（`run_update`）：策略拒绝 → 解析 → 版本相同即 Current（幂等退出 0）→ 全部 payload 先 stage（复制为 `<name>.new` 并对源文件与落盘文件各做一次 SHA-256 校验，任一失败清 staging 后按 MissingPayload/BadDigest 拒绝，已装文件不动）→ `swap_in`（rename 舞步 target→`.old`、staged→target，失败按逆序回滚为 ApplyFailed）。
+- **退出码**：0 updated/current、1 参数、2 清单、3 摘要、4 payload 缺失、5 应用失败（已回滚）、6 策略禁用。
+- **测试**（`utest_updater`）：解析正/负例（缺 version、file 缺字段、`../x`、非 hex、未知键）、策略缺省断言、端到端（equal→Current、成功替换且 staging 清理、digest 失败原文件不动、payload 缺失拒绝）；`aurorazip-updater.exe` 实机端到端（替换/幂等重跑/digest=3/missing=4）。
 
 ### 6.5 合规产物
 

@@ -139,4 +139,26 @@ auto dpapi_unprotect(const std::vector<std::uint8_t> &ciphertext,
 
 #endif
 
+/// @brief Read one enterprise policy DWORD under Policies\AuroraZip.
+///
+/// Only HKLM (machine administrators own policy); a missing key or value
+/// means "not managed" and yields false. Policy may restrict only.
+[[nodiscard]] auto policy_flag(const char *value_name) noexcept -> bool {
+#if defined(_WIN32)
+  DWORD data = 0;
+  DWORD size = sizeof(data);
+  const LSTATUS status = RegGetValueA(
+      HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\AuroraZip", value_name,
+      RRF_RT_REG_DWORD, nullptr, &data, &size);
+  return status == ERROR_SUCCESS && data != 0;
+#else
+  (void)value_name;
+  return false;
+#endif
+}
+
+auto policy_disables_updates() noexcept -> bool { return policy_flag("DisableUpdates"); }
+
+auto policy_disables_telemetry() noexcept -> bool { return policy_flag("DisableTelemetry"); }
+
 }  // namespace az::pa
