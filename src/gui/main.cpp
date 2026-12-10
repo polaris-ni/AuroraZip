@@ -48,6 +48,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "gui/entry_index.h"
 #include "gui/i18n.h"
 #include "gui/icons.h"
+#include "gui/preview_model.h"
 #include "gui/settings_model.h"
 #include "gui/task_model.h"
 #include "gui/theme_model.h"
@@ -630,6 +631,18 @@ struct SettingsState {
   bool loaded = false;
 };
 
+/// @brief 详情面板预览：控件句柄留在树上，异步回填只改内容与可见标志。
+struct PreviewState {
+  std::shared_ptr<au::ImageView> image;
+  std::shared_ptr<au::Text> text;
+  au::State<bool> show_image{false};
+  au::State<bool> show_text{false};
+  au::State<bool> show_placeholder{true};
+  std::uint64_t generation = 0;  ///< 选择代际，旧任务回填时据此丢弃
+  std::string last_key;          ///< 档案 + 条目下标，避免同一条目重复解压
+  std::string temp_root;         ///< 会话级预览临时目录（退出时整树删除）
+};
+
 /// @brief Application root state (codespec/specification/03 §3).
 struct AppState {
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
@@ -639,6 +652,8 @@ struct AppState {
   au::State<std::string> selected_nav{std::string{"Favorites"}};
   /// @brief 搜索框（语言切档时就地更新占位文案；共享所有权保证指针不随节点移动失效）。
   std::shared_ptr<au::TextInput> search_input;
+  /// @brief 详情面板预览（T5.12）。
+  PreviewState preview;
   /// @brief 最近打开的档案（侧栏 Recent 段数据源；最多 6 条）。
   std::vector<std::string> recent;
   /// @brief 当前高亮的侧栏项下标（0 = 第一项）；点击换高亮，不重建树。
@@ -2648,6 +2663,148 @@ constexpr std::array<float, 5> kEntryColumnWidths{0.0F, 92.0F, 92.0F, 104.0F, 28
   return out;
 }
 
+/// @brief 预览任务产物：一次解压 + 解码/读文本的结果。
+struct PreviewPayload {
+  bool ok = false;
+  bool is_image = false;
+  au::Image image{};
+  std::string text;
+};
+
+/// @brief 清空预览卡并推进代际，让在途任务回填时自动作废。
+void clear_preview(AppState &state) {
+  ++state.preview.generation;
+  state.preview.last_key.clear();
+  state.preview.show_image.set(false);
+  state.preview.show_text.set(false);
+  state.preview.show_placeholder.set(true);
+  if (state.preview.image) {
+    state.preview.image->set_bitmap(au::Image{});
+  }
+  if (state.preview.text) {
+    state.preview.text->set_content(au::LocalizedString{});
+  }
+}
+
+/// @brief 选中条目后按扩展名异步准备预览（T5.12，FR-GUI-06）。
+///
+/// 解压到会话级临时目录、图片解码/文本读取都在 worker；主线程只换内容与标志。
+/// 同一「档案 + 条目下标」不重复触发；迟到的旧任务按代际丢弃。
+void request_preview(AppState &state) {
+  if (state.preview.image == nullptr || !state.entries || state.selection.empty()) {
+    clear_preview(state);
+    return;
+  }
+  const std::uint32_t index = state.selection.front();
+  if (index >= state.entries->size()) {
+    clear_preview(state);
+    return;
+  }
+  const EntryInfo &entry = (*state.entries)[index];
+  if (entry.directory) {
+    clear_preview(state);
+    return;
+  }
+  const auto kind = preview_kind_for(entry.name);
+  if (kind == PreviewKind::None) {
+    clear_preview(state);
+    return;
+  }
+  constexpr std::uint64_t kMaxImageBytes = 32ULL * 1024ULL * 1024ULL;
+  constexpr std::uint64_t kMaxTextBytes = 256ULL * 1024ULL;
+  if ((kind == PreviewKind::Image && entry.size > kMaxImageBytes) ||
+      (kind == PreviewKind::Text && entry.size > kMaxTextBytes)) {
+    clear_preview(state);
+    return;
+  }
+
+  const std::string key = state.archive.get() + "\n" + std::to_string(index);
+  if (key == state.preview.last_key) {
+    return;
+  }
+  state.preview.last_key = key;
+  const std::uint64_t generation = ++state.preview.generation;
+  state.preview.show_image.set(false);
+  state.preview.show_text.set(false);
+  state.preview.show_placeholder.set(true);
+
+  if (state.preview.temp_root.empty()) {
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path(ec);
+    if (ec) {
+      return;
+    }
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    state.preview.temp_root =
+        az::io::to_utf8(base / ("AuroraZip-preview-" + std::to_string(stamp)));
+    fs::create_directories(az::io::to_path(state.preview.temp_root), ec);
+    if (ec) {
+      state.preview.temp_root.clear();
+      return;
+    }
+  }
+
+  const std::string out_dir =
+      az::io::to_utf8(az::io::to_path(state.preview.temp_root) / ("g" + std::to_string(generation)));
+  auto archive = state.archive.get();
+  auto secret = state.archive_secret;
+  const std::string entry_name = entry.name;
+  auto task = au::async([archive, out_dir, entry_name, kind, secret]() {
+    auto payload = std::make_shared<PreviewPayload>();
+    const auto extracted = extract_entries(archive, out_dir, {entry_name}, secret.get());
+    if (!extracted.ok) {
+      return payload;
+    }
+    const fs::path file = az::io::to_path(out_dir) / az::io::to_path(entry_name);
+    if (kind == PreviewKind::Image) {
+      auto decoded = au::Image::load(az::io::to_utf8(file));
+      if (!decoded) {
+        return payload;
+      }
+      payload->image = std::move(decoded.value());
+      payload->is_image = true;
+      payload->ok = true;
+      return payload;
+    }
+    std::ifstream input(file, std::ios::binary);
+    if (!input) {
+      return payload;
+    }
+    std::vector<std::uint8_t> bytes;
+    bytes.resize(64 * 1024);
+    input.read(reinterpret_cast<char *>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(static_cast<std::size_t>(input.gcount()));
+    payload->text = preview_text_from_bytes(bytes);
+    payload->ok = true;
+    return payload;
+  });
+  task.then([&state, generation](
+                const au::Result<std::shared_ptr<PreviewPayload>> &result) {
+    if (generation != state.preview.generation) {
+      return;  // 选择已变，旧预览作废
+    }
+    const auto payload = result ? result.value() : nullptr;
+    if (!payload || !payload->ok) {
+      state.preview.show_image.set(false);
+      state.preview.show_text.set(false);
+      state.preview.show_placeholder.set(true);
+      return;
+    }
+    if (payload->is_image) {
+      state.preview.image->set_bitmap(std::move(payload->image));
+      state.preview.show_text.set(false);
+      state.preview.show_image.set(true);
+      state.preview.show_placeholder.set(false);
+      return;
+    }
+    state.preview.text->set_content(au::LocalizedString{std::move(payload->text)});
+    state.preview.show_image.set(false);
+    state.preview.show_text.set(true);
+    state.preview.show_placeholder.set(false);
+  });
+}
+
 /// @brief 选中集合变化后按同一排列重建行（不重排）。
 /// @param state Root state。
 void refresh_selection(AppState &state) {
@@ -2656,6 +2813,7 @@ void refresh_selection(AppState &state) {
   }
   state.selection_version.set(state.selection_version.get() + 1);
   apply_entry_order(state, state.last_order);
+  request_preview(state);
 }
 
 /// @brief 一行条目：点击选中、越阈拖出（03-gui.md §4「拖出=选中条目」）。
@@ -3044,6 +3202,7 @@ void open_archive(AppState &state, const std::string &path) {
     state.selection.clear();
     state.anchor_valid = false;
     state.selection_version.set(state.selection_version.get() + 1);
+    request_preview(state);
     state.archive_loaded = listed.error.empty();
     if (listed.error.empty()) {
       state.status.set(tr_text(az::msg::ui::status::entries(
@@ -3314,8 +3473,8 @@ class EntryList : public au::LazyList {
                               .set_font_size(13.0F));
   heading.set_font_weight(au::FontWeight::SemiBold);
 
-  // 预览卡：160dp 高、圆角 12、container_high 底，居中一个类型图标（缩略图管线未落地）。
-  // Column 的交叉轴居中在 Min 主轴下不生效，故每行用满宽 Row + 主轴居中兜住。
+  // 预览卡：160dp 高、圆角 12、container_high 底。占位态是类型图标 +
+  // “暂无预览”；选中可预览条目后由异步任务把 ImageView / Text 换到前台。
   auto centered = [](au::Node child) {
     auto row = au::Row({std::move(child)});
     row.set_main_axis_size(au::MainAxisSize::Max);
@@ -3324,7 +3483,6 @@ class EntryList : public au::LazyList {
   };
   auto preview_body = au::Column({centered(icon_node("image", 32.0F)),
                                   centered(label_node(az::msg::ui::details::no_preview(), 11.0F))});
-
   preview_body.set_gap(8.0F);
   preview_body.set_main_axis_size(au::MainAxisSize::Min);
   preview_body.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
@@ -3332,7 +3490,24 @@ class EntryList : public au::LazyList {
   preview_center.set_main_axis_alignment(au::MainAxisAlignment::Center);
   preview_center.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
   preview_center.set_modifier(au::Modifier{}.expand());
-  ThemedPanel preview(au::Node{std::move(preview_center)},
+
+  auto preview_image = std::make_shared<au::ImageView>();
+  preview_image->set_modifier(au::Modifier{}.expand());
+  auto preview_text = std::make_shared<au::Text>(
+      au::TextProps().set_content(au::LocalizedString{}).set_font_size(11.0F));
+  preview_text->set_overflow(au::TextOverflow::Ellipsis);
+  preview_text->set_max_lines(9);
+  preview_text->set_modifier(
+      au::Modifier{}.expand().padding(au::EdgeInsets{10.0F}));
+  state.preview.image = preview_image;
+  state.preview.text = preview_text;
+
+  auto preview_cards = au::Stack(
+      {au::Show(state.preview.show_image, au::Node{preview_image}),
+       au::Show(state.preview.show_text, au::Node{preview_text}),
+       au::Show(state.preview.show_placeholder, au::Node{std::move(preview_center)})});
+  preview_cards.set_modifier(au::Modifier{}.expand());
+  ThemedPanel preview(au::Node{std::move(preview_cards)},
                       ThemedPanel::Role::ContainerHigh, 12.0F);
   preview.set_modifier(au::Modifier{}.height(160.0F));
 
@@ -5146,39 +5321,42 @@ auto main(int argc, char **argv) -> int {
   au::Application app{au::Scene{std::move(root)}, std::move(main_window)};
   state.app = &app;
   float last_width = main_window_ptr->size().width;
-  app.set_on_frame([&state, &apply_breakpoints, main_window_ptr, last_width]() mutable {
+  // 手工验收入口：首帧后再打开/选中，避免在窗口运行前向异步队列投递。
+  std::string initial_archive;
+  int initial_select = -1;
+  if (const char *archive = std::getenv("AURORAZIP_GUI_ARCHIVE");
+      archive != nullptr && *archive != '\0') {
+    initial_archive = archive;
+  }
+  if (const char *select = std::getenv("AURORAZIP_GUI_SELECT");
+      select != nullptr && *select != '\0') {
+    initial_select = std::atoi(select);
+  }
+  app.set_on_frame([&state, &apply_breakpoints, main_window_ptr, last_width,
+                    initial_archive, initial_select]() mutable {
     const float width = main_window_ptr->size().width;
     if (width != last_width) {
       last_width = width;
       apply_breakpoints(width);
     }
+    if (!initial_archive.empty()) {
+      auto path = std::move(initial_archive);
+      initial_archive.clear();
+      azgui::open_archive(state, path);
+    }
+    if (initial_select >= 0 && state.archive_loaded && state.entries != nullptr) {
+      if (static_cast<std::size_t>(initial_select) < state.entries->size()) {
+        state.selection.assign(1, static_cast<std::uint32_t>(initial_select));
+        state.anchor = static_cast<std::uint32_t>(initial_select);
+        state.anchor_valid = true;
+        state.selection_version.set(state.selection_version.get() + 1);
+        azgui::refresh_selection(state);
+        request_preview(state);
+      }
+      initial_select = -1;
+    }
   });
   start_task_poller(state, app);
-
-  // 手工验收入口：AURORAZIP_GUI_ARCHIVE 在首帧后打开该档案（真实条目入列）。
-  // 不能用启动期同步调用：`au::async` 的结果要主循环在岗才能回投。
-  if (const char *archive = std::getenv("AURORAZIP_GUI_ARCHIVE");
-      archive != nullptr && *archive != '\0') {
-    const std::string path{archive};
-    app.scheduler().set_timeout(std::chrono::milliseconds{50},
-                                [&state, path] { azgui::open_archive(state, path); });
-  }
-
-  // 手工验收入口：AURORAZIP_GUI_SELECT=<源下标> 在档案载入后选中该行（看选中底与详情）。
-  if (const char *select = std::getenv("AURORAZIP_GUI_SELECT");
-      select != nullptr && *select != '\0') {
-    const int index = std::atoi(select);
-    app.scheduler().set_timeout(std::chrono::milliseconds{700}, [&state, index] {
-      if (state.entries == nullptr || index < 0 ||
-          static_cast<std::size_t>(index) >= state.entries->size()) {
-        return;
-      }
-      state.selection.assign(1, static_cast<std::uint32_t>(index));
-      state.anchor = static_cast<std::uint32_t>(index);
-      state.anchor_valid = true;
-      azgui::refresh_selection(state);
-    });
-  }
 
   // 转交来的 URI/JobSpec 目前只落到状态行；真正的导入/解包路由在 T6.2。
   au::SingleInstance::instance().set_on_uri_received(
@@ -5217,6 +5395,11 @@ auto main(int argc, char **argv) -> int {
   {
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::temp_directory_path(ec) / "AuroraZip-drag", ec);
+  }
+  // 预览临时目录整棵删除（解压副本只在本次会话内用于解码/读文本）。
+  if (!state.preview.temp_root.empty()) {
+    std::error_code ec;
+    std::filesystem::remove_all(az::io::to_path(state.preview.temp_root), ec);
   }
   au::SingleInstance::instance().release();
   return 0;

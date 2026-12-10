@@ -190,7 +190,8 @@ endif ()
 # GUI 视图模型（条目过滤/排序、压缩向导、档案读写桥、设计稿主题映射）单独成库以便
 # 无 GUI 环境也能测。主题映射是唯一触及 aurora 颜色/主题类型的一支。
 add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp src/gui/task_model.cpp
-                                src/gui/settings_model.cpp src/gui/theme_model.cpp src/gui/archive_io.cpp)
+                                src/gui/settings_model.cpp src/gui/theme_model.cpp src/gui/archive_io.cpp
+                                src/gui/preview_model.cpp)
 target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                             "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(az_gui_model PUBLIC az_core az_api az_aurora_interface)
@@ -574,6 +575,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_gui_theme PRIVATE az_gui_model az_aurora_interface)
     add_test(NAME utest_gui_theme COMMAND utest_gui_theme)
     set_tests_properties(utest_gui_theme PROPERTIES TIMEOUT 60)
+
+    # T5.12: 预览通道判定与文本裁剪（纯函数，不启 GUI）。
+    add_executable(utest_gui_preview tests/utest_gui_preview.cpp)
+    target_link_libraries(utest_gui_preview PRIVATE az_gui_model)
+    add_test(NAME utest_gui_preview COMMAND utest_gui_preview)
+    set_tests_properties(utest_gui_preview PROPERTIES TIMEOUT 60)
 
     # T5.7: 档案读写桥 —— 条目枚举与拖出物化（真实容器过 C ABI，不启 GUI）。
     add_executable(utest_gui_archive tests/utest_gui_archive.cpp)
