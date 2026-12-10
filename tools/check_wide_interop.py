@@ -29,8 +29,40 @@ MULTI_FIRST = (b"multi-extent first chunk. " * 128)[:2048]
 MULTI = MULTI_FIRST + b"second chunk tail"
 
 
+def _reads_pax(exe: str) -> bool:
+    """Probe that a tar can actually read a PAX archive with a long UTF-8 path.
+
+    Windows' built-in System32 tar.exe ships an old libarchive whose banner also
+    says "libarchive" but which fails on PAX extended headers ("Archive entry has
+    empty or unreadable filename") and GNU/BSD long-name ar tables, so the version
+    banner alone is not enough.
+    """
+    import io
+    import os
+    import tarfile
+    import tempfile
+
+    probe_name = "pax-probe-" + "f" * 120 + ".txt"
+    fd, path = tempfile.mkstemp(suffix=".tar")
+    os.close(fd)
+    try:
+        with tarfile.open(path, "w", format=tarfile.PAX_FORMAT, encoding="utf-8") as tf:
+            info = tarfile.TarInfo(probe_name)
+            info.size = 6
+            tf.addfile(info, io.BytesIO(b"probe\n"))
+        listing = subprocess.run([exe, "-tf", path], capture_output=True, text=True)
+        return probe_name in (listing.stdout or "")
+    except Exception:
+        return False
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def find_tar():
-    """Return a bsdtar executable, or None when no libarchive tool is installed."""
+    """Return a PAX-capable bsdtar, or None when no usable libarchive tool is installed."""
     candidates = []
     for name in ("bsdtar", r"C:\Windows\System32\tar.exe", "tar"):
         found = shutil.which(name)
@@ -39,9 +71,10 @@ def find_tar():
     for exe in candidates:
         probe = subprocess.run([exe, "--version"], capture_output=True, text=True)
         banner = (probe.stdout or probe.stderr).strip().splitlines()
-        if "libarchive" in (banner[0] if banner else ""):
+        if "libarchive" in (banner[0] if banner else "") and _reads_pax(exe):
             return exe
-    print("SKIP check_wide_interop: bsdtar (libarchive) not found; checked: " + ", ".join(candidates))
+    print("SKIP check_wide_interop: PAX-capable bsdtar (libarchive) not found; checked: "
+          + ", ".join(candidates))
     return None
 
 
