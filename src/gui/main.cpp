@@ -50,6 +50,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "gui/entry_index.h"
 #include "gui/i18n.h"
 #include "gui/icons.h"
+#include "gui/journal.h"
 #include "gui/preview_model.h"
 #include "gui/settings_model.h"
 #include "gui/task_model.h"
@@ -534,6 +535,7 @@ struct TaskEntry {
   bool report_shown = false;
   bool notified = false;
   std::chrono::steady_clock::time_point started{};
+  std::string journal_key;  ///< crash-recovery file stem; empty when not journalled
 };
 
 /// @brief Reactive slots for one fixed TaskDock row.
@@ -996,6 +998,9 @@ void cancel_all_tasks(AppState &state);
 /// @brief Drop terminal rows from the dock and expanded window.
 void clear_finished_tasks(AppState &state);
 
+/// @brief Remove one task's journal file once it can no longer be recovered.
+void drop_journal(TaskEntry &entry);
+
 /// @brief Drain Needs* events into the reverse-prompt dialog (T5.6).
 void refresh_prompts(AppState &state);
 
@@ -1100,6 +1105,7 @@ void pump_tasks(TaskCenterState &center) {
           detail.message != nullptr ? detail.message : "cannot start task";
       az_task_free(entry->handle);
       entry->handle = nullptr;
+      drop_journal(*entry);
     }
   }
 }
@@ -1353,6 +1359,7 @@ void refresh_task_center(AppState &state) {
     }
     az_task_free(entry->handle);
     entry->handle = nullptr;
+    drop_journal(*entry);
     entry->sink->take_failures(entry->failures);
     notify_task_terminal(*entry);
     state.status.set(entry->title + " -> " +
@@ -1422,6 +1429,7 @@ void task_cancel(AppState &state, std::uint64_t id) {
       entry->handle = nullptr;
     }
     entry->phase = azgui::TaskPhase::Cancelled;
+    drop_journal(*entry);
   } else if (entry->phase == azgui::TaskPhase::Running ||
              entry->phase == azgui::TaskPhase::Paused) {
     if (entry->handle != nullptr && az_task_cancel(entry->handle) == AZ_OK) {
@@ -1448,6 +1456,7 @@ void cancel_all_tasks(AppState &state) {
         entry->handle = nullptr;
       }
       entry->phase = azgui::TaskPhase::Cancelled;
+      drop_journal(*entry);
     } else if (entry->phase == azgui::TaskPhase::Running ||
                entry->phase == azgui::TaskPhase::Paused) {
       if (entry->handle != nullptr) {
@@ -1457,6 +1466,24 @@ void cancel_all_tasks(AppState &state) {
     }
   }
   refresh_task_center(state);
+}
+
+/// @brief Unique journal key: epoch milliseconds + in-session id.
+[[nodiscard]] auto journal_key_for(std::uint64_t id) -> std::string {
+  const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+  return std::to_string(stamp) + "-" + std::to_string(id);
+}
+
+/// @brief Remove one task's journal file once it can no longer be recovered.
+void drop_journal(TaskEntry &entry) {
+  if (entry.journal_key.empty()) {
+    return;
+  }
+  azgui::journal::erase(azgui::journal::default_dir() /
+                        (entry.journal_key + ".azj"));
+  entry.journal_key.clear();
 }
 
 /// @brief Submit a JobSpec into the task centre and return immediately.
@@ -1470,7 +1497,8 @@ void submit(const az::JobSpec &job, AppState &state) {
   auto &center = state.tasks;
   az_error_info detail = {};
   detail.struct_size = sizeof(az_error_info);
-  az_task handle = az_job_from_json(job.to_json().c_str(), &detail);
+  const std::string job_json = job.to_json();
+  az_task handle = az_job_from_json(job_json.c_str(), &detail);
   az_status submission = handle != nullptr ? AZ_OK : AZ_COMMAND_LINE;
   if (handle != nullptr && job.password && !job.password->empty()) {
     // 密码只能经 ready 句柄附加（FR-CLI-04，不变量 I-4），JSON 里永远没有它。
@@ -1497,6 +1525,13 @@ void submit(const az::JobSpec &job, AppState &state) {
     entry->phase = azgui::TaskPhase::Failed;
     entry->message =
         detail.message != nullptr ? detail.message : "cannot build the task";
+  } else {
+    // 崩溃恢复：先落盘再排队，异常退出后下次启动可续接（FR-GUI-11）。
+    const auto key = journal_key_for(entry->id);
+    if (azgui::journal::write(azgui::journal::default_dir(), key, entry->title,
+                              job_json)) {
+      entry->journal_key = key;
+    }
   }
   center.entries.push_back(entry);
   state.submissions.set(state.submissions.get() + 1);
@@ -1506,6 +1541,59 @@ void submit(const az::JobSpec &job, AppState &state) {
     state.status.set(tr_text(az::msg::ui::tasks::queued(entry->title)));
   }
   refresh_task_center(state);
+}
+
+/// @brief Requeue every task left in the journal by an abnormal exit (FR-GUI-11).
+///
+/// The serialized JobSpec carries no password, so recovered encrypted tasks
+/// prompt again when they start. Unparseable records are dropped.
+/// @param state Root state; called from the first frame so the dock exists.
+/// @return Number of tasks put back into the queue.
+auto recover_journal_tasks(AppState &state) -> int {
+  const auto dir = azgui::journal::default_dir();
+  const auto records = azgui::journal::scan(dir);
+  int recovered = 0;
+  for (const auto &record : records) {
+    az_error_info detail = {};
+    detail.struct_size = sizeof(az_error_info);
+    az_task handle = az_job_from_json(record.json.c_str(), &detail);
+    if (handle == nullptr) {
+      azgui::journal::erase(record.file);
+      continue;
+    }
+    auto entry = std::make_shared<TaskEntry>();
+    entry->id = static_cast<std::uint64_t>(state.tasks.entries.size() + 1);
+    entry->handle = handle;
+    entry->title = record.title.empty() ? std::string{"Recovered task"}
+                                        : record.title;
+    entry->action = "Recovered";
+    entry->phase = azgui::TaskPhase::Queued;
+    entry->sink = std::make_shared<TaskEventSink>();
+    // 用新键重挂一次，确保再次崩溃仍可续接；旧文件成功后删除。
+    const auto key = journal_key_for(entry->id);
+    if (azgui::journal::write(dir, key, entry->title, record.json)) {
+      entry->journal_key = key;
+      azgui::journal::erase(record.file);
+    } else {
+      entry->journal_key = record.file.stem().string();
+    }
+    state.tasks.entries.push_back(entry);
+    ++recovered;
+  }
+  if (recovered > 0) {
+    const std::string body =
+        tr_text(az::msg::ui::tasks::recovered(std::to_string(recovered)));
+    state.status.set(body);
+    au::Notification note;
+    note.title = tr_text(az::msg::ui::tasks::recovery_title());
+    note.body = body;
+    note.tag = "aztask/recovery";
+    note.urgency = au::NotificationUrgency::Low;
+    note.timeout_ms = 6000;
+    (void)au::NotificationCenter::notify(note);
+    refresh_task_center(state);
+  }
+  return recovered;
 }
 
 /// @brief Poll engine progress on the main thread at 5 Hz.
@@ -5701,7 +5789,11 @@ auto main(int argc, char **argv) -> int {
     initial_select = std::atoi(select);
   }
   app.set_on_frame([&state, &apply_breakpoints, main_window_ptr, last_width,
-                    initial_archive, initial_select]() mutable {
+                    initial_archive, initial_select, recovery_done = false]() mutable {
+    if (!recovery_done) {
+      recovery_done = true;
+      (void)recover_journal_tasks(state);
+    }
     const float width = main_window_ptr->size().width;
     if (width != last_width) {
       last_width = width;
@@ -5759,6 +5851,8 @@ auto main(int argc, char **argv) -> int {
 
   app.run();
   stop_task_poller(state);
+  // 正常关窗：本次会话的 journal 已不再需要续接（FR-GUI-11）。
+  azgui::journal::erase_all(azgui::journal::default_dir());
   // 拖出暂存目录整棵删除（物化文件只在拖放期间有意义）。
   {
     std::error_code ec;

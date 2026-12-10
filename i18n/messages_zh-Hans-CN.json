@@ -93,6 +93,8 @@
     "ui.tasks.cancel_all": "全部取消",
     "ui.tasks.clear_done": "清除已完成",
     "ui.tasks.queued": "排队中：{title}",
+    "ui.tasks.recovery_title": "任务已恢复",
+    "ui.tasks.recovered": "异常退出后恢复了 {count} 个未完成任务",
     "ui.settings.title": "设置 · AuroraZip",
     "ui.settings.tab_general": "常规",
     "ui.settings.tab_theme": "主题与语言",

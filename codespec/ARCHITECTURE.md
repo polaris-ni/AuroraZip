@@ -89,7 +89,7 @@ zipcore 不直接调 Win32：文件、时间戳、重解析点、CSPRNG、DPAPI 
 - 任务队列：全局单调度器（GUI 内对应「任务中心」数据源），并发上限可配（默认 3，FR-GUI-05 要求 10 并发无相互阻塞——以队列+独立线程组实现，10 个任务允许时分片轮转）。
 - 每任务资源账本：预估内存（字典×线程，FR-CMP-02 内存提示）、临时空间预检（SRS §7.4，不足即 `az-space-insufficient` 中止）。
 - 后台低优先级（FR-EXT-06）：Win 下任务线程组降 `BELOW_NORMAL`，I/O 走 IOPriorityHint。
-- 崩溃恢复（FR-GUI-11）：活动任务快照（JobSpec + 游标）持久化于 `%LOCALAPPDATA%\AuroraZip\journal\`，启动时对账恢复；快照不含密码（见 `05-security.md` §4）。
+- 崩溃恢复（FR-GUI-11）：每个活动任务的 JobSpec 快照在提交时原子写入 `%LOCALAPPDATA%\AuroraZip\journal\<epoch-ms>-<id>.azj`（首行 `AZJ1\t<title>`，随后序列化 JSON），终态或正常关窗即删除；启动首帧扫描残留记录、重建句柄并重新排队（从任务起点重跑，不做字节级断点续传），失败记录直接丢弃。快照不含密码（见 `05-security.md` §4），加密任务恢复后重新提问。
 
 ## 5 错误处理架构
 
