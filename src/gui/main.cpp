@@ -50,6 +50,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "gui/icons.h"
 #include "gui/settings_model.h"
 #include "gui/task_model.h"
+#include "gui/theme_model.h"
 #include "gui/wizard_model.h"
 #include "messages_en.hpp" // 生成件（勿手改）：`az::msg::ui::*` 强类型词条构造函数
 
@@ -59,70 +60,6 @@ namespace fs = std::filesystem;
 
 /// @brief 本应用的单实例键（与 shell 关联、协议处理器共用）。
 constexpr const char *kInstanceKey = "aurorazip.gui";
-
-/// @brief 启动即钉死的设计语言（03-gui.md §1：不等待首帧风格探测）。
-///
-/// 风格轴在整个进程内不变；明暗轴仍由 OS 档驱动，见 `resolve_color_scheme`。
-[[nodiscard]] constexpr auto pinned_theme_style() -> au::ThemeStyle {
-#ifdef _WIN32
-  return au::ThemeStyle::Windows;
-#elif defined(__APPLE__)
-  return au::ThemeStyle::MacOs;
-#else
-  return au::ThemeStyle::Gnome;
-#endif
-}
-
-/// @brief 把 UI_DESIGN.html 的令牌映射到 aurora 主题角色（明暗两列同源）。
-/// @param scheme 目标明暗档。
-/// @return 套用设计稿色板的主题。
-[[nodiscard]] auto design_theme(au::ColorScheme scheme) -> au::Theme {
-  auto theme = au::Theme::from_style(pinned_theme_style(), scheme);
-  const bool dark = scheme == au::ColorScheme::Dark;
-  auto &r = theme.roles;
-  r.primary = dark ? au::Color{96, 165, 250} : au::Color{59, 130, 246};
-  r.on_primary = dark ? au::Color{23, 37, 84} : au::Color{255, 255, 255};
-  r.primary_container = dark ? au::Color{30, 58, 95} : au::Color{219, 234, 254};
-  r.on_primary_container =
-      dark ? au::Color{191, 219, 254} : au::Color{30, 58, 138};
-  r.secondary = dark ? au::Color{148, 163, 184} : au::Color{100, 116, 139};
-  r.secondary_container =
-      dark ? au::Color{46, 59, 78} : au::Color{226, 232, 240};
-  r.on_secondary_container =
-      dark ? au::Color{226, 232, 240} : au::Color{51, 65, 85};
-  r.tertiary = dark ? au::Color{56, 189, 248} : au::Color{8, 145, 178};
-  r.tertiary_container =
-      dark ? au::Color{18, 59, 74} : au::Color{207, 250, 254};
-  r.on_tertiary_container =
-      dark ? au::Color{207, 250, 254} : au::Color{22, 78, 99};
-  r.error = dark ? au::Color{248, 113, 113} : au::Color{220, 38, 38};
-  r.error_container = dark ? au::Color{67, 34, 42} : au::Color{254, 226, 226};
-  r.on_error_container =
-      dark ? au::Color{254, 202, 202} : au::Color{127, 29, 29};
-  r.surface = dark ? au::Color{23, 24, 28} : au::Color{255, 255, 255};
-  r.surface_dim = dark ? au::Color{19, 20, 23} : au::Color{244, 245, 248};
-  r.surface_container_lowest =
-      dark ? au::Color{30, 32, 39} : au::Color{255, 255, 255};
-  r.surface_container_low =
-      dark ? au::Color{26, 27, 33} : au::Color{247, 248, 251};
-  r.surface_container = dark ? au::Color{31, 33, 40} : au::Color{242, 243, 247};
-  r.surface_container_high =
-      dark ? au::Color{37, 40, 48} : au::Color{235, 237, 243};
-  r.surface_container_highest =
-      dark ? au::Color{44, 48, 64} : au::Color{228, 231, 239};
-  r.on_surface = dark ? au::Color{236, 237, 239} : au::Color{23, 24, 28};
-  r.on_surface_variant =
-      dark ? au::Color{166, 170, 184} : au::Color{100, 104, 117};
-  r.surface_variant = dark ? au::Color{38, 41, 51} : au::Color{237, 238, 244};
-  r.outline = dark ? au::Color{138, 143, 157} : au::Color{122, 127, 140};
-  r.inverse_surface = dark ? au::Color{236, 237, 239} : au::Color{43, 45, 54};
-  r.inverse_on_surface =
-      dark ? au::Color{27, 28, 34} : au::Color{242, 243, 247};
-  r.focus_ring = dark ? au::Color{147, 197, 253} : au::Color{37, 99, 235};
-  r.hover = dark ? au::Color{255, 255, 255, 15} : au::Color{23, 24, 28, 13};
-  r.pressed = dark ? au::Color{255, 255, 255, 26} : au::Color{23, 24, 28, 23};
-  return theme;
-}
 
 /// @brief 进程级界面区域：启动读设置、运行期切档时更新。
 au::Locale g_ui_locale{};
@@ -264,10 +201,49 @@ class ActionButton : public au::Container {
     return "ActionButton";
   }
 
+  /// @brief 读屏角色：整枚按钮按 Button 暴露（默认推断会落到 Generic）。
+  /// @return `AccessibilityRole::Button`。
+  [[nodiscard]] auto accessibility_role() const -> au::AccessibilityRole override {
+    return au::AccessibilityRole::Button;
+  }
+
+  /// @brief 读屏名：随界面区域即时解析，切换语言后语义树下一次投影即换名。
+  /// @return 当前区域的按钮文案；未声明时回落基类显式名。
+  [[nodiscard]] auto accessibility_label() const -> std::string override {
+    if (a11y_label_.has_value()) {
+      return tr_text(*a11y_label_);
+    }
+    return au::Container::accessibility_label();
+  }
+
+  /// @brief 声明按钮的读屏名（词条形态，避免切档后停在旧语言）。
+  /// @param label 文案词条。
+  auto set_a11y_label(au::LocalizedString label) -> void {
+    a11y_label_ = std::move(label);
+  }
+
+  /// @brief Enter/Space 交给本控件：按钮的键盘激活语义由此实现。
+  /// @return 恒为 true。
+  [[nodiscard]] auto wants_activation_keys() const -> bool override { return true; }
+
+  /// @brief 键盘激活：Enter/Space 触发与指针点击同一个回调。
+  /// @param e 键盘事件。
+  auto on_key_event(au::KeyEvent &e) -> void override {
+    if (e.action == au::KeyAction::Down &&
+        (e.key == static_cast<int>(au::KeyCode::Enter) ||
+         e.key == static_cast<int>(au::KeyCode::Space))) {
+      invoke_click();
+      e.is_handled = true;
+      return;
+    }
+    au::Container::on_key_event(e);
+  }
+
   /// @brief 点击回调：装 Clickable 修饰，命中链按「自身可点击」收口到本控件。
   /// @param fn 回调（空即撤销）。
   auto set_on_click(std::function<void()> fn) -> void {
     click_ = std::make_shared<std::function<void()>>(std::move(fn));
+    // 指针回调按值持有 shared_ptr：控件 move 进 Node 后 `this` 会变，裸捕获必悬垂。
     auto click = click_;
     auto modifier = au::Modifier{}.height(height_of_modifier());
     modifier = modifier.clickable([click] {
@@ -276,6 +252,13 @@ class ActionButton : public au::Container {
       }
     });
     set_modifier(std::move(modifier));
+  }
+
+  /// @brief 触发点击回调（指针命中与 Enter/Space 共用一条路径）。
+  auto invoke_click() -> void {
+    if (click_ && *click_) {
+      (*click_)();
+    }
   }
 
   /// @brief 强制底色（`NavItem` 用选中色覆盖档位底色）。
@@ -347,6 +330,7 @@ class ActionButton : public au::Container {
   bool held_ = false;
   std::optional<au::Color> override_bg_;
   std::shared_ptr<std::function<void()>> click_;
+  std::optional<au::LocalizedString> a11y_label_;
 };
 
 /// @brief 侧栏导航项：无底容器，选中时铺 `primary_container`，悬停铺 `roles.hover`。
@@ -373,6 +357,20 @@ class NavItem : public ActionButton {
   /// @brief 当前是否选中。
   /// @return 选中位。
   [[nodiscard]] auto selected() const -> bool { return selected_; }
+
+  /// @brief 读屏角色：导航项按列表项暴露。
+  /// @return `AccessibilityRole::ListItem`。
+  [[nodiscard]] auto accessibility_role() const -> au::AccessibilityRole override {
+    return au::AccessibilityRole::ListItem;
+  }
+
+  /// @brief 读屏状态：把选中位映射为 `selected`。
+  /// @return 含选中位的状态集。
+  [[nodiscard]] auto accessibility_state() const -> au::AccessibilityState override {
+    auto state = au::Container::accessibility_state();
+    state.selected = selected_;
+    return state;
+  }
 
  protected:
   auto on_paint(au::Painter &p, const au::Rect &bounds,
@@ -751,6 +749,7 @@ struct AppState {
                                   role_color(state, &au::ColorRoles::on_primary))
                             : std::nullopt;
   au::Text label(au::TextProps().set_content(text).set_font_size(13.0F));
+  const au::LocalizedString a11y_text = text;
   if (text_color.has_value()) {
     label.set_color(*text_color);
   }
@@ -771,6 +770,7 @@ struct AppState {
   row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
       .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
   ActionButton button(au::Node{std::move(row)}, tone);
+  button.set_a11y_label(a11y_text);
   button.set_on_click(std::move(on_click));
   return au::Node{std::move(button)};
 }
@@ -785,17 +785,27 @@ struct AppState {
   return au::Button(au::ButtonProps().set_label(std::move(label)));
 }
 
-/// @brief 仅图标的工具按钮（32×32，圆角 8，hover 叠色由 `au::IconButton` 自带）。
+/// @brief 仅图标的工具按钮（32×32，圆角 6，Ghost 底）。
+///
+/// aurora-issue: AI-023 —— `au::IconButton` 在 UIA 树里落成 pane（只有 set_focus，
+/// 没有 invoke），读屏器无法激活；这里改走项目内 `ActionButton` 的 Ghost 档，
+/// 角色/动作/键盘激活与普通按钮一致。
 /// @param icon 语义图标名。
-/// @param tooltip 语义标签（无障碍）。
+/// @param tooltip 读屏名（词条，随区域即时解析）。
 /// @param on_click 点击回调。
 /// @return 按钮节点。
 [[nodiscard]] auto icon_button(std::string icon, au::LocalizedString tooltip,
                                std::function<void()> on_click) -> au::Node {
-  au::IconButton button(std::move(icon));
-  button.set_size(16.0F);
-  button.set_padding(8.0F);
-  button.set_semantic_label(tr_text(tooltip));
+  std::vector<au::Node> kids;
+  kids.push_back(icon_node(std::move(icon), 16.0F));
+  au::Row row(std::move(kids));
+  row.set_main_axis_size(au::MainAxisSize::Min);
+  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
+      .left = 8.0F, .top = 0.0F, .right = 8.0F, .bottom = 0.0F}));
+  ActionButton button(au::Node{std::move(row)}, ActionButton::Tone::Ghost, 32.0F,
+                      6.0F);
+  button.set_a11y_label(tooltip);
   button.set_on_click(std::move(on_click));
   return au::Node{std::move(button)};
 }
@@ -823,6 +833,7 @@ struct AppState {
 [[nodiscard]] auto nav_item(AppState &state, int index, std::string icon,
                             std::string text, std::string trailing,
                             std::function<void()> on_click) -> au::Node {
+  const std::string a11y_name = text;
   std::vector<au::Node> kids;
   kids.push_back(icon_node(std::move(icon), 16.0F));
   au::Text label(au::TextProps().set_content(std::move(text)).set_font_size(13.0F).set_max_lines(1));
@@ -842,6 +853,7 @@ struct AppState {
       .left = 9.0F, .top = 0.0F, .right = 9.0F, .bottom = 0.0F}));
   auto item = std::make_shared<NavItem>(au::Node{std::move(row)});
   auto *raw = item.get();
+  raw->set_accessibility_label(a11y_name);
   item->set_on_click([&state, raw, index, on_click = std::move(on_click)] {
     state.nav_index.set(index);
     for (NavItem *other : state.nav_items) {
@@ -869,6 +881,7 @@ struct AppState {
 [[nodiscard]] auto nav_item_live(AppState &state, int index, std::string icon,
                                  au::ReadOnlyState<au::LocalizedString> text,
                                  std::function<void()> on_click) -> au::Node {
+  const std::string a11y_name = tr_text(text.get());
   std::vector<au::Node> kids;
   kids.push_back(icon_node(std::move(icon), 16.0F));
   au::Text label(au::TextProps().set_content(text).set_font_size(13.0F).set_max_lines(1));
@@ -883,6 +896,7 @@ struct AppState {
       .left = 9.0F, .top = 0.0F, .right = 9.0F, .bottom = 0.0F}));
   auto item = std::make_shared<NavItem>(au::Node{std::move(row)});
   auto *raw = item.get();
+  raw->set_accessibility_label(a11y_name);
   item->set_on_click([&state, raw, index, on_click = std::move(on_click)] {
     state.nav_index.set(index);
     for (NavItem *other : state.nav_items) {
@@ -2696,6 +2710,47 @@ class EntryDragRow : public au::Row {
     return "EntryDragRow";
   }
 
+  /// @brief 读屏角色：表格行按列表项暴露。
+  /// @return `AccessibilityRole::ListItem`。
+  [[nodiscard]] auto accessibility_role() const -> au::AccessibilityRole override {
+    return au::AccessibilityRole::ListItem;
+  }
+
+  /// @brief 读屏名：条目完整路径，随换表重建自动更新。
+  /// @return 当前行条目名；下标越界时为空串。
+  [[nodiscard]] auto accessibility_label() const -> std::string override {
+    if (state_ == nullptr || state_->entries == nullptr ||
+        index_ >= state_->entries->size()) {
+      return std::string{};
+    }
+    return (*state_->entries)[index_].name;
+  }
+
+  /// @brief 读屏状态：选中位映射到 `selected`。
+  /// @return 含选中位的状态集。
+  [[nodiscard]] auto accessibility_state() const -> au::AccessibilityState override {
+    auto state = au::Row::accessibility_state();
+    state.selected = selected_;
+    return state;
+  }
+
+  /// @brief Enter/Space 先到本行：用键盘完成与点击相同的选择。
+  /// @return 恒为 true。
+  [[nodiscard]] auto wants_activation_keys() const -> bool override { return true; }
+
+  /// @brief 键盘选择：Enter/Space 按单选语义选中本行。
+  /// @param e 键盘事件。
+  auto on_key_event(au::KeyEvent &e) -> void override {
+    if (e.action == au::KeyAction::Down &&
+        (e.key == static_cast<int>(au::KeyCode::Enter) ||
+         e.key == static_cast<int>(au::KeyCode::Space))) {
+      select_(au::ModifierKey::None);
+      e.is_handled = true;
+      return;
+    }
+    au::Row::on_key_event(e);
+  }
+
   /// @brief 指针：按下记录原点，越 4dp 阈值发起系统拖出，抬指无位移则选中。
   auto on_pointer_event(au::MouseEvent &e) -> void override {
     au::Row::on_pointer_event(e);
@@ -3105,6 +3160,12 @@ class EntryList : public au::LazyList {
   /// @brief 控件类型名。
   /// @return 字符串字面量。
   [[nodiscard]] auto type_name() const -> const char * override { return "EntryList"; }
+
+  /// @brief 读屏角色：虚拟列表按 List 暴露，行是 ListItem。
+  /// @return `AccessibilityRole::List`。
+  [[nodiscard]] auto accessibility_role() const -> au::AccessibilityRole override {
+    return au::AccessibilityRole::List;
+  }
 
   /// @brief 拖入接受。
   [[nodiscard]] auto accepts_system_drag() const -> bool override { return true; }

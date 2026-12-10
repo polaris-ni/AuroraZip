@@ -187,13 +187,13 @@ if (AZ_BUILD_CLI)
     az_setup_aurora_consumer(azcli)
 endif ()
 
-# GUI 视图模型（条目过滤/排序、压缩向导、档案读写桥）不依赖 aurora，单独成库以便无
-# GUI 环境也能测。archive_io 经 azapi 的 C ABI 进引擎，不 include 引擎实现头（不变量 I-2）。
+# GUI 视图模型（条目过滤/排序、压缩向导、档案读写桥、设计稿主题映射）单独成库以便
+# 无 GUI 环境也能测。主题映射是唯一触及 aurora 颜色/主题类型的一支。
 add_library(az_gui_model STATIC src/gui/entry_index.cpp src/gui/wizard_model.cpp src/gui/task_model.cpp
-                                src/gui/settings_model.cpp src/gui/archive_io.cpp)
+                                src/gui/settings_model.cpp src/gui/theme_model.cpp src/gui/archive_io.cpp)
 target_include_directories(az_gui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
                             "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(az_gui_model PUBLIC az_core az_api)
+target_link_libraries(az_gui_model PUBLIC az_core az_api az_aurora_interface)
 
 if (AZ_BUILD_GUI)
     add_executable(azgui src/gui/main.cpp src/gui/icons.cpp src/gui/i18n.cpp)
@@ -568,6 +568,12 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_gui_settings PRIVATE az_gui_model az_aurora_interface)
     add_test(NAME utest_gui_settings COMMAND utest_gui_settings)
     set_tests_properties(utest_gui_settings PROPERTIES TIMEOUT 60)
+
+    # T5.11: 设计稿色板明暗两档的 WCAG 对比度门禁（纯函数，不启 GUI）。
+    add_executable(utest_gui_theme tests/utest_gui_theme.cpp)
+    target_link_libraries(utest_gui_theme PRIVATE az_gui_model az_aurora_interface)
+    add_test(NAME utest_gui_theme COMMAND utest_gui_theme)
+    set_tests_properties(utest_gui_theme PROPERTIES TIMEOUT 60)
 
     # T5.7: 档案读写桥 —— 条目枚举与拖出物化（真实容器过 C ABI，不启 GUI）。
     add_executable(utest_gui_archive tests/utest_gui_archive.cpp)
