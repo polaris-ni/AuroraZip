@@ -145,6 +145,12 @@ if (TARGET "${AZ_7ZSDK_TARGET}")
     target_compile_definitions(az_core PRIVATE AZ_HAVE_LZMA=1 AZ_HAVE_7Z_CONTAINER=1)
     target_link_libraries(az_core PRIVATE "${AZ_7ZSDK_TARGET}")
 endif ()
+if (TARGET "${AZ_UNRAR_TARGET}")
+    # Decode-only RAR4/RAR5 (AGENTS.md rule 7: no writer entry exists, so the
+    # define only ever enables src/core/format/rar.cpp's reader registration).
+    target_compile_definitions(az_core PRIVATE AZ_HAVE_UNRAR=1)
+    target_link_libraries(az_core PRIVATE "${AZ_UNRAR_TARGET}")
+endif ()
 if (TARGET "${AZ_XZ_TARGET}")
     target_compile_definitions(az_core PRIVATE AZ_HAVE_LZMA_XZ=1)
     target_link_libraries(az_core PRIVATE "${AZ_XZ_TARGET}")

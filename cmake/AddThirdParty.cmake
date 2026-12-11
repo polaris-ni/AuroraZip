@@ -253,3 +253,115 @@ endif ()
 # 7z 容器读写（solid / BCJ2 / PPMD）已随 T1.3 接入；AES/SHA-1 分组原语已随 T2.1
 # 第一批接入（zip AE），Rar* 只读解码器仍在后续批次；届时继续同步
 # LICENSES/third-party-notices.md 与 SBOM（NFR-LEG / 04 §6.5）。
+
+# ------------------------------------------------------- unRAR (RAR read) ----
+# RAR4/RAR5 extraction from the vendor's own unRAR source drop (rarlab.com,
+# unrarsrc-7.1.6, SHA-256 pinned below). The product has no RAR *writer*, so only
+# the decode half of the tree is compiled: the official `lib` object set plus
+# dll.cpp (the documented `RAROpenArchiveEx` / `RARReadHeaderEx` / `RARProcessFile`
+# entry points from dll.hpp) with RARDLL defined. The console UI objects
+# (consio/uiconsole) compile to their RARDLL stubs and are never called.
+#
+# License: unRAR is free to use for extraction-only; the terms forbid using its
+# source to build a RAR *compressor* and require the notice to travel with the
+# binary (LICENSES/third-party-notices.md, AGENTS.md rule 13 -- legal review
+# recorded there before this link was enabled). No file is patched in place;
+# any future fix must land in third_party/overlay/unrar.
+set(AZ_UNRAR_TARGET "")
+option(AZ_WITH_UNRAR "Enable the unRAR decode-only backend (RAR4/RAR5 extraction)" ON)
+if (AZ_WITH_UNRAR)
+    # Plain DOWNLOAD + EXTRACT instead of FetchContent: this tree builds with
+    # FETCHCONTENT_FULLY_DISCONNECTED=ON in CI, which refuses to fetch a dependency
+    # that is not populated yet. An explicit download with a pinned SHA-256 behaves
+    # identically online and offline (second run reuses the cached tarball).
+    set(AZ_UNRAR_VERSION "7.1.6")
+    set(AZ_UNRAR_CACHE_DIR "${CMAKE_BINARY_DIR}/_third_party")
+    set(AZ_UNRAR_TARBALL "${AZ_UNRAR_CACHE_DIR}/unrarsrc-${AZ_UNRAR_VERSION}.tar.gz")
+    set(AZ_UNRAR_EXTRACT_DIR "${AZ_UNRAR_CACHE_DIR}/unrar-src")
+    if (NOT EXISTS "${AZ_UNRAR_TARBALL}")
+        file(MAKE_DIRECTORY "${AZ_UNRAR_CACHE_DIR}")
+        message(STATUS "AuroraZip: fetching unRAR ${AZ_UNRAR_VERSION}")
+        file(DOWNLOAD "https://www.rarlab.com/rar/unrarsrc-${AZ_UNRAR_VERSION}.tar.gz"
+                "${AZ_UNRAR_TARBALL}"
+                EXPECTED_HASH SHA256=ca5e1da37dd6fa1b78bb5ed675486413f79e4a917709744aa04b6f93dfd914f0
+                TLS_VERIFY ON STATUS AZ_UNRAR_DL_STATUS)
+        list(GET AZ_UNRAR_DL_STATUS 0 AZ_UNRAR_DL_CODE)
+        if (NOT AZ_UNRAR_DL_CODE EQUAL 0)
+            list(GET AZ_UNRAR_DL_STATUS 1 AZ_UNRAR_DL_TEXT)
+            message(FATAL_ERROR "unRAR download failed (${AZ_UNRAR_DL_TEXT}). "
+                    "Place unrarsrc-${AZ_UNRAR_VERSION}.tar.gz at ${AZ_UNRAR_TARBALL} "
+                    "to build offline, or configure with -DAZ_WITH_UNRAR=OFF.")
+        endif ()
+    endif ()
+    if (NOT EXISTS "${AZ_UNRAR_EXTRACT_DIR}/unrar/dll.hpp")
+        file(ARCHIVE_EXTRACT INPUT "${AZ_UNRAR_TARBALL}" DESTINATION "${AZ_UNRAR_EXTRACT_DIR}")
+    endif ()
+    set(AZ_UNRAR_SRC_DIR "${AZ_UNRAR_EXTRACT_DIR}/unrar")
+    if (NOT EXISTS "${AZ_UNRAR_SRC_DIR}/dll.hpp")
+        message(FATAL_ERROR "unRAR tarball layout changed: dll.hpp not under unrar/. "
+                "Pin a new URL_HASH together with the source list in this block.")
+    endif ()
+    add_library(az_unrar STATIC
+            # --- decode core (unrar makefile OBJECTS) ---
+            "${AZ_UNRAR_SRC_DIR}/rar.cpp"
+            "${AZ_UNRAR_SRC_DIR}/strlist.cpp"
+            "${AZ_UNRAR_SRC_DIR}/strfn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/pathfn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/smallfn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/global.cpp"
+            "${AZ_UNRAR_SRC_DIR}/file.cpp"
+            "${AZ_UNRAR_SRC_DIR}/filefn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/filcreat.cpp"
+            "${AZ_UNRAR_SRC_DIR}/archive.cpp"
+            "${AZ_UNRAR_SRC_DIR}/arcread.cpp"
+            "${AZ_UNRAR_SRC_DIR}/unicode.cpp"
+            "${AZ_UNRAR_SRC_DIR}/system.cpp"
+            "${AZ_UNRAR_SRC_DIR}/crypt.cpp"
+            "${AZ_UNRAR_SRC_DIR}/crc.cpp"
+            "${AZ_UNRAR_SRC_DIR}/rawread.cpp"
+            "${AZ_UNRAR_SRC_DIR}/encname.cpp"
+            "${AZ_UNRAR_SRC_DIR}/resource.cpp"
+            "${AZ_UNRAR_SRC_DIR}/match.cpp"
+            "${AZ_UNRAR_SRC_DIR}/timefn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/rdwrfn.cpp"
+            "${AZ_UNRAR_SRC_DIR}/consio.cpp"
+            "${AZ_UNRAR_SRC_DIR}/options.cpp"
+            "${AZ_UNRAR_SRC_DIR}/errhnd.cpp"
+            "${AZ_UNRAR_SRC_DIR}/rarvm.cpp"
+            "${AZ_UNRAR_SRC_DIR}/secpassword.cpp"
+            "${AZ_UNRAR_SRC_DIR}/rijndael.cpp"
+            "${AZ_UNRAR_SRC_DIR}/getbits.cpp"
+            "${AZ_UNRAR_SRC_DIR}/sha1.cpp"
+            "${AZ_UNRAR_SRC_DIR}/sha256.cpp"
+            "${AZ_UNRAR_SRC_DIR}/blake2s.cpp"
+            "${AZ_UNRAR_SRC_DIR}/hash.cpp"
+            "${AZ_UNRAR_SRC_DIR}/extinfo.cpp"
+            "${AZ_UNRAR_SRC_DIR}/extract.cpp"
+            "${AZ_UNRAR_SRC_DIR}/volume.cpp"
+            "${AZ_UNRAR_SRC_DIR}/list.cpp"
+            "${AZ_UNRAR_SRC_DIR}/find.cpp"
+            "${AZ_UNRAR_SRC_DIR}/unpack.cpp"
+            "${AZ_UNRAR_SRC_DIR}/headers.cpp"
+            "${AZ_UNRAR_SRC_DIR}/threadpool.cpp"
+            "${AZ_UNRAR_SRC_DIR}/rs16.cpp"
+            "${AZ_UNRAR_SRC_DIR}/cmddata.cpp"
+            "${AZ_UNRAR_SRC_DIR}/ui.cpp"
+            "${AZ_UNRAR_SRC_DIR}/largepage.cpp"
+            # --- dll surface (unrar makefile LIB_OBJ) ---
+            "${AZ_UNRAR_SRC_DIR}/filestr.cpp"
+            "${AZ_UNRAR_SRC_DIR}/scantree.cpp"
+            "${AZ_UNRAR_SRC_DIR}/qopen.cpp"
+            "${AZ_UNRAR_SRC_DIR}/dll.cpp")
+    target_include_directories(az_unrar PUBLIC "${AZ_UNRAR_SRC_DIR}")
+    target_compile_definitions(az_unrar PUBLIC RARDLL=1)
+    # SILENT keeps the dll layer from prompting on stdin; RAR_SMP enables the
+    # thread pool already in the object set. No product symbol is defined here.
+    target_compile_definitions(az_unrar PRIVATE SILENT=1 RAR_SMP=1 _CRT_SECURE_NO_WARNINGS=1)
+    if (MSVC)
+        # Vendor code is 1990s-style C++: it builds clean at /W0. Warning hygiene
+        # for our own translation units is enforced elsewhere (check_no_cjk, etc.).
+        target_compile_options(az_unrar PRIVATE /W0 /utf-8)
+    endif ()
+    set(AZ_UNRAR_TARGET az_unrar)
+    message(STATUS "AuroraZip: unRAR decode backend linked (7.1.6, read-only)")
+endif ()
