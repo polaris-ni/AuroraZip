@@ -698,6 +698,24 @@ if (AZ_BUILD_TESTS)
     add_test(NAME utest_gui_archive COMMAND utest_gui_archive)
     set_tests_properties(utest_gui_archive PROPERTIES TIMEOUT 60)
 
+    # Release gates (TASK.md T8.2/T8.4/T8.5): third-party interop matrix, bounded mutation
+    # smoke and the executable security walkthrough. External tools that are not installed
+    # are reported as SKIP instead of silently passing.
+    if (AZ_PYTHON)
+        add_test(NAME check_interop_matrix
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/interop_matrix.py"
+                         "$<TARGET_FILE:azcli>" "${CMAKE_BINARY_DIR}/interop/matrix")
+        set_tests_properties(check_interop_matrix PROPERTIES DEPENDS azcli TIMEOUT 600)
+        add_test(NAME check_release_security
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_release_security.py"
+                         --root "${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME check_fuzz_smoke
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/fuzz_smoke.py"
+                         "$<TARGET_FILE:azcli>" "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus"
+                         --iterations 24)
+        set_tests_properties(check_fuzz_smoke PROPERTIES DEPENDS azcli TIMEOUT 300)
+    endif ()
+
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)
         add_test(NAME check_core_layer_boundary

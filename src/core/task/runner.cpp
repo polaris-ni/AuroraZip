@@ -626,11 +626,16 @@ auto run_benchmark(const JobSpec &job, const task::Hooks &hooks, AzExit &exit_ou
     request.events = hooks.events;
     request.task_id = hooks.task_id;
     if (!job.format.empty()) {
+        // Format slug -> codec registry name. The benchmark action measures raw
+        // codecs, and the registry spells them lzma/bzip2/zstd/lz4 while the
+        // formats are 7z/xz/bz2/zst/lz4 (01 §3.1, table 5-1).
         if (job.format == "zip" || job.format == "tar" || job.format == "gzip") {
             request.codec = "deflate";
-        } else if (job.format == "7z") {
-            request.codec = "lzma2";
-        } else if (job.format == "zstd") {
+        } else if (job.format == "7z" || job.format == "xz") {
+            request.codec = "lzma";
+        } else if (job.format == "bz2") {
+            request.codec = "bzip2";
+        } else if (job.format == "zst") {
             request.codec = "zstd";
         } else {
             request.codec = job.format;

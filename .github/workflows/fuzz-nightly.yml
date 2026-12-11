@@ -1,0 +1,63 @@
+# T8.3 —— 夜间模糊冒烟：SRS 8.4「每格式 72 h 基线」的 CI 半程。
+#
+# 说明：单次夜间 job 是分钟级冒烟，用于每天把变异语料重放一遍并留存失败样本；
+# 真正的 72 h 基线由同一脚本在专用机长跑累计（tools/fuzz_smoke.py --iterations 大值），
+# 结果回填 codespec/TASK.md T8.3。两者共用同一入口，避免 CI 与基线各写一套。
+#
+# 崩溃判定（见脚本）：负退出码 / ≥0xC0000000 / 超出文档化 0..20 的退出码 / 20 s 超时。
+
+name: fuzz-nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *"   # 02:00 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Mutations per corpus seed"
+        required: false
+        default: "500"
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz-smoke:
+    name: Mutation smoke (tests/corpus seeds)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Activate MSVC dev environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (ninja-x64)
+        run: cmake --preset ninja-x64
+
+      - name: Build CLI (Release)
+        run: cmake --build build/ninja-x64 --config Release --target azcli --parallel
+
+      - name: Fuzz smoke
+        shell: pwsh
+        run: |
+          $iterations = "${{ github.event.inputs.iterations }}"
+          if (-not $iterations) { $iterations = "500" }
+          python tools/fuzz_smoke.py `
+            build/ninja-x64/Release/aurorazip.exe `
+            tests/corpus `
+            --iterations $iterations `
+            --timeout 20 `
+            --out fuzz-failures
+          if ($LASTEXITCODE -ne 0) { throw "fuzz smoke found a crashing input" }
+
+      - name: Upload failure samples
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: fuzz-failures/
+          if-no-files-found: ignore

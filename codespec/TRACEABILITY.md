@@ -107,6 +107,16 @@
 | 5.7 本地化 | 03 §7；01 §7 内部 Unicode |
 | 5.8 合规 | DESIGN §2/§8；04 §6.5；05 §1 授权边界 |
 
-## 3 遗留待定项（继承 SRS，不阻塞设计评审）
+## 3 发布门槛（SRS §8）
+
+| 条目 | 设计落点 | 验证方式 |
+| --- | --- | --- |
+| 表 2-3 覆盖率 ≥70%（`src/core/**`） | ../ARCHITECTURE.md §9；01 §9 | CI `coverage` job 用 OpenCppCoverage 产 Cobertura，`tools/check_coverage_threshold.py` 断言 line-rate ≥ 0.70（低于即 job 失败）；本地未开 `/PROFILE`，以 CI 实测为准 |
+| 8.2 互操作矩阵 | 01 §9 | `tools/interop_matrix.py`（ctest `check_interop_matrix`）：ours→theirs 建档后外部列出/测试/解压并逐字节比 payload，theirs→ours 外部建档后我们 `-t`/`-x` 比对；探测 7-Zip / WinRAR·RAR·UnRAR / Bandizip，缺失记 SKIP |
+| 8.4 模糊测试 | 01 §9 fuzz 入口 | `tools/fuzz_smoke.py`（ctest `check_fuzz_smoke` 24 次 + `.github/workflows/fuzz-nightly.yml` 每日 500 次）：6 类变异，崩溃判据含负退出码/≥0xC0000000/0..20 之外/20 s 超时；失败样本可留存 |
+| 8.5 安全走查 | 05 全册；04 §6.5 | `codespec/security-walkthrough.md` S1–S16 每行一个证据锚点，`tools/check_release_security.py`（ctest `check_release_security`）重放锚点 + 路径语料规模 + SBOM 组件 + 代码页回归接线，任一缺失即阻断 |
+| 表 5-1 性能基线 | 01 §10、../ARCHITECTURE.md §9 | `tools/bench_report.py` 跑 `aurorazip -b` 生成 `docs/perf-baseline.md`（deflate/bzip2/lzma/zstd × 级别 × 4/16 MiB）；格式→codec 名映射在 `src/core/task/runner.cpp` 的 `run_benchmark()` 对齐注册表 |
+
+## 4 遗留待定项（继承 SRS，不阻塞设计评审）
 
 Q5（RAR 创建授权）/ Q6（最低系统版本细化）待评审；更新服务端点与证书供应商、Beta 规模参数、性能机型清单【SRS 标注待定】——设计上均已留接口位（04 §5/§6.4、05 §1），不引入返工。

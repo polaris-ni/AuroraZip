@@ -142,7 +142,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "utest_core under coverage exited $LASTEXITCODE" }
           $xml = Get-Content coverage.xml -Raw
           if ($xml -notmatch "line-rate") { throw "coverage report missing" }
-          Write-Output "coverage.xml written (threshold check lands with T8.1)"
+          # T8.1: SRS 表 2-3 的 70% 下限是发布判据，低于即阻断。
+          python tools\check_coverage_threshold.py coverage.xml --min 0.70
+          if ($LASTEXITCODE -ne 0) { throw "coverage below the SRS table 2-3 floor" }
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4

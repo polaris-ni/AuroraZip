@@ -89,11 +89,11 @@
 
 ## T8 · 质量与验收（贯穿）
 
-- [ ] T8.1 引擎单测 ≥ 70%，golden 交叉互解语料对（01 §9；表 2-3/8.2）
-- [ ] T8.2 互操作矩阵自动化（7-Zip/WinRAR/Bandizip/内置 zip × 格式）（SRS 8.2）
-- [ ] T8.3 模糊测试：每格式 72 h 基线（azfuzz 接入 CI 夜间）（SRS 8.4）
-- [ ] T8.4 性能基准：表 5-1 全部指标 + 三档机型 + Silesia/中文语料（01 §10、ARCH §9）
-- [ ] T8.5 安全走查与代码页样本回归进发布门槛（SRS 8.5）
+- [~] T8.1 引擎单测 ≥ 70%，golden 交叉互解语料对（01 §9；表 2-3/8.2）：golden 交叉对已随各格式 reader/writer 落地（见 TRACEABILITY FR-FMT-01..08）；覆盖率口径与报告在 CI `coverage` job，70% 下限已由 `tools/check_coverage_threshold.py --min 0.70` 变成阻断判据，等首轮 CI 实测数字回填后收口
+- [x] T8.2 互操作矩阵自动化（7-Zip/WinRAR/Bandizip/内置 zip × 格式）（SRS 8.2）：`tools/interop_matrix.py` 双向跑 ours→theirs / theirs→ours（逐字节 payload 比对，未装工具记 SKIP 不静默通过），注册为 ctest `check_interop_matrix`（TIMEOUT 600）；本机实测 17 行 7 PASS（python-zipfile 与 Bandizip 7.47 双向 zip/7z/tar）+ 10 SKIP（7-Zip/WinRAR/UnRAR 未安装）
+- [~] T8.3 模糊测试：每格式 72 h 基线（azfuzz 接入 CI 夜间）（SRS 8.4）：`tools/fuzz_smoke.py` 实现 6 类变异（位翻转/块覆写/截断/追加/切片复制/尾部清零）+ 崩溃判据（负退出码、≥0xC0000000、文档化 0..20 之外、20 s 超时），ctest `check_fuzz_smoke` 每轮 24 次；`.github/workflows/fuzz-nightly.yml` 每日 500 次并留存失败样本。72 h 累计基线尚未跑满，故未收口
+- [~] T8.4 性能基准：表 5-1 全部指标 + 三档机型 + Silesia/中文语料（01 §10、ARCH §9）：`tools/bench_report.py` 经 `aurorazip -b` 落表，已生成 `docs/perf-baseline.md`（表 5-1 前 20 行：deflate -z0/1/5/9、bzip2 -z5/9、lzma -z1/5/9、zstd -z5 × 4/16 MiB）；同时修正 `run_benchmark()` 的格式→codec 映射（7z/xz→lzma、bz2→bzip2、zst→zstd，此前误用 lzma2/bz2 导致非 deflate 全部 SKIP）。三档机型与 Silesia/中文语料仍待补
+- [x] T8.5 安全走查与代码页样本回归进发布门槛（SRS 8.5）：`codespec/security-walkthrough.md` S1–S16 每行一个可重放证据锚点；`tools/check_release_security.py` 逐行验证（含路径语料 334 条 6 类、SBOM 8 组件、代码页回归接线），注册为 ctest `check_release_security`，16 项全 PASS
 
 ## T9 · M2/M3 追加项
 
