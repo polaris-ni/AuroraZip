@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <shobjidl.h>
 
 #include <chrono>
 #include <cstring>
@@ -193,8 +194,97 @@ auto main() -> int {
     menu->Release();
     DestroyMenu(root);
   }
-  if (factory != nullptr) {
-    factory->Release();
+
+  // T6.3: the Windows 11 IExplorerCommand handler is a second, independently
+  // creatable class with a root command and eight subcommands.
+  IClassFactory *explorer_factory = nullptr;
+  expect(SUCCEEDED(get_class(az::shell::explorer_command_clsid(), IID_IClassFactory,
+                             reinterpret_cast<void **>(&explorer_factory))) &&
+             explorer_factory != nullptr,
+         "the ExplorerCommand CLSID has a class factory");
+  IExplorerCommand *root_command = nullptr;
+  if (explorer_factory != nullptr) {
+    expect(SUCCEEDED(explorer_factory->CreateInstance(
+               nullptr, IID_IExplorerCommand, reinterpret_cast<void **>(&root_command))) &&
+               root_command != nullptr,
+           "IExplorerCommand is created");
+  }
+  if (root_command != nullptr) {
+    LPWSTR title = nullptr;
+    expect(SUCCEEDED(root_command->GetTitle(nullptr, &title)) && title != nullptr &&
+               std::wstring{title} == L"AuroraZip",
+           "the root command is titled AuroraZip");
+    CoTaskMemFree(title);
+
+    EXPCMDFLAGS flags{};
+    expect(SUCCEEDED(root_command->GetFlags(&flags)) && (flags & ECF_HASSUBCOMMANDS) != 0,
+           "the root command advertises subcommands");
+
+    EXPCMDSTATE state = ECS_ENABLED;
+    expect(SUCCEEDED(root_command->GetState(nullptr, FALSE, &state)) && state == ECS_HIDDEN,
+           "an empty selection hides the command");
+
+    IEnumExplorerCommand *subs = nullptr;
+    expect(SUCCEEDED(root_command->EnumSubCommands(&subs)) && subs != nullptr,
+           "subcommands enumerate");
+    if (subs != nullptr) {
+      const wchar_t *const expected[] = {
+          L"Extract here", L"Smart extract", L"Extract to \"<name>\\\"",
+          L"List and preview", L"Compress to ZIP", L"Compress to 7z",
+          L"Add to archive...", L"Test integrity",
+      };
+      GUID seen[8] = {};
+      unsigned index = 0;
+      for (; index < 8; ++index) {
+        IExplorerCommand *child = nullptr;
+        ULONG fetched = 0;
+        if (subs->Next(1, &child, &fetched) != S_OK || fetched != 1 || child == nullptr) {
+          break;
+        }
+        LPWSTR child_title = nullptr;
+        expect(SUCCEEDED(child->GetTitle(nullptr, &child_title)) && child_title != nullptr &&
+                   std::wstring{child_title} == expected[index],
+               "each child keeps the documented label");
+        CoTaskMemFree(child_title);
+        GUID canonical{};
+        expect(SUCCEEDED(child->GetCanonicalName(&canonical)),
+               "each child has a canonical name");
+        for (unsigned previous = 0; previous < index; ++previous) {
+          expect(!IsEqualGUID(seen[previous], canonical),
+                 "child canonical names are unique");
+        }
+        seen[index] = canonical;
+        EXPCMDSTATE child_state = ECS_ENABLED;
+        expect(SUCCEEDED(child->GetState(nullptr, FALSE, &child_state)) &&
+                   child_state == ECS_HIDDEN,
+               "a child hides on an empty selection");
+        child->Release();
+      }
+      expect(index == 8, "eight subcommands are enumerated");
+      ULONG extra = 1;
+      IExplorerCommand *none = nullptr;
+      expect(subs->Next(1, &none, &extra) == S_FALSE && extra == 0 && none == nullptr,
+             "the enumerator ends cleanly");
+      expect(SUCCEEDED(subs->Reset()), "the enumerator resets");
+      IEnumExplorerCommand *clone = nullptr;
+      expect(SUCCEEDED(subs->Clone(&clone)) && clone != nullptr,
+             "the enumerator clones");
+      if (clone != nullptr) {
+        IExplorerCommand *first = nullptr;
+        ULONG first_count = 0;
+        expect(clone->Next(1, &first, &first_count) == S_OK && first_count == 1,
+               "the clone starts at the same position");
+        if (first != nullptr) {
+          first->Release();
+        }
+        clone->Release();
+      }
+      subs->Release();
+    }
+    root_command->Release();
+  }
+  if (explorer_factory != nullptr) {
+    explorer_factory->Release();
   }
   expect(can_unload() == S_OK, "no COM object is left alive");
 

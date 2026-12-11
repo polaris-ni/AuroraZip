@@ -21,4 +21,8 @@ namespace az::shell {
 /// @return Static GUID.
 AZSHEXT_API auto context_menu_clsid() noexcept -> const CLSID &;
 
+/// @brief CLSID registered as the Windows 11 `IExplorerCommand` handler.
+/// @return Static GUID.
+AZSHEXT_API auto explorer_command_clsid() noexcept -> const CLSID &;
+
 } // namespace az::shell

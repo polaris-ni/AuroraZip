@@ -20,7 +20,7 @@
 
 ## 3 Windows 11 新式菜单（FR-SHL-02）
 
-`IExplorerCommand` 双级结构：一级 4 项（智能解压/解压到…/压缩为 ZIP/添加到压缩包…），二级「更多选项」Flyout 承接全量；`GetFlags` 依选中项动态显隐（档案/文件夹/多选判定用 `SHGetPropertyForKey` 读扩展名+属性）。`IsEnabled/GetState` 缓存探测结果 100 ms 防抖。注册：`HKLM\SOFTWARE\Classes\CLSID\{...}\InprocServer32` + `Windows.ShellExt` 关联；24H2 抽样验收；注册失败或 OS < Win11 自动回退经典路径（SRS §6.2 回退要求）。Shift 调传统菜单为 OS 内建行为（「其他选项」），文案引导。
+`IExplorerCommand` 双级结构：根命令 `AuroraZip`，`IEnumExplorerCommand` 下挂 8 个子命令（解压到此处/智能解压/解压到命名目录/列表预览/压缩为 ZIP/压缩为 7z/添加到压缩包…/测试完整性），完整覆盖经典菜单动作；`GetFlags` 根 `ECF_HASSUBCOMMANDS`，`GetState` 依选中项扩展名与目录属性动态显隐（解压/列表/测试只对档案生效，多选按 `MultiSelectModel=Player` 一次调用）。注册：`HKLM\SOFTWARE\Classes\CLSID\{...}\InprocServer32`（ThreadingModel=Apartment）+ `HKLM\SOFTWARE\Classes\{*,Directory,Directory\Background}\shell\AuroraZip` 的 `ExplorerCommandHandler`/`MUIVerb`/`Icon`/`MultiSelectModel`，与经典 `ContextMenuHandlers` 双注册；注册失败或 OS < Win11 自动回退经典路径（SRS §6.2 回退要求）。Windows 11 24H2 菜单视觉抽样在发布前执行；Shift 调传统菜单为 OS 内建行为（「其他选项」），文案引导。
 
 ## 4 文件关联与拖放（FR-SHL-04/05 / SRS §6.3）
 
