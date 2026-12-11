@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -76,8 +77,16 @@ enum class Os : int {
                                    const std::vector<std::uint8_t> &entropy = {})
     -> Result<std::vector<std::uint8_t>>;
 
-/// @brief Whether the enterprise policy disables automatic updates (FR-DEP-04).
+/// @brief 覆写随机模式后删除临时文件（FR-SEC-07）。
 ///
+/// 先以 `fill_random` 产出的随机字节整段覆写（64 KiB 一块），`flush`、截断到 0 再删除；
+/// 文件不存在视为成功（目的已达成）。只承诺文件系统层面不再有旧内容：SSD/CoW/快照等
+/// 设备上覆写落点由闪存转换层决定，**不承诺物理擦除**（05 §7）。
+/// @param file 待擦除的文件。
+/// @return 成功或 IO/熵源错误。
+[[nodiscard]] auto secure_erase(const std::filesystem::path &file) -> Result<void>;
+
+/// @brief Whether the enterprise policy disables automatic updates (FR-DEP-04).
 /// Reads `HKLM\SOFTWARE\Policies\AuroraZip\DisableUpdates` (DWORD, nonzero =
 /// disabled). A missing key or value means "not managed" and returns false —
 /// enterprise policy can only ever restrict, never enable (ARCH §7).

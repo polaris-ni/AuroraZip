@@ -156,7 +156,7 @@ if (WIN32)
     target_link_libraries(az_core PRIVATE bcrypt)
 endif ()
 
-add_library(az_pa STATIC src/pa/platform.cpp src/pa/vault.cpp)
+add_library(az_pa STATIC src/pa/platform.cpp src/pa/vault.cpp src/pa/secure_erase.cpp)
 target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_pa PUBLIC az_core)
 if (WIN32)

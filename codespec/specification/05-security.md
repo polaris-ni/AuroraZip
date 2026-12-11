@@ -114,6 +114,12 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 
 `pa::secure_erase(path)`：覆写随机模式 ×1（SSD 场景文档说明局限，不承诺物理擦除）后删除；加密任务默认开启（`01-zipcore.md` §6）。
 
+**已落地形态（T2.5 P2，原语层）**：`src/pa/secure_erase.cpp`（声明在 `include/az/pa/platform.h`）。
+
+- 流程：`fill_random` 逐 64 KiB 块随机覆写（随机源失败即报错，不降级为零填充）→ `flush` → 截断到 0 → 删除；文件不存在视为成功（目的已达成）。跨 64 KiB 边界的 150 KiB 文件在 `utest_pa` 中验证。
+- 局限写进函数注释：SSD/CoW/快照/日志文件系统上覆写落点由闪存转换层决定，强度等同普通删除，**不承诺物理擦除**。
+- **接线未完成**：`az_core` 按分层规则不能依赖 `az_pa`（`az_pa` 依赖 `az_core`），而 7z 内容加密解密出的临时档由 `sevenz_crypto.cpp` 在 core 内清理。要真正「加密任务默认开启」需要一条 core→pa 的临时档处置钩子（`extract::Options` 或 `OpenOptions` 注入 `std::function<void(const fs::path&)>`），属后续任务；当前 CLI/GUI 的加密解压仍走普通删除。
+
 ## 8 供应链
 
 SBOM 每版生成；第三方 CVE 扫描（8.4）接 CI（osv-scanner 白名单误报机制）；更新包验签链（§04 §6.4）。漏洞响应 72 h 定级（NFR-SEC）→ 安全公告目录 `SECURITY/`。

@@ -6,6 +6,8 @@
 /// assert the facade forwards without degrading.
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -76,6 +78,25 @@ auto main() -> int {
     expect((empty_opened.ok() && empty_opened.value().empty()) ||
                (empty_opened_plain.ok() && empty_opened_plain.value().empty()),
            "empty input round-trips");
+  }
+
+  // Secure erase (FR-SEC-07): overwrite + truncate + delete, idempotent.
+  {
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path() / "az_pa_erase";
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "scratch.bin";
+    {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      const std::string payload(150 * 1024, 'S');  // spans a 64 KiB chunk boundary
+      out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    expect(std::filesystem::exists(file), "erase fixture is written");
+    expect(az::pa::secure_erase(file).ok(), "secure_erase succeeds");
+    expect(!std::filesystem::exists(file), "secure_erase removes the file");
+    expect(az::pa::secure_erase(file).ok(), "erasing a missing file is a no-op success");
+    std::filesystem::remove_all(dir, ec);
   }
 
   if (failures != 0) {
