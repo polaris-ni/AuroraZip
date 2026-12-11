@@ -12,6 +12,7 @@ Testing/
 
 # 运行期资料
 *.log
+coverage*.xml
 
 # WorkBuddy 项目数据（记忆/会话），不入仓
 .workbuddy/

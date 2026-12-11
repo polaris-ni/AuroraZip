@@ -119,12 +119,13 @@ jobs:
       - name: Configure (ninja-x64)
         run: cmake --preset ninja-x64
 
-      - name: Build core tests (Release)
-        run: cmake --build build/ninja-x64 --config Release --target utest_core --parallel
+      - name: Build engine tests (Release)
+        run: cmake --build build/ninja-x64 --config Release --parallel
 
       # 覆盖率口径仅 src/core/**（AGENTS.md §3；SRS 表 2-3）。
-      # ≥70% 的门槛断言属 T8.1；本 job 先把口径与报告落进流水线。
-      - name: Run utest_core under coverage
+      # 全量 `utest_*` 通过 ctest 子进程执行；`--cover_children` 让
+      # OpenCppCoverage 跟随到每个测试进程，否则只统计 ctest 本身。
+      - name: Run engine tests under coverage
         shell: pwsh
         run: |
           $candidates = @(
@@ -137,9 +138,10 @@ jobs:
           & $exe --sources "src\core" `
                  --excluded_sources "_deps" `
                  --excluded_sources "third_party" `
+                 --cover_children `
                  --export_type "cobertura:coverage.xml" `
-                 -- "build\ninja-x64\Release\utest_core.exe"
-          if ($LASTEXITCODE -ne 0) { throw "utest_core under coverage exited $LASTEXITCODE" }
+                 -- ctest --test-dir build/ninja-x64 -C Release -R "^utest_" --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "engine tests under coverage exited $LASTEXITCODE" }
           $xml = Get-Content coverage.xml -Raw
           if ($xml -notmatch "line-rate") { throw "coverage report missing" }
           # T8.1: SRS 表 2-3 的 70% 下限是发布判据，低于即阻断。

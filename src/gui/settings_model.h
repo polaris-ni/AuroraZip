@@ -19,6 +19,8 @@ enum class LocaleMode : int {
   English = 1,     ///< en
   Chinese = 2,     ///< zh-Hans-CN
   Traditional = 3, ///< zh-Hant-TW
+  Japanese = 4,    ///< ja
+  Korean = 5,      ///< ko
 };
 
 /// @brief What the app should do after a successful task.

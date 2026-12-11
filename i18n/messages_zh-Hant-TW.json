@@ -228,6 +228,8 @@
     "ui.settings.locale_english": "English",
     "ui.settings.locale_chinese": "簡體中文",
     "ui.settings.locale_traditional": "繁體中文",
+    "ui.settings.locale_japanese": "日文",
+    "ui.settings.locale_korean": "韓文",
     "ui.settings.accent": "強調色",
     "ui.settings.accent_hint": "當前採用品牌預設明藍；自定義強調色留待 P1。",
     "ui.settings.reduce_motion": "減弱動效",

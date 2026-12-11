@@ -85,7 +85,16 @@ auto normalize_tag(std::string tag) -> au::Locale {
     }
   }
   const au::Locale english{.language = "en"};
-  if (parts.empty() || parts[0] != "zh") {
+  if (parts.empty()) {
+    return english;
+  }
+  if (parts[0] == "ja") {
+    return au::Locale{.language = "ja", .region = "JP"};
+  }
+  if (parts[0] == "ko") {
+    return au::Locale{.language = "ko", .region = "KR"};
+  }
+  if (parts[0] != "zh") {
     return english;
   }
   // 繁体地区（TW / HK / MO 或 Hant 文字）走繁中词表；词表未覆盖的长尾回落英文。

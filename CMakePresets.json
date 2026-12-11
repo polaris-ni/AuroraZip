@@ -38,6 +38,18 @@
       "cacheVariables": { "AZ_AURORA_SOURCE_DIR": "D:/Projects/CLionProjects/aurora" }
     },
     {
+      "name": "vs-x64-cov",
+      "displayName": "MSVC x64 coverage (local aurora, PDB enabled)",
+      "description": "Release + /Zi + /DEBUG for OpenCppCoverage; see tools/check_coverage_threshold.py",
+      "inherits": "vs-x64-local",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "/O2 /Ob1 /DNDEBUG /Zi",
+        "CMAKE_C_FLAGS_RELEASE": "/O2 /Ob1 /DNDEBUG /Zi",
+        "CMAKE_EXE_LINKER_FLAGS_RELEASE": "/DEBUG /OPT:REF /OPT:ICF",
+        "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "/DEBUG /OPT:REF /OPT:ICF"
+      }
+    },
+    {
       "name": "ninja-x64",
       "displayName": "Ninja + MSVC x64 (MSVC dev env required)",
       "inherits": "base",

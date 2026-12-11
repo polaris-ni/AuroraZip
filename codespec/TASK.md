@@ -89,7 +89,7 @@
 
 ## T8 · 质量与验收（贯穿）
 
-- [~] T8.1 引擎单测 ≥ 70%，golden 交叉互解语料对（01 §9；表 2-3/8.2）：golden 交叉对已随各格式 reader/writer 落地（见 TRACEABILITY FR-FMT-01..08）；覆盖率口径与报告在 CI `coverage` job，70% 下限已由 `tools/check_coverage_threshold.py --min 0.70` 变成阻断判据，等首轮 CI 实测数字回填后收口
+- [x] T8.1 引擎单测 ≥ 70%，golden 交叉互解语料对（01 §9；表 2-3/8.2）：golden 交叉对已随各格式 reader/writer 落地（见 TRACEABILITY FR-FMT-01..08）；`vs-x64-cov` 预设生成带 PDB 的 Release 构建，`OpenCppCoverage --cover_children` 驱动全量 `ctest -R "^utest_"`（53 项全过）实测 `src/core/**` **80.9%**（12,494 行去重 / 10,112 行命中、58 个源文件；未去重口径 81.7%），`tools/check_coverage_threshold.py --min 0.70` 为阻断判据，CI `coverage` job 同步改为全量 `utest_*`；基准与复现命令见 `docs/coverage-baseline.md`
 - [x] T8.2 互操作矩阵自动化（7-Zip/WinRAR/Bandizip/内置 zip × 格式）（SRS 8.2）：`tools/interop_matrix.py` 双向跑 ours→theirs / theirs→ours（逐字节 payload 比对，未装工具记 SKIP 不静默通过），注册为 ctest `check_interop_matrix`（TIMEOUT 600）；本机实测 17 行 7 PASS（python-zipfile 与 Bandizip 7.47 双向 zip/7z/tar）+ 10 SKIP（7-Zip/WinRAR/UnRAR 未安装）
 - [~] T8.3 模糊测试：每格式 72 h 基线（azfuzz 接入 CI 夜间）（SRS 8.4）：`tools/fuzz_smoke.py` 实现 6 类变异（位翻转/块覆写/截断/追加/切片复制/尾部清零）+ 崩溃判据（负退出码、≥0xC0000000、文档化 0..20 之外、20 s 超时），ctest `check_fuzz_smoke` 每轮 24 次；`.github/workflows/fuzz-nightly.yml` 每日 500 次并留存失败样本。72 h 累计基线尚未跑满，故未收口
 - [~] T8.4 性能基准：表 5-1 全部指标 + 三档机型 + Silesia/中文语料（01 §10、ARCH §9）：`tools/bench_report.py` 经 `aurorazip -b` 落表，已生成 `docs/perf-baseline.md`（表 5-1 前 20 行：deflate -z0/1/5/9、bzip2 -z5/9、lzma -z1/5/9、zstd -z5 × 4/16 MiB）；同时修正 `run_benchmark()` 的格式→codec 映射（7z/xz→lzma、bz2→bzip2、zst→zstd，此前误用 lzma2/bz2 导致非 deflate 全部 SKIP）。三档机型与 Silesia/中文语料仍待补
@@ -101,7 +101,7 @@
 - [~] T9.2 zip 分卷/恢复记录完善、格式转换、分卷合并（01 §10；FR-TOOL-05/06）——未落地：zip 多盘分卷与恢复记录按结构性拒绝（无写侧盘号/偏移支持）；格式转换与分卷合并需要新 JobSpec 动作（先走 `codespec/changes/` 提案），本轮不擅自扩 ABI
 - [~] T9.3 NTFS ACL、注释写入、完成后动作、病毒扫描钩子（FR-CMP-07/12/14、FR-EXT-08）——已完成：注释读写（`format::zip::set_comment` + 工具层，`utest_tools` 覆盖）、完成后动作（GUI 任务成功后就 `post_action` 弹二次确认，确认后执行 shutdown/sleep/exit；`build_post_confirm` + `run_post_action`，需 `powrprof/advapi32`）。待完成：NTFS ACL 采样、病毒扫描外部命令钩子（需进程边界与失败不阻断策略），P2 留后续
 - [~] T9.4 macOS/Linux pa 与 Shell 对应集成、同源构建矩阵扩展（04 §5/6.1；Q1 M3）——未落地：本机无 POSIX 环境可验证；代码中 Windows 专属面已 `#ifdef` 隔离，但 pa（DPAPI/通知）与 Shell（COM）仍只有 Win 实现，需 M3 在目标平台补实现并扩 CI 矩阵
-- [~] T9.5 繁中/日/韩语料（FR-GUI-09 P1）——繁中已落地：`i18n/messages_zh-Hant-TW.json`（320 条，opencc s2twp 从简中转换 + 专有名词复核）+ `LocaleMode::Traditional` + 设置页「繁体中文」档 + `normalize_tag` 对 TW/HK/MO/Hant 的识别；日/韩词表与语言档待后续（词表机制已支持，仅缺译文）
+- [x] T9.5 繁中/日/韩语料（FR-GUI-09 P1）——繁中：`i18n/messages_zh-Hant-TW.json`（367 条，opencc s2twp 机转 + 专有名词复核）+ `LocaleMode::Traditional` + 设置页「繁体中文」档 + `normalize_tag` 识别 TW/HK/MO/Hant；日/韩：`messages_ja.json`/`messages_ko.json` 各 367 条（与 en 键集、占位符集合、ICU plural 结构逐条对齐，机器翻译，`clients5` 端点生成并人工修占位符/复数分支）+ `LocaleMode::Japanese/Korean`（4/5）+ 设置页「日本語/한국어」两档 + `normalize_tag` 识别 ja/ko + CMake `LOCALES` 四语种；`gen_i18n` 重建通过，全量 ctest 79/79。机器译文，发布前需母语审校（P2）
 
 ## 推荐推进顺序
 

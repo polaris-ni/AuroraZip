@@ -1,0 +1,624 @@
+{
+  "locale": "ja",
+  "messages": {
+    "ui.toolbar.extract": "抽出する",
+    "ui.toolbar.add": "アーカイブに追加",
+    "ui.toolbar.test": "テスト",
+    "ui.toolbar.remove": "選択したものを削除",
+    "ui.toolbar.search": "アーカイブを検索...",
+    "ui.toolbar.tasks": "タスクセンター",
+    "ui.toolbar.settings": "設定",
+    "ui.nav.recent": "最近の",
+    "ui.nav.this_pc": "このパソコン",
+    "ui.nav.favorites": "お気に入り",
+    "ui.nav.no_recent": "最近のアーカイブはありません",
+    "ui.nav.no_favorites": "まだお気に入りはありません",
+    "ui.nav.drive": "This PC: {root}",
+    "@ui.nav.drive": {
+      "placeholders": {
+        "root": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.no_archive": "アーカイブが選択されていません。",
+    "ui.status.vault_cleared": "保存されたパスワードが削除されました。",
+    "ui.status.vault_clear_failed": "パスワード保管庫を書き換えられませんでした。",
+    "ui.status.open_first": "まずアーカイブを開いてください",
+    "ui.status.test_wip": "アーカイブのテストはタスク パイプラインとともに行われます。",
+    "ui.status.delete_wip": "エントリの削除はエントリ パイプラインとともに行われます。",
+    "ui.status.task_pinned": "タスク センターはステータス バーの上に固定されます。",
+    "ui.status.settings_wip": "設定は T6.3 に到着します。",
+    "ui.status.drag_out_ok": "ドロップターゲットまでドラッグアウト",
+    "ui.status.drag_cancelled": "ドラッグがキャンセルされました",
+    "ui.status.drag_refused": "ドロップターゲットがファイルを拒否しました",
+    "ui.status.drag_failed": "ドラッグに失敗しました。ステータスログを参照してください",
+    "ui.status.search_failed": "エントリの検索に失敗しました",
+    "ui.status.drop_empty": "ドロップにはローカル ファイルが含まれていませんでした",
+    "ui.status.drop_unreadable": "ドロップ: ファイルリストを読み取れません",
+    "ui.status.reading": "{name} を読んでいます ...",
+    "@ui.status.reading": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.read_failed": "{name} : アーカイブを読み取れません",
+    "@ui.status.read_failed": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.entries": "{count, plural, =0 {# 件} one {# 件} other {# 件}}（{name} 内）",
+    "@ui.status.entries": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.list_failed": "{name} :{message}",
+    "@ui.status.list_failed": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.forwarded": "転送されたリクエスト:{uri}",
+    "@ui.status.forwarded": {
+      "placeholders": {
+        "uri": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.close_pending": "タスクが実行中です。出る前に確認してください。",
+    "ui.status.inputs_dropped": "{count} 入力が削除されました - ウィザードを確認してください。",
+    "@ui.status.inputs_dropped": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.selected": "{count} が選択されました -{size}",
+    "@ui.status.selected": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        },
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.free": "{size} 無料",
+    "@ui.status.free": {
+      "placeholders": {
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.list.name": "名前",
+    "ui.list.size": "サイズ",
+    "ui.list.packed": "詰め込まれた",
+    "ui.list.modified": "修正済み",
+    "ui.list.footer": "{count, plural, =0 {# 件} one {# 件} other {# 件}} - 合計 {size}",
+    "@ui.list.footer": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        },
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.list.drag_hint": "行をドラッグして抽出します",
+    "ui.list.empty_open": "開いているアーカイブがありません - ここにファイルをドロップして圧縮するか、アーカイブをドロップして参照してください。",
+    "ui.list.empty_filter": "現在のフィルタに一致するエントリはありません。",
+    "ui.list.error_title_password": "このアーカイブにはパスワードが必要です",
+    "ui.list.error_body_password": "もう一度開いてパスワードを入力します。キーが間違っているか、キーが欠落していると、名前が非表示になります。",
+    "ui.list.error_title_corrupt": "アーカイブが破損しているようです",
+    "ui.list.error_body_corrupt": "ファイルまたは分割ボリュームを確認してください。部分的なリカバリでも、完全なエントリが抽出される可能性があります。",
+    "ui.list.error_title_unsupported": "サポートされていないアーカイブ形式です",
+    "ui.list.error_body_unsupported": "このコンテナまたは暗号化モードにはまだ読み取りパスがありません。リファレンス 7-Zip ビルドを試してください。",
+    "ui.list.error_title_volume": "分割ボリュームがありません",
+    "ui.list.error_body_volume": "すべてのパーツを最初のボリュームの隣に置き、再度開きます。",
+    "ui.list.error_title_generic": "このアーカイブを開けません",
+    "ui.list.error_body_generic": "パス、権限、空き容量を確認して、再試行してください。",
+    "ui.details.title": "詳細",
+    "ui.details.favorite": "このアーカイブをお気に入りにピン留めする",
+    "ui.details.no_preview": "プレビューなし",
+    "ui.details.size": "サイズ",
+    "ui.details.packed": "詰め込まれた",
+    "ui.details.modified": "修正済み",
+    "ui.details.type": "タイプ",
+    "ui.details.encrypted": "暗号化された",
+    "ui.details.format": "形式",
+    "ui.details.entries": "エントリー",
+    "ui.details.comment": "コメント",
+    "ui.details.type_file": "ファイル",
+    "ui.details.type_folder": "フォルダ",
+    "ui.details.type_archive": "アーカイブ",
+    "ui.details.yes": "はい",
+    "ui.details.no": "いいえ",
+    "ui.details.no_archive": "開いているアーカイブがありません",
+    "ui.dock.title": "タスク ドック [{active} /10 アクティブ、{queued} キューにあります]",
+    "@ui.dock.title": {
+      "placeholders": {
+        "active": {
+          "type": "string"
+        },
+        "queued": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.dock.expand": "拡大する",
+    "ui.dock.clear_done": "クリア完了",
+    "ui.dock.pause": "一時停止",
+    "ui.dock.resume": "再開する",
+    "ui.dock.cancel": "キャンセル",
+    "ui.dock.no_tasks": "タスクがありません",
+    "ui.dock.no_tasks_hint": "開始したタスクがここに表示されます。",
+    "ui.tasks.title": "タスクセンター",
+    "ui.tasks.today": "今日 ·{count} アイテム",
+    "@ui.tasks.today": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.tasks.all": "すべてのタスク",
+    "ui.tasks.cancel_all": "すべてキャンセル",
+    "ui.tasks.clear_done": "クリア完了",
+    "ui.tasks.queued": "キューに登録されました:{title}",
+    "@ui.tasks.queued": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.tasks.recovery_title": "回復されたタスク",
+    "ui.tasks.recovered": "予期しない終了後に{count} 個の未完了タスクを回復しました",
+    "@ui.tasks.recovered": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.title": "設定 · AuroraZip",
+    "ui.settings.tab_general": "一般的な",
+    "ui.settings.tab_theme": "テーマと言語",
+    "ui.settings.tab_compress": "圧縮",
+    "ui.settings.tab_extract": "抽出",
+    "ui.settings.tab_shell": "協会",
+    "ui.settings.tab_advanced": "高度な",
+    "ui.settings.saved": "変更は自動的に保存されます",
+    "ui.settings.portable": "ポータブル モード: 設定はプログラムの隣に表示されます",
+    "ui.settings.reopen_last": "最後のアーカイブを再度開く",
+    "ui.settings.reopen_last_hint": "起動時に、最後に表示したアーカイブを再度開きます。",
+    "ui.settings.confirm_close": "実行中のタスクを閉じる前に確認する",
+    "ui.settings.confirm_close_hint": "キューに入れられた作業や実行中の作業が失われるのを防ぎます。",
+    "ui.settings.theme": "登場テーマ",
+    "ui.settings.theme_hint": "システムは Windows ライト/ダーク ライブに従います。再起動は必要ありません。",
+    "ui.settings.theme_system": "システム",
+    "ui.settings.theme_light": "ライト",
+    "ui.settings.theme_dark": "暗い",
+    "ui.settings.locale": "インターフェース言語",
+    "ui.settings.locale_hint": "窓全体にすぐに適用します。再起動は必要ありません。",
+    "ui.settings.locale_system": "システム",
+    "ui.settings.locale_english": "英語",
+    "ui.settings.locale_chinese": "中国語",
+    "ui.settings.locale_traditional": "繁体字中国語",
+    "ui.settings.locale_japanese": "日本語",
+    "ui.settings.locale_korean": "韓国語",
+    "ui.settings.accent": "アクセントカラー",
+    "ui.settings.accent_hint": "ブランドのデフォルト。カスタム アクセントは P1 用に予約されています。",
+    "ui.settings.reduce_motion": "動きを減らす",
+    "ui.settings.reduce_motion_hint": "ワンステップトランジションを使用します。 OS のアニメーション設定を反映します。",
+    "ui.settings.dense_rows": "コンパクトなリスト行",
+    "ui.settings.dense_rows_hint": "32 → 26 dp;タッチ ターゲットに対してはデフォルトで無効になっています。",
+    "ui.settings.level": "デフォルトの圧縮レベル",
+    "ui.settings.level_hint": "ウィザードとクイックアクションによって使用されます。 0 = 保存、9 = 最大。",
+    "ui.settings.format": "デフォルトのコンテナ",
+    "ui.settings.format_hint": "ドラッグインで形式に名前を付けない場合に使用されます。",
+    "ui.settings.format_zip": "ジップ",
+    "ui.settings.format_7z": "7Z",
+    "ui.settings.format_tar": "タール",
+    "ui.settings.format_zstd": "ZSTD",
+    "ui.settings.solid": "充実したアーカイブ",
+    "ui.settings.solid_hint": "互換性のために、7z はデフォルトでオン、zip はデフォルトでオフになります。",
+    "ui.settings.threads": "ワーカースレッド",
+    "ui.settings.threads_hint": "0 = 自動 (物理コア)。 1..256 に固定されています。",
+    "ui.settings.threads_auto": "自動",
+    "ui.settings.utf8_names": "UTF-8ファイル名を書き込む",
+    "ui.settings.utf8_names_hint": "新しい zip アーカイブには常に UTF-8 フラグが付いています。",
+    "ui.settings.extract_mode": "デフォルトの宛先",
+    "ui.settings.extract_mode_hint": "Smart は、単一ルートのアーカイブを適切な場所に保持します。ここでは常にその横に書きます。",
+    "ui.settings.extract_smart": "頭いい",
+    "ui.settings.extract_here": "ここ",
+    "ui.settings.extract_named": "名前付きフォルダー",
+    "ui.settings.extract_flat": "フラット",
+    "ui.settings.conflict": "既存のファイルについて",
+    "ui.settings.conflict_hint": "質問する、スキップする、置き換える、両方を保持する、または新しいファイルを保持する。",
+    "ui.settings.conflict_ask": "聞く",
+    "ui.settings.conflict_skip": "スキップ",
+    "ui.settings.conflict_overwrite": "交換する",
+    "ui.settings.conflict_keep_both": "両方とも保管しておいてください",
+    "ui.settings.conflict_keep_newer": "新しいものを維持する",
+    "ui.settings.preserve_timestamps": "タイムスタンプを保存する",
+    "ui.settings.preserve_timestamps_hint": "フォーマットで許可されている場合は、エントリの変更時刻を復元します。",
+    "ui.settings.open_folder": "後で目的地を開きます",
+    "ui.settings.open_folder_hint": "抽出タスクが正常に終了した場合のみ。",
+    "ui.settings.assoc_formats": "ファイルの関連付け",
+    "ui.settings.assoc_hint": "このアプリを「Open with」候補として宣言します。デフォルトのプログラムは自由に選択できます。",
+    "ui.settings.assoc_zip": "ZIP アーカイブ",
+    "ui.settings.assoc_7z": "7Zアーカイブ",
+    "ui.settings.assoc_tar": "TAR アーカイブ",
+    "ui.settings.assoc_gz": "GZIP アーカイブ",
+    "ui.settings.assoc_applied": "AuroraZip は、 の「Open with」候補になりました。{ext} ファイル",
+    "@ui.settings.assoc_applied": {
+      "placeholders": {
+        "ext": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.assoc_removed": "AuroraZip では、 を開くことはできなくなりました。{ext} ファイル",
+    "@ui.settings.assoc_removed": {
+      "placeholders": {
+        "ext": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.assoc_failed": "関連付けの変更に失敗しました:{reason}",
+    "@ui.settings.assoc_failed": {
+      "placeholders": {
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.temp_dir": "一時ディレクトリ",
+    "ui.settings.temp_dir_hint": "Empty はシステムの一時ディレクトリを使用します。実行中のタスクを再起動して適用します。",
+    "ui.settings.complete": "タスクが完了したら",
+    "ui.settings.complete_hint": "デフォルトのポストタスクアクション。ウィザードはジョブごとにそれをオーバーライドできます。",
+    "ui.settings.complete_none": "何もしない",
+    "ui.settings.complete_folder": "フォルダーを開く",
+    "ui.settings.complete_exit": "アプリを終了する",
+    "ui.settings.complete_sleep": "寝る",
+    "ui.settings.complete_shutdown": "シャットダウン",
+    "ui.settings.telemetry": "匿名の使用状況テレメトリ",
+    "ui.settings.telemetry_hint": "デフォルトではオフです。アーカイブ名とパスは決して収集されません。",
+    "ui.settings.shell_restart": "シェルの統合",
+    "ui.settings.shell_restart_hint": "右クリック メニューと関連付けは、インストーラーまたは再起動後に適用されます。",
+    "ui.settings.clear_recent": "最近のアーカイブ",
+    "ui.settings.clear_recent_hint": "ローカルリストのみを削除します。アーカイブはそのまま残ります。",
+    "ui.settings.clear_recent_action": "リストをクリアする",
+    "ui.settings.clear_passwords": "保存されたパスワード",
+    "ui.settings.clear_passwords_hint": "この Windows アカウントのボールトに保存されているすべてのパスワードを削除します。アーカイブ ファイルはそのまま残ります。",
+    "ui.settings.clear_passwords_action": "すべて削除",
+    "ui.settings.restore": "デフォルトに戻す",
+    "ui.tasks.unknown_time": "不明な時間",
+    "ui.report.title": "レポートの抽出 ·{name}",
+    "@ui.report.title": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.errors": "ブロックされました{count}",
+    "@ui.report.errors": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.warnings": "警告{count}",
+    "@ui.report.warnings": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.success": "成功{count}",
+    "@ui.report.success": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.rate": "{rate} % エラー率",
+    "@ui.report.rate": {
+      "placeholders": {
+        "rate": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.all_kept": "すべての詳細が保持されます",
+    "ui.report.code": "コード{code}",
+    "@ui.report.code": {
+      "placeholders": {
+        "code": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.empty": "初級レベルのエラーは報告されませんでした。",
+    "ui.report.copy": "コピー診断",
+    "ui.report.export_log": "ログのエクスポート",
+    "ui.report.done": "終わり",
+    "ui.report.export_title": "エラーレポートを保存する",
+    "ui.report.export_name": "エラーレポート.txt",
+    "ui.report.view_issues": "{count} の問題を表示する",
+    "@ui.report.view_issues": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_title": "AuroraZip タスク",
+    "ui.report.notify_success": "{title} が完了し、{count} エントリが書き込まれました",
+    "@ui.report.notify_success": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_partial": "{title} :{count} 書き込み、{errors} エラー、{warnings} 警告",
+    "@ui.report.notify_partial": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_failed": "{title} が失敗しました:{errors} エントリがブロックされました",
+    "@ui.report.notify_failed": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_cancelled": "{title} キャンセルされました",
+    "@ui.report.notify_cancelled": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.close.title": "タスクはまだ実行中です",
+    "ui.close.body": "今閉じてしまうと進行状況が失われます。実行中のタスクとキューに入れられたタスクをキャンセルしてから閉じますか?",
+    "ui.close.confirm": "タスクをキャンセルして閉じる",
+    "ui.close.stay": "滞在する",
+    "ui.common.back": "戻る",
+    "ui.common.cancel": "キャンセル",
+    "ui.common.next": "次",
+    "ui.common.start": "始める",
+    "ui.common.browse": "ブラウズ",
+    "ui.common.choose_files": "ファイルの選択",
+    "ui.common.close": "近い",
+    "ui.common.ok": "わかりました",
+    "ui.common.proceed": "続く",
+    "ui.wizard.title": "アーカイブに追加",
+    "ui.wizard.step_target": "ターゲットとフォーマット",
+    "ui.wizard.step_level": "圧縮",
+    "ui.wizard.step_encrypt": "暗号化",
+    "ui.wizard.step_finish": "ボリュームと仕上がり",
+    "ui.wizard.field_output": "出力ファイル",
+    "ui.wizard.field_format": "形式",
+    "ui.wizard.field_inputs": "入力セット",
+    "ui.wizard.field_level": "レベル",
+    "ui.wizard.field_solid": "ソリッドブロック",
+    "ui.wizard.field_threads": "スレッド",
+    "ui.wizard.field_dictionary": "辞書",
+    "ui.wizard.field_include": "含む",
+    "ui.wizard.field_exclude": "除外する",
+    "ui.wizard.field_password": "パスワード",
+    "ui.wizard.field_confirm": "確認する",
+    "ui.wizard.field_volume": "音量",
+    "ui.wizard.field_custom_size": "カスタムサイズ",
+    "ui.wizard.field_when_done": "完了したら",
+    "ui.wizard.field_comment": "コメント",
+    "ui.wizard.advanced": "高度な",
+    "ui.wizard.placeholder_output": "D:/out/photos.zip",
+    "ui.wizard.placeholder_dict": "例えば16m",
+    "ui.wizard.placeholder_include": "*.jpg、*.png",
+    "ui.wizard.placeholder_exclude": "*.tmp",
+    "ui.wizard.placeholder_volume": "例えば250m",
+    "ui.wizard.placeholder_comment": "オプションのメモ",
+    "ui.wizard.inputs_count": "{count} 入力",
+    "ui.wizard.inputs_selected": "{count} 入力が選択されました",
+    "@ui.wizard.inputs_selected": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "@ui.wizard.inputs_count": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.inputs_summary": "{count} 入力;サイズの目安はP1です",
+    "@ui.wizard.inputs_summary": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.zip_note": "ZipCrypto には設計上ライター パスがありません。 AES-256 が唯一の作成オプションです。暗号化をスキップするには、パスワードを空白のままにします。",
+    "ui.wizard.error_output_required": "出力ファイルは必須です",
+    "ui.wizard.error_output_extension": "出力は{extension} で終わる必要があります",
+    "@ui.wizard.error_output_extension": {
+      "placeholders": {
+        "extension": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.error_inputs_required": "少なくとも 1 つの入力を選択してください",
+    "ui.wizard.error_check_output": "出力ファイルを確認してください",
+    "ui.wizard.error_check_password": "パスワードフィールドを確認してください",
+    "ui.wizard.error_password_required": "パスワードが必要です",
+    "ui.wizard.error_confirm_required": "パスワードを確認する",
+    "ui.wizard.error_password_mismatch": "パスワードが一致しません",
+    "ui.wizard.error_inputs_empty": "入力パスは空であってはなりません",
+    "ui.wizard.error_header_needs_7z": "ヘッダー暗号化には 7z 形式が必要です",
+    "ui.wizard.error_enable_encryption": "ヘッダーを暗号化する前に暗号化を有効にする",
+    "ui.wizard.error_volume_format": "ボリュームサイズは 700m または 4g である必要があります",
+    "ui.wizard.error_threads_range": "スレッドは 0 ～ 256 でなければなりません",
+    "ui.wizard.error_dict_range": "辞書は 64k..1g でなければなりません",
+    "ui.wizard.error_level_range": "レベルは0から9の間でなければなりません",
+    "ui.wizard.level_fast": "1 速い",
+    "ui.wizard.level_3": "3",
+    "ui.wizard.level_balanced": "5 バランスの取れた",
+    "ui.wizard.level_7": "7",
+    "ui.wizard.level_max": "最大9個",
+    "ui.wizard.volume_none": "なし",
+    "ui.wizard.volume_700": "700MB",
+    "ui.wizard.volume_4g": "4.4GB",
+    "ui.wizard.volume_custom": "カスタム",
+    "ui.wizard.action_none": "なし",
+    "ui.wizard.action_sleep": "寝る",
+    "ui.wizard.action_shutdown": "シャットダウン",
+    "ui.wizard.action_exit": "出口",
+    "ui.wizard.crypto_aes": "AES-256 (AE)",
+    "ui.wizard.dialog_output_title": "出力アーカイブを選択してください",
+    "ui.wizard.dialog_inputs_title": "圧縮するファイルを選択してください",
+    "ui.prompt.password_title": "パスワードが必要です",
+    "ui.prompt.password_hint": "アーカイブを続行するにはパスワードの入力が求められます。",
+    "ui.prompt.remember_session": "このセッションのために記憶する (記憶のみ)",
+    "ui.prompt.remember_device": "このデバイスに保存 (暗号化)",
+    "ui.prompt.vault_save_failed": "パスワードが使用されましたが、保存できませんでした。",
+    "ui.prompt.conflict_title": "名前の競合",
+    "ui.prompt.conflict_apply_all": "残りのすべての競合に適用する",
+    "ui.prompt.keep_both": "両方とも保管しておいてください",
+    "ui.prompt.replace": "交換する",
+    "ui.prompt.skip": "スキップ",
+    "ui.prompt.cancel_task": "タスクをキャンセルする",
+    "ui.prompt.vs": "対",
+    "ui.prompt.password_empty": "パスワードを空にすることはできません。",
+    "ui.prompt.input_password": "パスワードを入力してください",
+    "ui.prompt.file_exists": "ファイルはすでに存在します",
+    "ui.prompt.security_note": "パスワードがログ、タスクのスナップショット、またはクラッシュ ダンプに入力されることはありません (I-4)。",
+    "ui.prompt.conflict_count": "{count, plural, one {# 件の名前の競合} other {# 件の名前の競合}}",
+    "@ui.prompt.conflict_count": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.prompt.current_file": "現在のファイル",
+    "ui.prompt.from_archive": "アーカイブより",
+    "ui.prompt.newer": "新しい",
+    "ui.prompt.older": "年上の",
+    "ui.prompt.keep_newer": "新しいファイルを保持します",
+    "ui.prompt.replace_existing": "既存のファイルを置き換えます",
+    "ui.prompt.skip_existing": "既存のファイルを保持します (このエントリをスキップします)",
+    "ui.prompt.rename_both": "両方を維持するには名前を変更します",
+    "ui.security.level_very_weak": "とても弱い",
+    "ui.security.level_weak": "弱い",
+    "ui.security.level_fair": "公平",
+    "ui.security.level_strong": "強い",
+    "ui.security.level_very_strong": "とても強い",
+    "ui.security.strength": "強み:{level} - 大文字と小文字と記号を組み合わせた 12 文字以上を使用します。",
+    "@ui.security.strength": {
+      "placeholders": {
+        "level": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.security.strength_empty": "大文字と小文字を混合した 12 文字以上の文字と記号を使用します。",
+    "ui.risk.title": "実行可能なコンテンツ",
+    "ui.risk.body": "{count} エントリが開かれるとコードが実行されます。開かない限り、抽出は安全です。",
+    "@ui.risk.body": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.risk.more": "+{count} 詳細",
+    "@ui.risk.more": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.risk.extract_anyway": "続く",
+    "ui.risk.exclude": "これらのエントリを除外します",
+    "ui.risk.cancel": "キャンセル",
+    "ui.settings.risk_warn": "実行可能なコンテンツについて警告する",
+    "ui.settings.risk_warn_hint": "抽出する前にエントリ テーブルをスキャンし、開いたときにコードを実行するものをリストします (FR-SEC-08)。",
+    "ui.settings.remember_passwords": "アーカイブパスワードを記憶する",
+    "ui.settings.remember_passwords_hint": "このユーザーのみのパスワードを DPAPI で保護されたボールトに保管します。デフォルトではオフです。",
+    "ui.settings.risk_extra": "についても警告します",
+    "ui.settings.risk_extra_hint": "組み込みリストに追加されるカンマ区切りの拡張子。 xyz、ふー。",
+    "ui.settings.risk_allowed": "決して警告しないでください",
+    "ui.settings.risk_allowed_hint": "カンマ区切りの拡張子がリストから削除されました。リンク。",
+    "ui.post.title": "タスクが完了しました",
+    "ui.post.body": "今すぐ「{action} 」を実行しますか?",
+    "@ui.post.body": {
+      "placeholders": {
+        "action": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.post.run": "走る",
+    "ui.post.cancel": "キャンセル",
+    "ui.post.shutdown": "PCをシャットダウンする",
+    "ui.post.sleep": "寝る",
+    "ui.post.exit": "AuroraZip を終了する",
+    "ui.post.failed": "タスク後のアクションを開始できませんでした。"
+  }
+}

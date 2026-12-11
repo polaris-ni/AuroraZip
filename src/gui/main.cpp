@@ -5417,6 +5417,10 @@ auto resolve_ui_locale(azgui::LocaleMode mode) -> au::Locale {
       return au::Locale{.language = "zh", .script = "Hans", .region = "CN"};
     case azgui::LocaleMode::Traditional:
       return au::Locale{.language = "zh", .script = "Hant", .region = "TW"};
+    case azgui::LocaleMode::Japanese:
+      return au::Locale{.language = "ja", .region = "JP"};
+    case azgui::LocaleMode::Korean:
+      return au::Locale{.language = "ko", .region = "KR"};
     case azgui::LocaleMode::System:
     default:
       return azgui::app_locale();
@@ -5812,12 +5816,14 @@ auto build_settings(AppState &state) -> au::Node {
                {tr_text(az::msg::ui::settings::locale_system()),
                 tr_text(az::msg::ui::settings::locale_english()),
                 tr_text(az::msg::ui::settings::locale_chinese()),
-                tr_text(az::msg::ui::settings::locale_traditional())},
+                tr_text(az::msg::ui::settings::locale_traditional()),
+                tr_text(az::msg::ui::settings::locale_japanese()),
+                tr_text(az::msg::ui::settings::locale_korean())},
                ui.locale.get(),
                [&ui, &state](int index) {
                  ui.locale.set(index);
                  apply_ui_locale(
-                     state, static_cast<azgui::LocaleMode>(std::clamp(index, 0, 3)));
+                     state, static_cast<azgui::LocaleMode>(std::clamp(index, 0, 5)));
                  refresh_localized_dialogs_soon(state);
                })),
        settings_row(

@@ -259,6 +259,8 @@ if (AZ_BUILD_GUI)
                 BASE i18n/messages_en.json
                 LOCALES i18n/messages_zh-Hans-CN.json
                         i18n/messages_zh-Hant-TW.json
+                        i18n/messages_ja.json
+                        i18n/messages_ko.json
                 OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/i18n"
                 ID_BASE 1024)
     else ()

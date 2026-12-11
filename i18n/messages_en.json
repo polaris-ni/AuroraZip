@@ -135,6 +135,8 @@
     "ui.settings.locale_english": "English",
     "ui.settings.locale_chinese": "Chinese",
     "ui.settings.locale_traditional": "Traditional Chinese",
+    "ui.settings.locale_japanese": "Japanese",
+    "ui.settings.locale_korean": "Korean",
     "ui.settings.accent": "Accent color",
     "ui.settings.accent_hint": "Brand default; custom accents are reserved for P1.",
     "ui.settings.reduce_motion": "Reduce motion",

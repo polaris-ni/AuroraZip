@@ -18,17 +18,25 @@ DEFAULT_MIN = 0.70
 def line_rate(path: Path) -> float:
     tree = ET.parse(path)
     root = tree.getroot()
-    rate = root.get("line-rate")
-    if rate is None:
-        # Some Cobertura writers only carry per-package rates; recompute from lines.
-        total = hit = 0
-        for line in root.iter("line"):
-            total += 1
-            hit += int(line.get("hits", "0")) > 0
-        if total == 0:
-            raise ValueError("report has no line-rate and no <line> elements")
-        return hit / total
-    return float(rate)
+    # OpenCppCoverage emits one <class> per function/partial class, so the same
+    # source line can appear several times. Count each (file, line) once, taking
+    # the maximum hit count; summing raw <line> nodes inflates the denominator.
+    seen: dict[tuple[str, int], int] = {}
+    for cls in root.iter("class"):
+        filename = cls.get("filename", "")
+        for line in cls.iter("line"):
+            number = line.get("number")
+            if number is None:
+                continue
+            key = (filename, int(number))
+            hits = int(line.get("hits", "0"))
+            seen[key] = max(seen.get(key, 0), hits)
+    total = len(seen)
+    if total == 0:
+        # 空报告（模块没被选中 / PDB 缺失）line-rate 常写成 1，绝不能当成 100%。
+        raise ValueError("report contains no <line> elements (empty instrumentation)")
+    hit = sum(1 for hits in seen.values() if hits > 0)
+    return hit / total
 
 
 def main() -> int:
