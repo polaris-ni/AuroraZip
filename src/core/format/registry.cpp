@@ -229,6 +229,10 @@ namespace wim {
 void register_container();
 }  // namespace wim
 
+namespace rar {
+void register_container();
+}  // namespace rar
+
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
     // the decode-only set). The 7z/zip/tar containers and the gz/bz2/xz/zst
@@ -260,6 +264,8 @@ void register_builtin_containers() {
     msi::register_container();
     chm::register_container();
     wim::register_container();
+    // RAR4/RAR5 read through the vendor's unRAR decoder; no writer exists (AGENTS rule 7).
+    rar::register_container();
 }
 
 }  // namespace az::format

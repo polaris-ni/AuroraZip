@@ -112,6 +112,7 @@ add_library(az_core STATIC
         src/core/format/wim.cpp
         src/core/format/xpress_decoder.cpp
         src/core/format/registry.cpp
+        src/core/format/rar.cpp
         src/core/format/sevenz.cpp
         src/core/format/sevenz_crypto.cpp
         src/core/format/sevenz_writer.cpp
@@ -295,6 +296,11 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_7z PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_7z PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/7z")
     add_test(NAME utest_7z COMMAND utest_7z)
+
+    add_executable(utest_rar tests/utest_rar.cpp)
+    target_link_libraries(utest_rar PRIVATE az_core)
+    target_compile_definitions(utest_rar PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME utest_rar COMMAND utest_rar)
 
     add_executable(utest_zip tests/utest_zip.cpp)
     target_link_libraries(utest_zip PRIVATE az_core)

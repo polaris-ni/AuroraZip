@@ -279,7 +279,17 @@ void test_builtin_registration_is_honest() {
         expect(std::find(writable.begin(), writable.end(), slug) == writable.end(),
                (std::string{slug} + " has no writer").c_str());
     }
-    const std::vector<const char *> not_landed = {"rar", "rar5", "br", "lz4"};
+    // T1.7: the RAR readers appear once the unRAR backend is linked; a writer row still
+    // cannot exist for either generation (AGENTS.md rule 7).
+    if (reg.has_reader(az::format::Format::Rar4)) {
+        expect(std::find(readable.begin(), readable.end(), "rar") != readable.end(),
+               "rar reader registered with the unRAR backend");
+        expect(std::find(readable.begin(), readable.end(), "rar5") != readable.end(),
+               "rar5 reader registered with the unRAR backend");
+    }
+    expect(std::find(writable.begin(), writable.end(), "rar") == writable.end(), "rar has no writer");
+    expect(std::find(writable.begin(), writable.end(), "rar5") == writable.end(), "rar5 has no writer");
+    const std::vector<const char *> not_landed = {"br", "lz4"};
     for (const char *slug : not_landed) {
         expect(std::find(readable.begin(), readable.end(), slug) == readable.end(),
                (std::string{slug} + " stays unregistered before its task lands").c_str());

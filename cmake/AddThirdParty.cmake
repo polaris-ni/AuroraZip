@@ -347,6 +347,12 @@ if (AZ_WITH_UNRAR)
             "${AZ_UNRAR_SRC_DIR}/cmddata.cpp"
             "${AZ_UNRAR_SRC_DIR}/ui.cpp"
             "${AZ_UNRAR_SRC_DIR}/largepage.cpp"
+            # Windows-only helpers the extraction path calls unconditionally on WIN32
+            # (OS version probe, Mark-of-the-Web handling on extracted files).
+            # win32lnk/win32stm/win32acl are *textually included* by extinfo.cpp, not
+            # standalone translation units, so they must not appear here.
+            "${AZ_UNRAR_SRC_DIR}/isnt.cpp"
+            "${AZ_UNRAR_SRC_DIR}/motw.cpp"
             # --- dll surface (unrar makefile LIB_OBJ) ---
             "${AZ_UNRAR_SRC_DIR}/filestr.cpp"
             "${AZ_UNRAR_SRC_DIR}/scantree.cpp"
@@ -357,6 +363,13 @@ if (AZ_WITH_UNRAR)
     # SILENT keeps the dll layer from prompting on stdin; RAR_SMP enables the
     # thread pool already in the object set. No product symbol is defined here.
     target_compile_definitions(az_unrar PRIVATE SILENT=1 RAR_SMP=1 _CRT_SECURE_NO_WARNINGS=1)
+    if (WIN32)
+        # unrar's os.hpp pulls <windows.h>/<shlwapi.h> and the real Win32 code paths
+        # behind `_WIN_ALL`; without it isnt/motw compile to empty TUs and the DLL
+        # surface fails to link (WinNT, MarkOfTheWeb, ...).
+        target_compile_definitions(az_unrar PRIVATE _WIN_ALL=1)
+        target_link_libraries(az_unrar PRIVATE advapi32 shell32 shlwapi comctl32 ole32 user32)
+    endif ()
     if (MSVC)
         # Vendor code is 1990s-style C++: it builds clean at /W0. Warning hygiene
         # for our own translation units is enforced elsewhere (check_no_cjk, etc.).

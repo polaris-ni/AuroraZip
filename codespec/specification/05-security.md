@@ -12,7 +12,7 @@
 | 7z AES-256-CBC + SHA-256 迭代 KDF | 产品侧自持（`crypto::AesCbc` + `sevenz_kdf_sha256`，AES 块借 SDK `Aes.c`；头部解析/解密/临时档重写在 `sevenz_crypto.cpp`） | **读写双向已落地**（T2.1 第二批）：每 folder `[AES, main]`，`-mhe` 风格头部 `AES+LZMA1`；口令按 UTF-16LE 入 KDF；缺密码 `CryptoHeadEncrypted`、错密码 `CryptoWrongPassword`；BCJ2+密码 `FormatUnsupported` |
 | zip WinZip AE-1(AES128/192/256+HMAC) / AE-2 | 自实现于 crypto 层（`az/crypto/cipher.h`；AES 块借 7z SDK `Aes.c`/`AesOpt.c`，模式/KDF/帧格式产品自持） | **AE-1 读写、AE-2 只读已落地**；写侧固定 AES-256，读侧 128/192/256 全支持；密钥派生 PBKDF2-HMAC-SHA1 1000 轮（AppNote 口径），MAC 覆盖密文、截断 10 字节 |
 | ZipCrypto | **仅解压**，读到即 WARN `crypto-weak-zipcrypto` | 不提供写入路径（同 RAR 建模思路）；已落地读侧（PKZIP 流密码 + check byte，bit3 时用 DOS 时间高字节） |
-| RAR5 加密 | unRAR 只读 | 授权边界 |
+| RAR5 加密 | unRAR 只读（`RARSetPassword` + `UCM_NEEDPASSWORDW` 以 UTF-16 传口令） | **读侧已落地**（T1.7）：缺口令 `CryptoHeadEncrypted`、错口令 `CryptoWrongPassword`；解压只写任务 `TempDir` 的固定名 `payload.bin`（条目名不参与路径），`TempDir` 析构零覆写并删除明文（05 §7） |
 | 随机数 | `crypto::fill_random`（az_core：Win `BCryptGenRandom` / POSIX 熵设备），`pa::fill_random` 只转发 | 禁自实现 CSPRNG；无熵源即硬失败，不降级到用户态 PRNG（SRS §3.4、TASK.md T2.4） |
 
 密码学原语全部走审计过的第三方实现（7z SDK crypto / OpenSSL-light 仅 AES/HMAC/SHA 单文件子集，BSD），不自研算法；国密等合规声明见法务清单（NFR-LEG）。AES 分组密码取 SDK 的 `Aes.c`（文件头 Public domain），HMAC-SHA1 的 SHA-1 核取 `Sha1.c`/`Sha1Opt.c`；CTR 计数器约定、HMAC 预置态、PBKDF2 迭代与 AE 帧布局都是产品代码，便于两个容器共用同一套模式。

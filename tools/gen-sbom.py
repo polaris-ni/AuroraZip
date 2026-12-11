@@ -39,6 +39,8 @@ COMPONENTS = [
      "pkg:github/tukaani-project/xz@v5.8.3", "LICENSES/liblzma-5.8.3-COPYING.txt"),
     ("7z-sdk", "26.06", ["LGPL-2.1-only", "Public-Domain"],
      "pkg:generic/7zip-sdk@26.06", "LICENSES/7z-sdk-license.txt"),
+    ("unRAR", "7.1.6", ["LicenseRef-unRAR"],
+     "pkg:generic/unrar@7.1.6", "LICENSES/unrar-7.1.6-license.txt"),
 ]
 
 NOTICES = REPO_ROOT / "LICENSES" / "third-party-notices.md"
