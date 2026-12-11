@@ -219,6 +219,10 @@ void register_container();
 
 namespace msi {
 void register_container();
+}
+
+namespace chm {
+void register_container();
 }  // namespace msi
 
 void register_builtin_containers() {
@@ -250,6 +254,7 @@ void register_builtin_containers() {
     cpio::register_container();
     ar::register_container();
     msi::register_container();
+    chm::register_container();
 }
 
 }  // namespace az::format

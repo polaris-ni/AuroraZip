@@ -154,11 +154,13 @@ void undo_e8(std::span<std::uint8_t> frame, std::uint64_t frame_start, std::int3
 }
 
 struct Decoder::Impl {
-    Impl(int bits, Refill source)
+    Impl(int bits, Refill source, std::uint64_t base)
         : window_bits(bits),
           slots(position_slots(bits)),
           main_elements(kPrimaryLengths + (8 * position_slots(bits))),
           window(static_cast<std::size_t>(std::size_t{1} << bits), 0),
+          output_base(base),
+          frame_index(base / static_cast<std::uint64_t>(kFrameBytes)),
           refill(std::move(source)) {
         main_lens.assign(static_cast<std::size_t>(main_elements), 0);
         length_lens.assign(kLengthElements, 0);
@@ -169,6 +171,11 @@ struct Decoder::Impl {
     int slots;
     int main_elements;
     std::vector<std::uint8_t> window;
+    /// Where this decoder's first output byte sits in the container's decoded stream.
+    /// Containers that restart decoding at a reset point (CHM's LZXC reset interval)
+    /// create a fresh decoder per segment: the E8 transform needs the absolute
+    /// position and the frame counter, not the per-segment one.
+    std::uint64_t output_base = 0;
     std::uint64_t window_pos = 0;  ///< absolute output position, never rewinds
     std::uint64_t frame_index = 0;
 
@@ -561,9 +568,11 @@ struct Decoder::Impl {
             r1 = r0;
             r0 = offset;
         } else if (slot == 2) {
+            // The reference decoders (mspack lzxd.c, chmlib lzx.c) only refill R0 and
+            // leave R1 untouched for the R2 slot; the LRU rotation the LZX prose
+            // describes is not what encoders implement.
             offset = r2;
-            r2 = r1;
-            r1 = r0;
+            r2 = r0;
             r0 = offset;
         } else {
             const int extra_bits = kExtraBits[slot];
@@ -610,7 +619,8 @@ struct Decoder::Impl {
     }
 };
 
-Decoder::Decoder(int window_bits, Refill refill) : impl_(std::make_unique<Impl>(window_bits, std::move(refill))) {}
+Decoder::Decoder(int window_bits, Refill refill, std::uint64_t output_base)
+    : impl_(std::make_unique<Impl>(window_bits, std::move(refill), output_base)) {}
 
 Decoder::~Decoder() = default;
 
@@ -640,7 +650,7 @@ auto Decoder::decode_frame(std::span<std::uint8_t> out) -> Result<void> {
         }
     }
     impl_->align_frame();
-    const std::uint64_t frame_start = impl_->window_pos - out.size();
+    const std::uint64_t frame_start = impl_->output_base + impl_->window_pos - out.size();
     if (impl_->intel_started && impl_->intel_filesize != 0 && impl_->frame_index < 32768) {
         undo_e8(out, frame_start, impl_->intel_filesize);
     }

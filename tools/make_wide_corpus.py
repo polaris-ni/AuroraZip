@@ -257,6 +257,307 @@ def make_cab_lzx_raw(path, entries, window_bits=21):
         handle.write(block)
 
 
+def chm_payload(size: int, tag: bytes) -> bytes:
+    """Deterministic CHM payload: `tag` repeated, one LCG byte between repeats."""
+    out = bytearray()
+    state = 0x13579BDF
+    while len(out) < size:
+        out += tag
+        state = (state * 1103515245 + 12345) & 0xFFFFFFFF
+        out.append((state >> 16) & 0xFF)
+    return bytes(out[:size])
+
+
+def chm_cword(value: int) -> bytes:
+    """ITSS directory integer: 7-bit groups, most significant first, high bit continues."""
+    if value < 0:
+        raise ValueError("cword cannot be negative")
+    groups = [value & 0x7F]
+    value >>= 7
+    while value:
+        groups.append(value & 0x7F)
+        value >>= 7
+    ordered = list(reversed(groups))
+    out = bytearray()
+    for index, group in enumerate(ordered):
+        out.append(group | 0x80 if index + 1 < len(ordered) else group)
+    return bytes(out)
+
+
+def chm_lzx_stream(data: bytes, reset_frames: int):
+    """Pack `data` as an LZX stream of uncompressed blocks, one block per reset segment.
+
+    The CHM LZXC transform restarts the decoder every ``reset_frames`` 32 KiB frames, and
+    a reset only happens at a block boundary, so each segment is written as its own
+    uncompressed block. Returns ``(stream, frame_offsets)`` where ``frame_offsets[k]`` is
+    the stream byte offset at which frame *k*'s data starts -- exactly what a reset table
+    stores (the reader only needs the segment entries, but the table must look real).
+    """
+    frame = 32768
+    frames = max(1, (len(data) + frame - 1) // frame)
+    stream = bytearray()
+    offsets = [0] * frames
+    for first in range(0, frames, reset_frames):
+        last = min(first + reset_frames, frames)
+        chunk = data[first * frame:min(last * frame, len(data))]
+        segment_start = len(stream)
+        writer = LzxBitWriter()
+        writer.bits(0, 1)                        # E8 size absent
+        writer.bits(3, 3)                        # block type: uncompressed
+        writer.bits(len(chunk) >> 8, 16)         # 24-bit length, high half first
+        writer.bits(len(chunk) & 0xFF, 8)
+        writer.align16()
+        writer.raw(struct.pack("<III", 1, 1, 1))  # R0/R1/R2
+        data_start = len(stream) + len(writer.out)
+        writer.raw(chunk)
+        if len(chunk) % 2:
+            writer.raw(b"\x00")                  # pad to the next 16-bit boundary
+        stream += writer.out
+        # A reset point is looked up by the byte offset where its block header starts;
+        # frames inside the segment are only reachable by decoding from there, so their
+        # entries just record where their data sits.
+        offsets[first] = segment_start
+        for index in range(first + 1, last):
+            offsets[index] = data_start + (index - first) * frame
+    return bytes(stream), offsets
+
+
+CHM_DIR_GUID = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec")
+CHM_STREAM_GUID = bytes.fromhex("11fd017caa7bd0119e0c00a0c922e6ec")
+CHM_RESET_UNIT = ("::DataSpace/Storage/MSCompressed/Transform/"
+                  "{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable")
+
+
+def _lzx_position_tables():
+    """The LZX position slot tables: extra bit counts and the offset each slot starts at."""
+    extra = [0, 0, 0, 0] + [max(0, (i // 2) - 1) for i in range(4, 36)] + [17] * 15
+    base = [0, 1, 2, 3]
+    for index in range(4, len(extra)):
+        base.append(base[-1] + (1 << extra[index - 1]))
+    return extra, base
+
+
+def lzx_verbatim_match_stream():
+    """A hand-built LZX stream with one verbatim (Huffman) block.
+
+    The uncompressed-block fixtures cannot reach the repeated-offset cache, so this one
+    spells out real Huffman-coded literals and matches. Every symbol of the main tree gets
+    code length 9 -- 512 codes of 9 bits fill the code space exactly, which keeps the
+    encoder to nine bits per symbol. The token list walks the LRU slots: two fresh
+    offsets, then R2 (slot 2), R1 (slot 1), R0 (slot 0) and R2 again, so a decoder that
+    rotates the cache differently from the reference decoders produces different bytes.
+    Returns ``(stream, plaintext)``.
+    """
+    extra, base = _lzx_position_tables()
+    plain = bytearray()
+    plan = []
+    r0 = r1 = r2 = 1
+
+    def copy_match(offset, length):
+        for _ in range(length):
+            plain.append(plain[len(plain) - offset])
+
+    def emit_literal(value):
+        plan.append(("lit", value, 0, 0))
+        plain.append(value)
+
+    def emit_fresh(offset, length):
+        nonlocal r0, r1, r2
+        slot = len(base) - 1
+        while base[slot] > offset + 2:
+            slot -= 1
+        plan.append(("match", slot, length, offset + 2 - base[slot]))
+        r2, r1, r0 = r1, r0, offset
+        copy_match(offset, length)
+
+    def emit_repeat(slot, length):
+        nonlocal r0, r1, r2
+        offset = (r0, r1, r2)[slot]
+        if slot == 1:
+            r1, r0 = r0, offset
+        elif slot == 2:
+            # The reference decoders refill R0 and leave R1 alone for the R2 slot.
+            r2, r0 = r0, offset
+        plan.append(("match", slot, length, 0))
+        copy_match(offset, length)
+
+    for value in range(96):
+        emit_literal(value)
+    emit_fresh(48, 8)
+    emit_fresh(37, 8)
+    emit_repeat(2, 5)
+    emit_repeat(1, 8)
+    emit_repeat(0, 4)
+    emit_repeat(2, 6)
+    for value in (250, 251, 252):
+        emit_literal(value)
+
+    writer = LzxBitWriter()
+    writer.bits(0, 1)                              # stream header: E8 size absent
+    writer.bits(1, 3)                              # block type: verbatim
+    writer.bits(len(plain) >> 8, 16)               # 24-bit block length, high half first
+    writer.bits(len(plain) & 0xFF, 8)
+
+    # Pretree with four 2-bit codes: symbol 0 -> 00, 1 -> 01, 8 -> 10, 16 -> 11.
+    pretree_lens = [0] * 20
+    for symbol in (0, 1, 8, 16):
+        pretree_lens[symbol] = 2
+    pretree_codes = {0: 0b00, 8: 0b10, 16: 0b11}
+
+    def write_pretree_lens():
+        for length in pretree_lens:
+            writer.bits(length, 4)
+
+    def write_lens(targets):
+        for value in targets:
+            writer.bits(pretree_codes[value], 2)
+
+    write_pretree_lens()
+    write_lens([8] * 256)                          # main tree 0..255: delta 0-8 -> length 9
+    write_pretree_lens()
+    write_lens([8] * 256)                          # main tree 256..511: same
+    write_pretree_lens()
+    write_lens([16, 16] + [0] * 247)               # length tree: two symbols of length 1
+
+    for kind, value, length, extra_value in plan:
+        if kind == "lit":
+            writer.bits(value, 9)
+        else:
+            writer.bits(256 + (value << 3) + (length - 2), 9)
+            if extra[value]:
+                writer.bits(extra_value, extra[value])
+    writer.align16()
+    return bytes(writer.out), bytes(plain)
+
+
+def build_chm(entries, reset_frames=2, stream_builder=None) -> bytes:
+    """Assemble an ITSF v3 help file.
+
+    ``entries`` is a list of ``(name, payload, compressed)``: names carry the ITSS leading
+    slash, ``compressed`` picks the MSCompressed content stream over the data section. The
+    compressed payloads are concatenated in order, which is how a real content stream
+    lays them out; each entry then records its offset inside that stream.
+    """
+    frame = 32768
+    compressed = [(name, payload) for name, payload, is_compressed in entries if is_compressed]
+    stored = [(name, payload) for name, payload, is_compressed in entries if not is_compressed]
+
+    content = b"".join(payload for _, payload in compressed)
+    stream = b""
+    offsets = []
+    if content:
+        builder = stream_builder or (lambda payload: chm_lzx_stream(payload, reset_frames))
+        stream, offsets = builder(content)
+    content_offsets = {}
+    cursor = 0
+    for name, payload in compressed:
+        content_offsets[name] = cursor
+        cursor += len(payload)
+
+    blocks = len(offsets)
+    span_info = struct.pack("<Q", len(content))
+    reset_bytes = reset_frames * frame
+    control = struct.pack("<I4sIIII", 0x1C, b"LZXC", 2, reset_bytes // 0x8000, 65536 // 0x8000, 1)
+    reset_table = struct.pack("<IIIIQQQ", 2, blocks, 8, 0x28, len(content), len(stream), frame)
+    reset_table += b"".join(struct.pack("<Q", value) for value in offsets)
+
+    data = bytearray()
+    spans_at = len(data)
+    data += span_info
+    control_at = len(data)
+    data += control
+    reset_at = len(data)
+    data += reset_table
+    if len(data) % 2:
+        data.append(0)
+    content_at = len(data)
+    data += stream
+    if len(data) % 2:
+        data.append(0)
+    stored_offsets = {}
+    for name, payload in stored:
+        stored_offsets[name] = len(data)
+        data += payload
+
+    records = [("/", 0, 0, 0)]
+    for name, payload, is_compressed in entries:
+        if is_compressed:
+            records.append((name, 1, content_offsets[name], len(payload)))
+        else:
+            records.append((name, 0, stored_offsets[name], len(payload)))
+    if content:
+        records.append(("::DataSpace/Storage/MSCompressed/SpanInfo", 0, spans_at, len(span_info)))
+        records.append(("::DataSpace/Storage/MSCompressed/ControlData", 0, control_at, len(control)))
+        records.append((CHM_RESET_UNIT, 0, reset_at, len(reset_table)))
+        records.append(("::DataSpace/Storage/MSCompressed/Content", 0, content_at, len(stream)))
+
+    chunk = bytearray(struct.pack("<4sIIii", b"PMGL", 0, 0, -1, -1))
+    for name, space, start, length in records:
+        chunk += chm_cword(len(name.encode("utf-8")))
+        chunk += name.encode("utf-8")
+        chunk += chm_cword(space) + chm_cword(start) + chm_cword(length)
+    free_space = 0x1000 - len(chunk)
+    if free_space < 0:
+        raise SystemExit("chm probe directory does not fit one 0x1000 chunk")
+    struct.pack_into("<I", chunk, 4, free_space)
+    chunk += bytes(free_space)
+
+    itsp = bytearray(0x54)
+    itsp[0:4] = b"ITSP"
+    struct.pack_into("<III", itsp, 4, 1, 0x54, 0)
+    struct.pack_into("<I", itsp, 0x10, 0x1000)   # block_len
+    struct.pack_into("<i", itsp, 0x1C, -1)       # index_root: no PMGI tree
+    struct.pack_into("<i", itsp, 0x20, 0)        # index_head: chunk 0
+    struct.pack_into("<I", itsp, 0x28, 1)        # num_blocks
+    struct.pack_into("<I", itsp, 0x30, 0x409)    # lang_id
+
+    itsf = bytearray(0x60)
+    itsf[0:4] = b"ITSF"
+    struct.pack_into("<IIIII", itsf, 4, 3, 0x60, 1, 1704153600, 0x409)
+    itsf[0x18:0x28] = CHM_DIR_GUID
+    itsf[0x28:0x38] = CHM_STREAM_GUID
+    dir_offset = 0x60
+    dir_len = 0x54 + 0x1000
+    struct.pack_into("<QQQ", itsf, 0x38, 0, 0, dir_offset)
+    struct.pack_into("<QQ", itsf, 0x50, dir_len, dir_offset + dir_len)
+
+    return bytes(itsf) + bytes(itsp) + bytes(chunk) + bytes(data)
+
+
+def make_chm(path, reset_frames=2, with_transform=True):
+    """Write the CHM corpus: one compressed+stored mix, or a stored-only help file."""
+    if with_transform:
+        entries = [
+            ("/index.htm", chm_payload(3000, b"<html><body>chm index</body></html>\n"), True),
+            ("/data.bin", chm_payload(70000, b"AuroraZip CHM content stream line.\n"), True),
+            ("/tail.txt", chm_payload(200, b"tail\n"), True),
+            ("/empty.bin", b"", True),
+            ("/stored.txt", chm_payload(500, b"stored section line\n"), False),
+        ]
+    else:
+        entries = [
+            ("/only.txt", chm_payload(777, b"stored only line\n"), False),
+            ("/empty.bin", b"", False),
+        ]
+    with open(path, "wb") as handle:
+        handle.write(build_chm(entries, reset_frames))
+
+
+def make_chm_verbatim(path, reset_frames=2):
+    """A help file whose compressed stream is a Huffman-coded verbatim block.
+
+    The plaintext is stored a second time in the data section, so the test compares the
+    decoded stream against the archive's own copy instead of hard-coding bytes.
+    """
+    stream, plain = lzx_verbatim_match_stream()
+    entries = [
+        ("/text.bin", plain, True),
+        ("/expected.bin", plain, False),
+    ]
+    with open(path, "wb") as handle:
+        handle.write(build_chm(entries, reset_frames, stream_builder=lambda payload: (stream, [0])))
+
+
 def cpio_newc(entries):
     """entries: [(name, payload, mode)]. Directories and symlinks carry mode only."""
     out = bytearray()
@@ -1037,6 +1338,11 @@ def main() -> int:
 
     make_msi_v3(os.path.join(out_dir, "msi_v3_streams.msi"))
     make_msi_v4(os.path.join(out_dir, "msi_v4_mini.msi"))
+
+    make_chm(os.path.join(out_dir, "chm_lzx_3files.chm"), reset_frames=2)
+    make_chm(os.path.join(out_dir, "chm_lzx_reset1.chm"), reset_frames=1)
+    make_chm(os.path.join(out_dir, "chm_stored_only.chm"), with_transform=False)
+    make_chm_verbatim(os.path.join(out_dir, "chm_lzx_verbatim.chm"))
 
     print(f"wide corpus written to {out_dir}")
     return 0

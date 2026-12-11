@@ -13,8 +13,9 @@
 ///
 /// Supported: window 2^15..2^21, block types verbatim (1), aligned offset (2) and
 /// uncompressed (3), the R0/R1/R2 repeated-offset cache and the main/length/aligned
-/// Huffman trees. LZX DELTA (wider windows, extra lengths, chunk header) and stream
-/// reset intervals are out of scope.
+/// Huffman trees. Stream reset intervals are handled by the container, which starts a
+/// fresh decoder at every reset point and sets `output_base` accordingly; LZX DELTA
+/// (wider windows, extra lengths, chunk header) is out of scope.
 
 #pragma once
 
@@ -58,7 +59,11 @@ class Decoder {
 
     /// @param window_bits log2 of the window size, 15..21.
     /// @param refill Input source; may be empty when all bytes are fed up front.
-    Decoder(int window_bits, Refill refill);
+    /// @param output_base Offset of this decoder's first output byte inside the
+    ///        container's decoded stream. Non-zero when the container restarts decoding
+    ///        at a reset point (CHM resets every `reset_interval` frames): the E8
+    ///        transform and its frame counter are absolute, not per-segment.
+    Decoder(int window_bits, Refill refill, std::uint64_t output_base = 0);
     ~Decoder();
 
     Decoder(const Decoder &) = delete;

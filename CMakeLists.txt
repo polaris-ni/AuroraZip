@@ -99,6 +99,7 @@ add_library(az_core STATIC
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/cab.cpp
+        src/core/format/chm.cpp
         src/core/format/lzx_decoder.cpp
         src/core/format/deb.cpp
         src/core/format/ar.cpp
@@ -492,6 +493,12 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_msi PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_msi PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/msi")
     add_test(NAME utest_msi COMMAND utest_msi)
+
+    add_executable(utest_chm tests/utest_chm.cpp)
+    target_link_libraries(utest_chm PRIVATE az_core)
+    target_compile_definitions(utest_chm PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_chm PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/chm")
+    add_test(NAME utest_chm COMMAND utest_chm)
 
     # Reverse golden direction: our writer's archives must decode in libarchive
     # and python zipfile (a second independent parser).
