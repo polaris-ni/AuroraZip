@@ -35,26 +35,32 @@ PAX = {
 SPECIALS = {"empty.txt": "", "link-to-alpha": "alpha.txt"}  # str: symlink holds a target name
 
 
-def _reads_pax(exe: str) -> bool:
-    """Probe that a tar can actually read a PAX archive with a long UTF-8 path.
+def _tar_probe_ok(exe: str, utf8_names: bool) -> bool:
+    """Probe that a tar can actually read a PAX archive, optionally with UTF-8 names.
 
     Windows' built-in System32 tar.exe ships an old libarchive whose banner also
     says "libarchive" but which fails on PAX extended headers ("Archive entry has
-    empty or unreadable filename"), so the version banner alone is not enough.
+    empty or unreadable filename") and on non-ASCII member names, so the version
+    banner alone is not enough. Output is matched as bytes: the console code page
+    may not carry the probe name even when extraction succeeds.
     """
     import io
     import os
 
-    probe_name = "pax-probe-" + "f" * 120 + ".txt"
+    members = [("pax-probe-" + "f" * 120 + ".txt", b"probe\n")]
+    if utf8_names:
+        members.append(("\u4e2d\u6587\u6863\u6848.txt", b"probe2\n"))
     fd, path = tempfile.mkstemp(suffix=".tar")
     os.close(fd)
     try:
         with tarfile.open(path, "w", format=tarfile.PAX_FORMAT, encoding="utf-8") as tf:
-            info = tarfile.TarInfo(probe_name)
-            info.size = 6
-            tf.addfile(info, io.BytesIO(b"probe\n"))
-        listing = subprocess.run([exe, "-tf", path], capture_output=True, text=True)
-        return probe_name in (listing.stdout or "")
+            for name, payload in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+        listing = subprocess.run([exe, "-tf", path], capture_output=True)
+        out = listing.stdout or b""
+        return all(name.encode("utf-8") in out for name, _ in members)
     except Exception:
         return False
     finally:
@@ -73,9 +79,10 @@ def find_tar():
     for exe in candidates:
         probe = subprocess.run([exe, "--version"], capture_output=True, text=True)
         banner = (probe.stdout or probe.stderr).strip().splitlines()
-        if "libarchive" in (banner[0] if banner else "") and _reads_pax(exe):
+        # tar_pax.tar carries a non-ASCII member, so the parser must handle both.
+        if "libarchive" in (banner[0] if banner else "") and _tar_probe_ok(exe, utf8_names=True):
             return exe
-    print("SKIP check_tar_interop: PAX-capable bsdtar (libarchive) not found; checked: "
+    print("SKIP check_tar_interop libarchive half: PAX/UTF-8-capable bsdtar not found; checked: "
           + ", ".join(candidates))
     return None
 

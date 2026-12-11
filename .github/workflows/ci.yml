@@ -121,7 +121,7 @@ jobs:
           $exe = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
           if (-not $exe) { throw "OpenCppCoverage.exe not found after choco install" }
           Write-Output "using $exe"
-          & $exe --sources "src/core" `
+          & $exe --sources "src\core" `
                  --excluded_sources "_deps" `
                  --excluded_sources "third_party" `
                  --export_type "cobertura:coverage.xml" `
