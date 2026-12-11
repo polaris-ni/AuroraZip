@@ -156,7 +156,7 @@ if (WIN32)
     target_link_libraries(az_core PRIVATE bcrypt)
 endif ()
 
-add_library(az_pa STATIC src/pa/platform.cpp)
+add_library(az_pa STATIC src/pa/platform.cpp src/pa/vault.cpp)
 target_include_directories(az_pa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(az_pa PUBLIC az_core)
 if (WIN32)
@@ -614,6 +614,10 @@ if (AZ_BUILD_TESTS)
     add_test(NAME utest_exit COMMAND utest_exit)
 
     # Content risk: password strength bands and the risky-entry scan (TASK.md T2.5).
+    add_executable(utest_vault tests/utest_vault.cpp)
+    target_link_libraries(utest_vault PRIVATE az_pa)
+    add_test(NAME utest_vault COMMAND utest_vault)
+
     add_executable(utest_security tests/utest_security.cpp)
     target_link_libraries(utest_security PRIVATE az_core)
     target_compile_definitions(utest_security PRIVATE AZ_SECURITY_DIR="${CMAKE_CURRENT_BINARY_DIR}/security_out")

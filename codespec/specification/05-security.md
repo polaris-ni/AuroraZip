@@ -99,6 +99,17 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 
 `vault.json` 经 DPAPI（`CryptProtectData`，用户域）加密存 `%APPDATA%\AuroraZip\vault`；仅档案名→密码映射，默认关闭；`az::pa` 抽象保证 macOS/Linux（Keychain/libsecret）M3 同接口。
 
+**已落地形态（T2.5 P2，存储层）**：`include/az/pa/vault.h` + `src/pa/vault.cpp`。
+
+- 文件：`default_vault_path()` 返回 `%APPDATA%\AuroraZip\vault.json`（POSIX 回落 `~/.config/aurorazip`，但 `dpapi_protect` 在非 Windows 上仍返回 `EngineNotImplemented`，调用方据此把「记住密码」置灰而不是静默失效）。
+- 外壳：`{"v":1,"data":"<base64>"}`，`data` 是 `dpapi_protect(内层, "AuroraZip.vault.v1")` 的密文——附加熵既做域隔离，也等于库版本：换熵即旧库不可解。
+- 内层：逐行 `base64(档案名) 空格 base64(密码)`；解析时跳过空行与半截记录（前向兼容），非法 base64 或 DPAPI 失败直接报错，不静默清库。
+- 写入：先写 `vault.json.tmp` 再 `rename` 替换（失败时先删旧文件再试一次），避免半截文件把整库读废；目录不存在时创建。
+- API：`set/find/erase/clear/size/path`，同名写入即覆盖；`load()` 在文件缺失时返回成功 + `false`（空库）。
+- 验证：`utest_vault` 覆盖缺失文件、同名覆盖、保存后密文不含明文、重开读回、删除持久化、垃圾文件被拒；全量 ctest 74/74。GUI/CLI 的「记住密码」接线（默认关闭、档案名粒度、解除记忆入口）留待 P2 交互面。
+
+> 说明：文档此处按实现口径把存储路径写成 `vault.json`（早期写的是无扩展名的 `vault`），二者同一个文件。
+
 ## 7 临时文件擦除（FR-SEC-07，P2）
 
 `pa::secure_erase(path)`：覆写随机模式 ×1（SSD 场景文档说明局限，不承诺物理擦除）后删除；加密任务默认开启（`01-zipcore.md` §6）。
