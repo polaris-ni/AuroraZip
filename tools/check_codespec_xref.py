@@ -28,7 +28,11 @@ def main() -> int:
 
     failures = []
     checked = 0
-    for doc in sorted(codespec.rglob("*.md")):
+    docs = sorted(codespec.rglob("*.md"))
+    agents = root / "AGENTS.md"
+    if agents.is_file():
+        docs.insert(0, agents)
+    for doc in docs:
         text = doc.read_text(encoding="utf-8", errors="replace")
         for target in LINK.findall(text):
             if target.startswith(("http://", "https://", "mailto:", "#", "aurora:")):

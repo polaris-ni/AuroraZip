@@ -9,7 +9,7 @@
 AuroraZip：跨平台文件压缩与解压缩软件（Windows 优先，macOS/Linux 同源构建）。GUI / CLI / 资源管理器右键三形态由同一核心引擎 `zipcore` 驱动，行为一致。C++20；GUI 与 CLI 解析基于自研 aurora 框架（静态库外部依赖，位于 `D:\Projects\CLionProjects\aurora`，其内部规范**不约束本仓库结构**，只约束对接方式）。
 
 - 命名空间 `az`（zipcore/azapi）、`azgui`（GUI 层）；引擎零 UI 依赖。
-- 需求基线 = [SPEC.md](SPEC.md)（V1.3，勿改内容与编号）；设计基线 = `codespec/`；两者冲突时以 SPEC.md 需求为准、codespec 设计为准，并走变更流程回填。
+- 需求基线 = [SPEC.md](codespec/SPEC.md)（V1.3，勿改内容与编号）；设计基线 = `codespec/`；两者冲突时以 SPEC.md 需求为准、codespec 设计为准，并走变更流程回填。
 
 ## 2 目录布局
 
@@ -44,7 +44,7 @@ ctest --test-dir build         # 全量测试 + check_* 门禁
 
 | 你要解决的问题 | 读这个 |
 |:---|:---|
-| 需求原文、验收标准、格式矩阵、CLI 规范 | 权威 [SPEC.md](SPEC.md)（§6.1 CLI、§8 验收、附录 A/B） |
+| 需求原文、验收标准、格式矩阵、CLI 规范 | 权威 [SPEC.md](codespec/SPEC.md)（§6.1 CLI、§8 验收、附录 A/B） |
 | 架构决策、分层、交付形态、核心不变量 | 权威 `codespec/DESIGN.md` |
 | 进程/线程模型、层间契约、错误与日志、配置、启动预算 | 权威 `codespec/ARCHITECTURE.md` |
 | 引擎内部：格式注册表、流水线、任务、代码页、工具集 | `codespec/specification/01-zipcore.md` |
