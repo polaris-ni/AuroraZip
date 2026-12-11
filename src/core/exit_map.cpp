@@ -11,6 +11,7 @@ auto exit_for(AzErrorCode code) -> AzExit {
         return AzExit::CommandLine;
     case AzErrorCode::FormatCorruptPartial:
     case AzErrorCode::CryptoWeak:
+    case AzErrorCode::RiskyEntry:
         return AzExit::Warning;
     case AzErrorCode::OutOfMemory:
         return AzExit::OutOfMemory;

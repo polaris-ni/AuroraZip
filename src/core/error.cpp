@@ -45,6 +45,8 @@ auto to_slug(AzErrorCode code) noexcept -> const char * {
         return "out-of-memory";
     case AzErrorCode::CancelledByUser:
         return "cancel-by-user";
+    case AzErrorCode::RiskyEntry:
+        return "risky-entry";
     }
     return "unknown";
 }

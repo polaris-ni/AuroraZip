@@ -48,15 +48,16 @@ const std::vector<Entry> kTable = {
     {az::AzErrorCode::EngineNotImplemented, az::AzExit::Fatal},
     {az::AzErrorCode::OutOfMemory, az::AzExit::OutOfMemory},
     {az::AzErrorCode::CancelledByUser, az::AzExit::Cancelled},
+    {az::AzErrorCode::RiskyEntry, az::AzExit::Warning},
 };
 
 void test_every_code_is_classified() {
-    expect(kTable.size() == 19, "the table covers every AzErrorCode");
+    expect(kTable.size() == 20, "the table covers every AzErrorCode");
     for (const auto &entry : kTable) {
         expect(az::exit_for(entry.code) == entry.expected, "every error code maps to its declared exit class");
     }
     const int first = static_cast<int>(az::AzErrorCode::Unknown);
-    const int last = static_cast<int>(az::AzErrorCode::CancelledByUser);
+    const int last = static_cast<int>(az::AzErrorCode::RiskyEntry);
     for (int code = first; code <= last; ++code) {
         bool seen = false;
         for (const auto &entry : kTable) {

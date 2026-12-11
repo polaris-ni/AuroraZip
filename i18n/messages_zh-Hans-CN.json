@@ -319,6 +319,25 @@
     "ui.prompt.keep_newer": "保留较新的文件",
     "ui.prompt.replace_existing": "覆盖现有文件",
     "ui.prompt.skip_existing": "保留现有文件（跳过此条目）",
-    "ui.prompt.rename_both": "重命名以两者都保留"
+    "ui.prompt.rename_both": "重命名以两者都保留",
+    "ui.security.level_very_weak": "很弱",
+    "ui.security.level_weak": "弱",
+    "ui.security.level_fair": "一般",
+    "ui.security.level_strong": "较强",
+    "ui.security.level_very_strong": "很强",
+    "ui.security.strength": "强度：{level} —— 建议 12 位以上并混合大小写与符号。",
+    "ui.security.strength_empty": "建议 12 位以上并混合大小写与符号。",
+    "ui.risk.title": "可执行内容",
+    "ui.risk.body": "{count} 个条目被打开时会执行代码。只要不打开它们，解压本身是安全的。",
+    "ui.risk.more": "还有 {count} 个",
+    "ui.risk.extract_anyway": "继续解压",
+    "ui.risk.exclude": "排除这些条目",
+    "ui.risk.cancel": "取消",
+    "ui.settings.risk_warn": "可执行内容告警",
+    "ui.settings.risk_warn_hint": "解压前扫描条目表，列出打开后会执行代码的条目（FR-SEC-08）。",
+    "ui.settings.risk_extra": "额外告警扩展名",
+    "ui.settings.risk_extra_hint": "在内置清单上追加，逗号分隔，例如 xyz, foo。",
+    "ui.settings.risk_allowed": "不告警的扩展名",
+    "ui.settings.risk_allowed_hint": "从清单中移除，逗号分隔，例如 lnk。"
   }
 }

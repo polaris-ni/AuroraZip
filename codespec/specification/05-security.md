@@ -33,7 +33,14 @@
 
 ## 2 KDF 与内存参数
 
-口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。zip 侧已落地：PBKDF2-HMAC-SHA1 固定 1000 轮、输出 2×key + 2 字节（AES-256 即 66），长口令先按 RFC 2104 哈希再入 KDF；7z 侧已落地：SHA-256 单次迭代（默认 cycles=19，`0x3F` 为 raw key，>24 轮拒绝），口令按 7-Zip 口径转 UTF-16LE 后入摘要，不额外拷贝明文口令。强度指示（FR-SEC-04，P1）：熵估算器（字符集广度×长度−字典词惩罚）五级显示，纯 UI 层，不入引擎。
+口令→密钥：7z SHA-256 迭代（默认轮数同 SDK），zip AE 系 PBKDF2；KDF 在工作线程执行避免 UI 卡顿（回投后写 `State`）。zip 侧已落地：PBKDF2-HMAC-SHA1 固定 1000 轮、输出 2×key + 2 字节（AES-256 即 66），长口令先按 RFC 2104 哈希再入 KDF；7z 侧已落地：SHA-256 单次迭代（默认 cycles=19，`0x3F` 为 raw key，>24 轮拒绝），口令按 7-Zip 口径转 UTF-16LE 后入摘要，不额外拷贝明文口令。
+
+**密码强度指示（FR-SEC-04，P1，已落地）**：`include/az/security/strength.h` + `src/core/security/strength.cpp` 提供 `assess(std::string_view) -> StrengthReport{level, score, length}`，纯计算、无状态，GUI 每帧按输入现值调用（不入 JobSpec，不进引擎任务）。
+
+- 计分（0..100，clamp）：`min(56, 码点数×4) + min(30, (字符类数−1)×10) + 字符离散度×14 − 8×同字符≥3 连串 − 10×顺序≥4 串 − 35×内置弱口令命中`；字符类 = 小写/大写/数字/符号四类。
+- 分档：`Empty`（空串）/ `VeryWeak`（<28）/ `Weak`（≥28）/ `Fair`（≥54）/ `Strong`（≥74）/ `VeryStrong`（≥90 且码点数 ≥12 且非内置弱口令）；码点数 <8 时最高只判 `Weak`。
+- 内置弱口令 18 条（password、passwd、123456、qwerty、admin、letmein、welcome 等常见基线），命中即扣 35 分并封顶 `Weak`。
+- 显示：向导加密页与反向密码提示框各一条 4 段强度条（3 dp 高、`expand` 均分），VeryWeak/Weak 用 `danger`、Fair 用 `warn`、Strong/VeryStrong 用 `good`；档位文案走 i18n（`ui.security.level_*` + `ui.security.strength`），未输入时显示 `ui.security.strength_empty`。
 
 ## 3 路径穿越防护（FR-SEC-03 / I-5）
 
@@ -77,6 +84,16 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 ## 5 内容风险提示（FR-SEC-08）
 
 可执行/脚本扩展名清单（exe/dll/js/vbs/ps1/bat/cmd/msi/scf…）内置 + 用户可配；解压前扫描条目表产生 `Warning(risky-entry)` 列表，GUI 汇总对话框「继续/排除这些条目」。
+
+**已落地形态（TASK.md T2.5 P1）**：`include/az/security/risky.h` + `src/core/security/risky.cpp`。
+
+- 内置清单 `builtin_risky_extensions()`：可执行体（exe/com/scr/pif/dll/ocx/cpl/drv/sys/efi/xll）、安装包（msi/msp/mst/msu/appx/msix/appxbundle/msixbundle）、脚本（bat/cmd/ps1/psm1/psd1/vbs/vbe/js/jse/wsf/wsh/hta/htc/sh/bash/zsh/py/pyw/pl/rb/jar/class）、快捷方式与注册表（lnk/url/reg/scf/inf/application/appref-ms/gadget）、宏文档（docm/xlsm/pptm/xlam/dotm/xltm/potm）。
+- 判定：`extension_of()` 按 Windows 语义剥离目录、ADS 冒号后缀与尾部点/空格后取扩展名并小写（`evil.exe.`、`evil.exe   `、`evil.exe:hidden` 均判 exe，`.gitignore` 不算扩展名）；`is_risky(path, policy)` / `flagged(paths, policy)`。`RiskyPolicy{warn, skip, extra, allowed}`：`warn=false` 整体关闭扫描，`extra` 追加自定义扩展名，`allowed` 覆盖内置项（豁免优先）；`parse_extension_list()` 吃逗号/分号/空白分隔的 `exe`、`.exe`、`*.EXE` 形式并去重。
+- 引擎：`extract::Options::risky`（空则只告警不筛）；扫描在 `select_positions` 之后、`Extractor` 构造之前，命中条目逐条发 `Warning`（code `RiskyEntry`，slug `risky-entry`，退出码 1），`policy.skip` 时把这些 position 剔除并累计 `Report::risky_skipped`；`Report::risky` 回填命中名。**内核从不自行拦截**——是否跳过由调用方通过 `skip` 决定。
+- CLI：`run_extract` 内建默认策略（`warn=true`、`skip=false`），逐条 `warning: risky entry ...` 到 stderr，脚本态要排除请用已存在的 `--exclude`（不新增选项，避免 CLI 语法与 JobSpec 变更）。
+- GUI：工具栏 Extract 走 `request_extract()`，先按设置扫描条目表，命中则弹「Executable content」确认层（标题 + 压缩包名 + 命中条数说明 + 最多 6 行命中清单 + 其余折「还有 N 个」+ Cancel / Exclude these entries / Continue）。`Exclude these entries` 把命中名写进 `JobSpec::exclude_patterns` 后提交（条目名不含通配符时即精确匹配；含 `* ? [` 的条目名语义不等价，属已知边界），`Continue` 原样提交。
+- 设置：Advanced 页三行——`security.risk_warn`（开关，默认开）、`security.risk_extra`、`security.risk_allowed`（逗号分隔文本，即改即存）。
+- 验证：`utest_security` 覆盖强度分档单调性/弱口令封顶、`extension_of` 边界形态、`RiskyPolicy` 的 extra/allowed/warn 关闭与去重、解压告警两条事件 + `Report::risky.size()==2` 且仍解压 3 条、`skip=true` 时 `extracted==1`/`risky_skipped==2` 且 exe 未落盘；CLI 实测含 `setup.exe`/`tool/run.bat` 的 zip 出两行 warning 且 exit 0；GUI 实机截图验收向导强度条与风险确认层。
 
 ## 6 密码管理器（FR-SEC-06，P2）
 

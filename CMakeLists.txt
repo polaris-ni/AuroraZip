@@ -74,6 +74,8 @@ add_library(az_core STATIC
         src/core/engine.cpp
         src/core/crypto/password.cpp
         src/core/crypto/cipher.cpp
+        src/core/security/strength.cpp
+        src/core/security/risky.cpp
         src/core/codec/codec.cpp
         src/core/codec/backend_thirdparty.cpp
         src/core/codec/backend_lzma.cpp
@@ -610,6 +612,12 @@ if (AZ_BUILD_TESTS)
     add_executable(utest_exit tests/utest_exit.cpp)
     target_link_libraries(utest_exit PRIVATE az_core)
     add_test(NAME utest_exit COMMAND utest_exit)
+
+    # Content risk: password strength bands and the risky-entry scan (TASK.md T2.5).
+    add_executable(utest_security tests/utest_security.cpp)
+    target_link_libraries(utest_security PRIVATE az_core)
+    target_compile_definitions(utest_security PRIVATE AZ_SECURITY_DIR="${CMAKE_CURRENT_BINARY_DIR}/security_out")
+    add_test(NAME utest_security COMMAND utest_security)
 
     # JobSpec v1 freeze: schema, canonical writer and strict reader share one key set.
     if (AZ_PYTHON)

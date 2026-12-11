@@ -41,6 +41,7 @@
 #include "az/format/archive.h"
 #include "az/format/format.h"
 #include "az/interact.h"
+#include "az/security/risky.h"
 
 namespace az::extract {
 
@@ -158,6 +159,14 @@ struct Options {
     /// the filter runs before layout planning, so a one-entry selection behaves like a
     /// one-entry archive.
     std::vector<std::string> selection;
+
+    /// @brief Risky-entry scan for this run (FR-SEC-08, 05 §5); null = no scan.
+    ///
+    /// The engine only reports: it emits one `Warning` with `AzErrorCode::RiskyEntry`
+    /// per flagged entry and lists them in `Report::risky`. Whether the run then
+    /// continues or drops those entries is the policy's own `skip` flag, set by the
+    /// host after the user answers the pre-extract dialog.
+    const security::RiskyPolicy *risky = nullptr;
 };
 
 /// @brief A whole extraction request.
@@ -188,6 +197,8 @@ struct Report {
     std::uint64_t bytes_written = 0;        ///< plaintext bytes flushed to disk
     std::vector<Failure> failures;          ///< per-entry errors, empty when clean
     bool cancelled = false;                 ///< the control asked to stop and was obeyed
+    std::vector<std::string> risky;         ///< entries flagged by the risky-entry scan
+    std::uint64_t risky_skipped = 0;        ///< flagged entries dropped by `RiskyPolicy::skip`
     unsigned name_codepage = 65001;         ///< code page the names were decoded from
     double name_confidence = 1.0;           ///< detection confidence, 0..1
     bool name_ambiguous = false;            ///< confidence < 0.85: the UI should offer a choice

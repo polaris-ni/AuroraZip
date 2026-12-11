@@ -22,6 +22,7 @@
 #include "az/engine.h"
 #include "az/exit_map.h"
 #include "az/extract.h"
+#include "az/security/risky.h"
 #include "az/format/format.h"
 #include "az/fs/enumerate.h"
 #include "az/io/archive.h"
@@ -477,16 +478,28 @@ auto run_extract(const JobSpec &job, const task::Hooks &hooks, AzExit &exit_out)
         }
         request.options.codepage = parsed;
     }
+    // FR-SEC-08: every extract run scans for entries that would run code when opened.
+    // The CLI cannot ask, so flagged entries are named on stderr and still extracted —
+    // the documented script path to drop them is `--exclude` (02 §5, 05 §5).
+    security::RiskyPolicy risky_policy;
+    request.options.risky = &risky_policy;
     auto report = extract::run(request);
     if (!report) {
         exit_out = exit_for(report.error());
         return Result<void>::failure(report.error());
     }
     const auto &value = report.value();
+    for (const auto &entry : value.risky) {
+        std::fprintf(stderr, "warning: risky entry \"%s\" would run code when opened%s\n", entry.c_str(),
+                     risky_policy.skip ? " (skipped)" : "");
+    }
     std::printf("extracted %llu entries to %s (skipped=%llu renamed=%llu failed=%llu)\n",
                 static_cast<unsigned long long>(value.extracted), value.root.c_str(),
                 static_cast<unsigned long long>(value.skipped), static_cast<unsigned long long>(value.renamed),
                 static_cast<unsigned long long>(value.failed));
+    if (value.risky_skipped != 0) {
+        std::printf("risky entries skipped: %llu\n", static_cast<unsigned long long>(value.risky_skipped));
+    }
     if (value.cancelled) {
         exit_out = AzExit::Cancelled;
     } else {

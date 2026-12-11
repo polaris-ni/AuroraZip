@@ -80,6 +80,11 @@ struct AppSettings {
   std::string temp_dir;          ///< empty = system temp
   CompleteAction complete = CompleteAction::None;
   bool telemetry = false;
+
+  // Security (T2.5, FR-SEC-04/08; 05 §2/§5)
+  bool risk_warn = true;         ///< scan entries for executable payloads before extracting
+  std::string risk_extra;        ///< extra risky extensions, e.g. "xyz, foo"
+  std::string risk_allowed;      ///< exemptions from the builtin risky list, e.g. "lnk"
 };
 
 /// @brief Clamp every enum/integer to its supported range.

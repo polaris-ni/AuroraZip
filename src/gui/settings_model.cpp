@@ -109,6 +109,9 @@ auto settings_to_map(const AppSettings &value)
   map["advanced.temp_dir"] = s.temp_dir;
   map["advanced.complete"] = std::to_string(static_cast<int>(s.complete));
   map["advanced.telemetry"] = bool_text(s.telemetry);
+  map["security.risk_warn"] = bool_text(s.risk_warn);
+  map["security.risk_extra"] = s.risk_extra;
+  map["security.risk_allowed"] = s.risk_allowed;
   return map;
 }
 
@@ -145,6 +148,9 @@ auto settings_from_map(const std::unordered_map<std::string, std::string> &map,
   value.complete = static_cast<CompleteAction>(read_int(
       map, "advanced.complete", static_cast<int>(value.complete)));
   value.telemetry = read_bool(map, "advanced.telemetry", value.telemetry);
+  value.risk_warn = read_bool(map, "security.risk_warn", value.risk_warn);
+  value.risk_extra = read_string(map, "security.risk_extra", value.risk_extra);
+  value.risk_allowed = read_string(map, "security.risk_allowed", value.risk_allowed);
   return sanitize_settings(value);
 }
 

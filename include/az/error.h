@@ -32,6 +32,7 @@ enum class AzErrorCode : int {
     EngineNotImplemented,    ///< skeleton stage: capability not built yet
     OutOfMemory,             ///< dict x threads over allocation (exit 8)
     CancelledByUser,         ///< user cancel (exit 255)
+    RiskyEntry,              ///< entry would run code when opened (FR-SEC-08 warning, exit 1)
 };
 
 /// @brief Stable slug for an error code (used in logs, events and JSON).

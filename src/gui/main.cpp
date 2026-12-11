@@ -49,6 +49,8 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/io/path.h"
 #include "az/jobspec.h"
 #include "az/pa/platform.h"
+#include "az/security/risky.h"
+#include "az/security/strength.h"
 #include "az/version.h"
 #include "gui/archive_io.h"
 #include "gui/entry_index.h"
@@ -636,7 +638,21 @@ struct SettingsState {
   au::State<std::string> temp_dir{std::string{}};
   au::State<int> complete{0};
   au::State<bool> telemetry{false};
+  au::State<bool> risk_warn{true};
+  au::State<std::string> risk_extra{std::string{}};
+  au::State<std::string> risk_allowed{std::string{}};
   bool loaded = false;
+};
+
+/// @brief Risky-entry gate shown before an extraction starts (T2.5, FR-SEC-08).
+struct RiskyGateState {
+  au::Dialog *dialog = nullptr;
+  bool open = false;
+  /// @brief Flagged entry names, already de-duplicated by the scan.
+  std::vector<std::string> flagged;
+  /// @brief Job waiting for the answer; `exclude_patterns` is filled in on "exclude".
+  az::JobSpec pending;
+  std::string archive;
 };
 
 /// @brief 详情面板预览：控件句柄留在树上，异步回填只改内容与可见标志。
@@ -717,6 +733,8 @@ struct AppState {
   ErrorReportState report;
   /// @brief 设置中心（T5.9）。
   SettingsState settings_ui;
+  /// @brief 解压前的风险条目确认层（T2.5，FR-SEC-08）。
+  RiskyGateState risky;
   /// @brief 已加载的用户设置；UI 控件的持久化副本。
   AppSettings settings;
   /// @brief 设置存储（Preferences）；启动时构造一次，每次改动立即 flush。
@@ -1024,6 +1042,19 @@ void load_settings(AppState &state);
 /// @brief Copy every UI state back into `state.settings`, clamp, and flush.
 /// @param state Root state.
 void persist_settings(AppState &state);
+
+/// @brief 密码强度指示（4 段条 + 提示；定义在反向交互对话框之前）。
+/// @param state Root state（明暗档取色）。
+/// @param value 当前密码文本（响应式）。
+/// @return 强度条 + 提示行的列节点。
+[[nodiscard]] auto strength_meter(AppState &state,
+                                  au::ReadOnlyState<std::string> value)
+    -> au::Node;
+
+/// @brief 提交解压前先做风险条目扫描（FR-SEC-08；定义在密码强度条之后）。
+/// @param state Root state。
+/// @param job 已编译的解压任务。
+void request_extract(AppState &state, az::JobSpec job);
 
 /// @brief Show the settings dialog with freshly loaded control states.
 /// @param state Root state.
@@ -2111,7 +2142,6 @@ private:
 /// @brief 构建向导第 3 步：加密格式与密码。
 [[nodiscard]] auto build_wizard_page_encrypt(WizardState &wizard,
                                              AppState &state) -> au::Node {
-  (void)state;
   // ZipCrypto 只是品牌名不进词表；其余档位走词条（AI-018）。
   auto format = au::SegmentedControl(
       std::vector<std::string>{tr_text(az::msg::ui::wizard::crypto_aes()),
@@ -2174,7 +2204,10 @@ private:
   auto column =
       au::Column({wizard_row(az::msg::ui::wizard::field_format(),
                              au::Node{std::move(format)}),
-                  au::Node{std::move(form)}, au::Node{std::move(zip_note)},
+                  au::Node{std::move(form)},
+                  // FR-SEC-04：强度指示只给建议，不阻断「下一步」。
+                  strength_meter(state, wizard.password),
+                  au::Node{std::move(zip_note)},
                   au::Node{std::move(note)}});
   column.set_gap(10.0F);
   column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
@@ -2514,7 +2547,7 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
             job.post_action = "none";
             break;
         }
-        submit(job, state);
+        request_extract(state, std::move(job));
       },
       true);
   auto add = action_button(
@@ -4307,6 +4340,279 @@ class EntryList : public au::LazyList {
   return au::Node{std::move(panel)};
 }
 
+/// @brief 密码强度分档的本地化名称（UI_DESIGN #wizard 第 3 页）。
+/// @param level 档位。
+/// @return 当前区域下的档位词；Empty 返回空串。
+[[nodiscard]] auto strength_level_text(az::security::Strength level) -> std::string {
+  switch (level) {
+  case az::security::Strength::VeryWeak:
+    return tr_text(az::msg::ui::security::level_very_weak());
+  case az::security::Strength::Weak:
+    return tr_text(az::msg::ui::security::level_weak());
+  case az::security::Strength::Fair:
+    return tr_text(az::msg::ui::security::level_fair());
+  case az::security::Strength::Strong:
+    return tr_text(az::msg::ui::security::level_strong());
+  case az::security::Strength::VeryStrong:
+    return tr_text(az::msg::ui::security::level_very_strong());
+  case az::security::Strength::Empty:
+    break;
+  }
+  return {};
+}
+
+/// @brief 强度条 4 段的填充数与颜色（UI_DESIGN `.str` 三色档）。
+struct StrengthPaint {
+  int filled = 0;
+  au::Color color;
+};
+
+/// @brief 档位 → 填充段数与颜色。
+/// @param level 档位。
+/// @param danger 危险色（`error` 角色）。
+/// @param warn 警示色（扩展令牌）。
+/// @param good 成功色（扩展令牌）。
+/// @return 填充段数（0..4）与填充色。
+[[nodiscard]] auto strength_paint(az::security::Strength level, const au::Color &danger,
+                                  const au::Color &warn, const au::Color &good)
+    -> StrengthPaint {
+  switch (level) {
+  case az::security::Strength::VeryWeak:
+    return {1, danger};
+  case az::security::Strength::Weak:
+    return {2, danger};
+  case az::security::Strength::Fair:
+    return {3, warn};
+  case az::security::Strength::Strong:
+    return {3, good};
+  case az::security::Strength::VeryStrong:
+    return {4, good};
+  case az::security::Strength::Empty:
+    break;
+  }
+  return {0, danger};
+}
+
+/// @brief 密码强度指示（4 段 3dp 条 + 一行提示），随输入实时重算。
+///
+/// 判定在 GUI 侧完成（`az::security::assess` 是纯函数，不进引擎，也不改变密码生命周期）；
+/// 提示文案与条色只表达建议，不阻断提交（FR-SEC-04 只要求「指示分级准确」）。
+/// @param state Root state（明暗档取色）。
+/// @param value 当前密码文本（响应式）。
+/// @return 强度条 + 提示行的列节点。
+[[nodiscard]] auto strength_meter(AppState &state,
+                                  au::ReadOnlyState<std::string> value)
+    -> au::Node {
+  const auto roles = design_theme(state.scheme.get()).roles;
+  const bool dark = state.scheme.get() == au::ColorScheme::Dark;
+  const au::Color danger = roles.error;
+  const au::Color warn = dark ? au::Color{251, 191, 36} : au::Color{217, 119, 6};
+  const au::Color good = dark ? au::Color{74, 222, 128} : au::Color{22, 163, 74};
+  const au::Color track = roles.surface_container_highest;
+
+  constexpr std::array<az::security::Strength, 6> kBands = {
+      az::security::Strength::Empty,   az::security::Strength::VeryWeak,
+      az::security::Strength::Weak,    az::security::Strength::Fair,
+      az::security::Strength::Strong,  az::security::Strength::VeryStrong};
+  std::vector<au::Node> variants;
+  variants.reserve(kBands.size());
+  for (const auto band : kBands) {
+    const StrengthPaint paint = strength_paint(band, danger, warn, good);
+    std::vector<au::Node> bars;
+    bars.reserve(4);
+    for (int i = 0; i < 4; ++i) {
+      au::Row bar({});
+      bar.set_modifier(au::Modifier{}
+                           .expand()
+                           .height(3.0F)
+                           .background(i < paint.filled ? paint.color : track, 2.0F));
+      bars.push_back(au::Node{std::move(bar)});
+    }
+    au::Row row(std::move(bars));
+    row.set_gap(4.0F);
+    row.set_modifier(au::Modifier{}.height(3.0F));
+    variants.push_back(au::Show(
+        au::computed([value, band] {
+          return az::security::assess(value.get()).level == band;
+        }),
+        au::Node{std::move(row)}));
+  }
+  au::Row meter(std::move(variants));
+  meter.set_gap(4.0F);
+  meter.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+
+  auto hint = au::Text(au::TextProps().set_font_size(11.0F));
+  hint.set_color(variant_color(state));
+  hint.set_content(au::computed([value]() -> au::LocalizedString {
+    const auto report = az::security::assess(value.get());
+    if (report.level == az::security::Strength::Empty) {
+      return az::msg::ui::security::strength_empty();
+    }
+    return az::msg::ui::security::strength(strength_level_text(report.level));
+  }));
+
+  auto column = au::Column({au::Node{std::move(meter)}, au::Node{std::move(hint)}});
+  column.set_gap(2.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  return au::Node{std::move(column)};
+}
+
+/// @brief 风险条目确认层内容（定义在密码强度条之后）。
+/// @param state Root state。
+/// @return 面板节点。
+[[nodiscard]] auto build_risky_gate(AppState &state) -> au::Node;
+
+/// @brief 关闭风险条目确认层（不启动任务）。
+/// @param state Root state。
+void close_risky_gate(AppState &state) {
+  auto &gate = state.risky;
+  gate.open = false;
+  gate.flagged.clear();
+  gate.pending = az::JobSpec{};
+  gate.archive.clear();
+  if (auto *dialog = gate.dialog; dialog != nullptr) {
+    dialog->close();
+  }
+}
+
+/// @brief 打开风险条目确认层（FR-SEC-08，05 §5）。
+/// @param state Root state。
+/// @param job 待提交的解压任务。
+/// @param flagged 命中清单（已去重）。
+void open_risky_gate(AppState &state, az::JobSpec job,
+                     std::vector<std::string> flagged) {
+  auto &gate = state.risky;
+  gate.open = true;
+  gate.pending = std::move(job);
+  gate.archive = path_name(gate.pending.archive);
+  gate.flagged = std::move(flagged);
+  if (auto *dialog = gate.dialog; dialog != nullptr) {
+    dialog->set_content(build_risky_gate(state));
+    dialog->show();
+  }
+}
+
+/// @brief 风险条目确认层的内容：标题 + 说明 + 命中列表 + 三选一动作。
+/// @param state Root state。
+/// @return 面板节点。
+[[nodiscard]] auto build_risky_gate(AppState &state) -> au::Node {
+  auto &gate = state.risky;
+  auto title = au::Text(au::TextProps()
+                            .set_content(az::msg::ui::risk::title())
+                            .set_font_size(15.0F));
+  title.set_font_weight(au::FontWeight::Medium);
+  auto heading = au::Text(au::TextProps()
+                              .set_content(au::LocalizedString{gate.archive})
+                              .set_font_size(12.0F));
+  heading.set_color(variant_color(state));
+
+  auto body = au::Text(au::TextProps()
+                           .set_content(az::msg::ui::risk::body(
+                               static_cast<std::int64_t>(gate.flagged.size())))
+                           .set_font_size(12.0F)
+                           .set_soft_wrap(true));
+  body.set_color(variant_color(state));
+
+  // 命中清单：最多 6 行，其余折成「还有 N 个」（UI_DESIGN #s-errors 告警行形态）。
+  constexpr std::size_t kMaxRows = 6;
+  const std::size_t shown = std::min(gate.flagged.size(), kMaxRows);
+  std::vector<au::Node> rows;
+  rows.reserve(shown + 1);
+  for (std::size_t i = 0; i < shown; ++i) {
+    auto name = au::Text(au::TextProps()
+                             .set_content(au::LocalizedString{gate.flagged[i]})
+                             .set_font_size(12.0F)
+                             .set_max_lines(1)
+                             .set_overflow(au::TextOverflow::Ellipsis));
+    name.set_color(warning_color(state));
+    rows.push_back(au::Node{std::move(name)});
+  }
+  if (gate.flagged.size() > shown) {
+    auto more = au::Text(au::TextProps()
+                             .set_content(az::msg::ui::risk::more(
+                                 static_cast<std::int64_t>(gate.flagged.size() - shown)))
+                             .set_font_size(11.0F));
+    more.set_color(variant_color(state));
+    rows.push_back(au::Node{std::move(more)});
+  }
+  auto list = au::Column(std::move(rows));
+  list.set_gap(4.0F);
+  list.set_main_axis_size(au::MainAxisSize::Min);
+  list.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+
+  auto cancel = text_button(az::msg::ui::risk::cancel());
+  cancel.set_on_click([&state] { close_risky_gate(state); });
+  auto exclude = action_button(
+      state, "trash", az::msg::ui::risk::exclude(), ActionButton::Tone::Tonal,
+      [&state] {
+        auto &gate = state.risky;
+        az::JobSpec job = std::move(gate.pending);
+        // 引擎侧的支持面是排除模式：条目名不含通配符时即精确匹配。
+        for (const auto &name : gate.flagged) {
+          job.exclude_patterns.push_back(name);
+        }
+        close_risky_gate(state);
+        submit(job, state);
+      });
+  auto go = action_button(
+      state, "archive_extract", az::msg::ui::risk::extract_anyway(),
+      ActionButton::Tone::Primary, [&state] {
+        auto &gate = state.risky;
+        az::JobSpec job = std::move(gate.pending);
+        close_risky_gate(state);
+        submit(job, state);
+      });
+
+  auto footer = au::Row({au::Node{std::move(cancel)}, au::Node{au::Spacer()},
+                         std::move(exclude), std::move(go)});
+  footer.set_gap(8.0F);
+  footer.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  footer.set_main_axis_size(au::MainAxisSize::Max);
+
+  auto column = au::Column({au::Node{std::move(title)}, au::Node{std::move(heading)},
+                            au::Node{std::move(body)}, au::Node{std::move(list)},
+                            au::Node{std::move(footer)}});
+  column.set_gap(10.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  // 定宽 + 随可见行数收紧高度：Modifier 必须落在内容根上（ThemedPanel 不消费尺寸修饰）。
+  const float rows_height = 24.0F * static_cast<float>(shown) +
+                            (gate.flagged.size() > shown ? 22.0F : 0.0F);
+  column.set_modifier(au::Modifier{}
+                          .width(460.0F)
+                          .height(210.0F + rows_height)
+                          .padding(au::EdgeInsets{
+                              .left = 20.0F, .top = 18.0F, .right = 20.0F, .bottom = 16.0F}));
+  ThemedPanel panel(au::Node{std::move(column)}, ThemedPanel::Role::Surface, 14.0F);
+  return au::Node{std::move(panel)};
+}
+
+/// @brief 提交一次解压：先按设置扫描风险条目，命中时先问再跑（FR-SEC-08）。
+/// @param state Root state。
+/// @param job 已编译的解压任务。
+void request_extract(AppState &state, az::JobSpec job) {
+  az::security::RiskyPolicy policy;
+  policy.warn = state.settings.risk_warn;
+  policy.extra = az::security::parse_extension_list(state.settings.risk_extra);
+  policy.allowed = az::security::parse_extension_list(state.settings.risk_allowed);
+  if (state.entries != nullptr) {
+    std::vector<std::string> paths;
+    paths.reserve(state.entries->size());
+    for (const auto &entry : *state.entries) {
+      if (!entry.directory) {
+        paths.push_back(entry.name);
+      }
+    }
+    auto hits = az::security::flagged(paths, policy);
+    if (!hits.empty()) {
+      open_risky_gate(state, std::move(job), std::move(hits));
+      return;
+    }
+  }
+  submit(job, state);
+}
+
 /// @brief Reverse-prompt actions (implemented below the dialog builder).
 void submit_prompt_password(AppState &state);
 void submit_prompt_overwrite(AppState &state);
@@ -4367,6 +4673,7 @@ void close_prompt_dialog(AppState &state);
                               }))
                               .set_font_size(11.0F));
     children.push_back(au::Node{std::move(password_node)});
+    children.push_back(strength_meter(state, prompt.password));
     children.push_back(au::Node{std::move(remember_row)});
     children.push_back(au::Node{std::move(security)});
     children.push_back(au::Node{std::move(error)});
@@ -4993,6 +5300,9 @@ void load_settings(AppState &state) {
   ui.temp_dir.set(state.settings.temp_dir);
   ui.complete.set(static_cast<int>(state.settings.complete));
   ui.telemetry.set(state.settings.telemetry);
+  ui.risk_warn.set(state.settings.risk_warn);
+  ui.risk_extra.set(state.settings.risk_extra);
+  ui.risk_allowed.set(state.settings.risk_allowed);
 }
 
 /// @brief Write UI states back into `state.settings`, clamp, and flush.
@@ -5023,6 +5333,9 @@ void persist_settings(AppState &state) {
   value.temp_dir = ui.temp_dir.get();
   value.complete = static_cast<azgui::CompleteAction>(ui.complete.get());
   value.telemetry = ui.telemetry.get();
+  value.risk_warn = ui.risk_warn.get();
+  value.risk_extra = ui.risk_extra.get();
+  value.risk_allowed = ui.risk_allowed.get();
   state.settings = azgui::sanitize_settings(value);
   apply_theme_mode(state);
   // 匿名使用统计实时跟随 `advanced.telemetry` 开关（T7.4，FR-DEP-06），
@@ -5499,6 +5812,36 @@ auto build_settings(AppState &state) -> au::Node {
            az::msg::ui::settings::telemetry_hint(),
            setting_switch(state, ui.telemetry)),
        settings_row(
+           az::msg::ui::settings::risk_warn(),
+           az::msg::ui::settings::risk_warn_hint(),
+           setting_switch(state, ui.risk_warn)),
+       settings_row(
+           az::msg::ui::settings::risk_extra(),
+           az::msg::ui::settings::risk_extra_hint(),
+           [&ui, &state]() -> au::Node {
+             auto input =
+                 au::TextInput(au::TextInputProps().set_value(ui.risk_extra.get()));
+             input.set_on_changed([&ui, &state](const std::string &text) {
+               ui.risk_extra.set(text);
+               persist_settings(state);
+             });
+             input.set_modifier(au::Modifier{}.width(232.0F).height(30.0F));
+             return au::Node{std::move(input)};
+           }()),
+       settings_row(
+           az::msg::ui::settings::risk_allowed(),
+           az::msg::ui::settings::risk_allowed_hint(),
+           [&ui, &state]() -> au::Node {
+             auto input = au::TextInput(
+                 au::TextInputProps().set_value(ui.risk_allowed.get()));
+             input.set_on_changed([&ui, &state](const std::string &text) {
+               ui.risk_allowed.set(text);
+               persist_settings(state);
+             });
+             input.set_modifier(au::Modifier{}.width(232.0F).height(30.0F));
+             return au::Node{std::move(input)};
+           }()),
+       settings_row(
            az::msg::ui::settings::clear_recent(),
            az::msg::ui::settings::clear_recent_hint(),
            [&state] {
@@ -5585,6 +5928,9 @@ void refresh_localized_dialogs(AppState &state) {
   }
   if (auto *dialog = state.tasks.dialog; dialog != nullptr && dialog->is_open()) {
     dialog->set_content(build_task_center(state));
+  }
+  if (auto *dialog = state.risky.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_risky_gate(state));
   }
 }
 
@@ -5731,6 +6077,11 @@ void refresh_prompts(AppState &state) {
   state.settings_ui.dialog = settings_dialog.get();
   settings_dialog->set_content(au::Node{au::Text(std::string{})});
   (void)host->add_overlay(au::Node{settings_dialog});
+  auto risky_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.risky.dialog = risky_dialog.get();
+  risky_dialog->set_content(au::Node{au::Text(std::string{})});
+  (void)host->add_overlay(au::Node{risky_dialog});
   au::NotificationCenter::set_on_notification_activated(
       [&state](std::string tag) {
         constexpr const char *prefix = "aztask/";

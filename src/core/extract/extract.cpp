@@ -955,8 +955,39 @@ auto run(const Request &request) -> Result<Report> {
     }
     const std::vector<EntryInfo> listed_entries = std::move(listed.value());
     auto positions = select_positions(listed_entries, request.options.selection);
+    // FR-SEC-08 (05 §5): flag entries whose extension makes an accidental open run code.
+    // The scan is advisory — one Warning per entry — and only `RiskyPolicy::skip`, which
+    // the host sets after the pre-extract dialog, actually drops them from the run.
+    std::vector<std::string> risky;
+    std::uint64_t risky_skipped = 0;
+    if (request.options.risky != nullptr) {
+        const security::RiskyPolicy &policy = *request.options.risky;
+        std::vector<std::size_t> kept;
+        kept.reserve(positions.size());
+        for (const std::size_t position : positions) {
+            const EntryInfo &entry = listed_entries[position];
+            if (entry.kind == EntryKind::File && security::is_risky(entry.path, policy)) {
+                if (std::find(risky.begin(), risky.end(), entry.path) == risky.end()) {
+                    risky.push_back(entry.path);
+                    emit(request.events, AzEventKind::Warning, request.task_id, 0.0, 0.0, entry.path,
+                         AzErrorCode::RiskyEntry,
+                         "this entry would run code when opened; extract it only from a source you trust");
+                }
+                if (policy.skip) {
+                    ++risky_skipped;
+                    continue;
+                }
+            }
+            kept.push_back(position);
+        }
+        positions = std::move(kept);
+    }
     Extractor extractor(reader, resolved, listed_entries, std::move(positions), password);
     auto result = extractor.run();
+    if (result) {
+        result.value().risky = std::move(risky);
+        result.value().risky_skipped = risky_skipped;
+    }
     if (wake_on_cancel) {
         request.control->set_waker({});
     }

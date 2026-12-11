@@ -66,7 +66,7 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 映射表单源 `include/az/exit_map.h`，CI 断言用例对每码构造触发场景（8.1 节 RTM）。
 
-**已落地形态（TASK.md T4.3）**：表落在 `include/az/exit_map.h` + `src/core/exit_map.cpp`（`exit_for(AzErrorCode)` / `exit_name(AzExit)`），`src/core/task/runner.cpp` 不再自带映射。分类：CLI/JobSpec 四码 → 7；`FormatCorruptPartial` 与 `CryptoWeak` → 1；`OutOfMemory` → 8；`CancelledByUser` → 255；其余致命 → 2。`utest_exit` 遍历全部 19 个错误码，并以预取消任务（255）与缺失档案（2）做真实触发；0/1/7 由 CLI 冒烟实测，8 由映射单测固定。
+**已落地形态（TASK.md T4.3，T2.5 追加 `risky-entry`）**：表落在 `include/az/exit_map.h` + `src/core/exit_map.cpp`（`exit_for(AzErrorCode)` / `exit_name(AzExit)`），`src/core/task/runner.cpp` 不再自带映射。分类：CLI/JobSpec 四码 → 7；`FormatCorruptPartial`、`CryptoWeak` 与 `RiskyEntry` → 1；`OutOfMemory` → 8；`CancelledByUser` → 255；其余致命 → 2。`RiskyEntry` 追加在 `CancelledByUser` 之后（既有枚举值不移位），解压扫描命中只告警不拦截（05 §5）。`utest_exit` 遍历全部 20 个错误码，并以预取消任务（255）与缺失档案（2）做真实触发；0/1/7 由 CLI 冒烟实测，8 由映射单测固定。
 
 ## 6 密码传递（FR-CLI-04）
 
