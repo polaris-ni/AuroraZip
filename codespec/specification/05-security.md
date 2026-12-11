@@ -118,7 +118,7 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 
 - 流程：`fill_random` 逐 64 KiB 块随机覆写（随机源失败即报错，不降级为零填充）→ `flush` → 截断到 0 → 删除；文件不存在视为成功（目的已达成）。跨 64 KiB 边界的 150 KiB 文件在 `utest_pa` 中验证。
 - 局限写进函数注释：SSD/CoW/快照/日志文件系统上覆写落点由闪存转换层决定，强度等同普通删除，**不承诺物理擦除**。
-- **接线未完成**：`az_core` 按分层规则不能依赖 `az_pa`（`az_pa` 依赖 `az_core`），而 7z 内容加密解密出的临时档由 `sevenz_crypto.cpp` 在 core 内清理。要真正「加密任务默认开启」需要一条 core→pa 的临时档处置钩子（`extract::Options` 或 `OpenOptions` 注入 `std::function<void(const fs::path&)>`），属后续任务；当前 CLI/GUI 的加密解压仍走普通删除。
+- **core 侧接线**：`az_core` 不能依赖 `az_pa`（依赖方向相反），所以 7z 内容加密解密出的临时档改由 core 自带的 `az::io::wipe_file()` 清理（零字节覆写 64 KiB 块 + `fflush` + 删除，`src/core/io/tempdir.cpp`，原本已被 `TempDir` 析构使用），`sevenz_crypto.cpp` 三处临时档删除全部改走它——加密解压默认即擦除，无需上层选择。强度差异：core 侧是零填充（不依赖熵源），`pa::secure_erase` 是随机填充，供 core 之外的平台侧路径使用。
 
 ## 8 供应链
 

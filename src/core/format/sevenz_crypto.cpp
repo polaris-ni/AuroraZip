@@ -18,6 +18,7 @@
 /// pack stream) are reported as FormatUnsupported instead of being guessed at.
 
 #include "sevenz_crypto.h"
+#include "az/io/tempdir.h"
 
 #include <algorithm>
 #include <array>
@@ -1187,7 +1188,7 @@ auto prepare_encrypted_copy(const std::string &path, PasswordRef password) -> Re
         auto key = az::crypto::sevenz_kdf_sha256(password->bytes(), byte_span(props.salt), props.cycles);
         if (!key) {
             target.close();
-            std::filesystem::remove(temp_path);
+            az::io::wipe_file(temp_path);
             return Result<CryptoPrep>::failure(key.error());
         }
         std::vector<Byte> key_bytes = key_vector(key.value());
@@ -1211,7 +1212,7 @@ auto prepare_encrypted_copy(const std::string &path, PasswordRef password) -> Re
     }
     if (!ok || pack_cursor != header.pack_sizes.size()) {
         target.close();
-        std::filesystem::remove(temp_path);
+        az::io::wipe_file(temp_path);
         return Result<CryptoPrep>::failure(corrupt("cannot decrypt the archive's pack streams"));
     }
 
@@ -1240,7 +1241,7 @@ auto prepare_encrypted_copy(const std::string &path, PasswordRef password) -> Re
     target.flush();
     if (!target) {
         target.close();
-        std::filesystem::remove(temp_path);
+        az::io::wipe_file(temp_path);
         return Result<CryptoPrep>::failure(
             make_error(AzErrorCode::IoDiskFull, "7z crypto: cannot write the temp archive"));
     }
