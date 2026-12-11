@@ -108,6 +108,7 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 - API：`set/find/erase/clear/size/path`，同名写入即覆盖；`load()` 在文件缺失时返回成功 + `false`（空库）。
 - 验证：`utest_vault` 覆盖缺失文件、同名覆盖、保存后密文不含明文、重开读回、删除持久化、垃圾文件被拒；全量 ctest 74/74。
 - GUI 接线（P2）：设置 Advanced 新增 `security.remember_passwords`（默认关，键写进 `settings_model`）；开启后密码弹窗多一行「Remember on this device (encrypted)」，`submit_prompt_password` 命中勾选即 `vault.set(<档案全路径>, 密码)` + `save()`，落库失败只在状态栏提示、不阻塞应答；弹层打开时若开启且库里有该路径则预填密码（用户仍按 OK 才提交）。CLI 不写库（`-p`/`--password-file` 已足够，避免脚本环境静默持久化密码）。
+- 解除记忆（T2.5 收尾）：`load_settings` 在开关为开时把库读进内存（读失败只回落输入框，不阻塞启动）；设置页开关从关到开补读、从开到关清内存并重写空库；Advanced 新增「已记住的密码 / 全部删除」一行，点按即 `vault.clear()` + `save()`，成功/失败各进状态栏。重开进程后仍能命中上次保存的密码，这条闭环此前缺失（库只在保存时进内存，冷启动从未 `load()`）。
 
 > 说明：文档此处按实现口径把存储路径写成 `vault.json`（早期写的是无扩展名的 `vault`），二者同一个文件。
 

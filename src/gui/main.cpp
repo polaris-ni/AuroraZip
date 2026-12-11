@@ -5340,6 +5340,11 @@ void load_settings(AppState &state) {
   ui.remember_passwords.set(state.settings.remember_passwords);
   ui.risk_extra.set(state.settings.risk_extra);
   ui.risk_allowed.set(state.settings.risk_allowed);
+  // 记住密码打开时把密码库读进内存；读失败不阻塞启动，首个需要口令的任务
+  // 会退回输入框（05 §6）。
+  if (state.settings.remember_passwords) {
+    (void)state.vault.load();
+  }
 }
 
 /// @brief Write UI states back into `state.settings`, clamp, and flush.
@@ -5372,9 +5377,17 @@ void persist_settings(AppState &state) {
   value.telemetry = ui.telemetry.get();
   value.risk_warn = ui.risk_warn.get();
   value.remember_passwords = ui.remember_passwords.get();
+  const bool vault_was_on = state.settings.remember_passwords;
   value.risk_extra = ui.risk_extra.get();
   value.risk_allowed = ui.risk_allowed.get();
   state.settings = azgui::sanitize_settings(value);
+  // 关到开补读密码库，开到关清内存并抹掉磁盘密文（05 §6）。
+  if (state.settings.remember_passwords && !vault_was_on) {
+    (void)state.vault.load();
+  } else if (!state.settings.remember_passwords && vault_was_on) {
+    state.vault.clear();
+    (void)state.vault.save();
+  }
   apply_theme_mode(state);
   // 匿名使用统计实时跟随 `advanced.telemetry` 开关（T7.4，FR-DEP-06），
   // 且被企业策略键 DisableTelemetry 强制关闭（T7.3，FR-DEP-04；ARCH §7）。
@@ -5857,6 +5870,21 @@ auto build_settings(AppState &state) -> au::Node {
            az::msg::ui::settings::remember_passwords(),
            az::msg::ui::settings::remember_passwords_hint(),
            setting_switch(state, ui.remember_passwords)),
+       settings_row(
+           az::msg::ui::settings::clear_passwords(),
+           az::msg::ui::settings::clear_passwords_hint(),
+           [&state] {
+             auto wipe = text_button(
+                 az::msg::ui::settings::clear_passwords_action());
+             wipe.set_on_click([&state] {
+               state.vault.clear();
+               state.status.set(
+                   state.vault.save()
+                       ? tr_text(az::msg::ui::status::vault_cleared())
+                       : tr_text(az::msg::ui::status::vault_clear_failed()));
+             });
+             return au::Node{std::move(wipe)};
+           }()),
        settings_row(
            az::msg::ui::settings::risk_extra(),
            az::msg::ui::settings::risk_extra_hint(),

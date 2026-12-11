@@ -19,6 +19,8 @@
     "ui.nav.drive": "此电脑：{root}",
 
     "ui.status.no_archive": "未选择档案。",
+    "ui.status.vault_cleared": "已删除记住的密码。",
+    "ui.status.vault_clear_failed": "密码库写入失败。",
     "ui.status.open_first": "请先打开档案",
     "ui.status.test_wip": "档案测试将随任务管线接入。",
     "ui.status.delete_wip": "删除条目将随条目管线接入。",
@@ -184,6 +186,9 @@
     "ui.settings.clear_recent": "最近档案",
     "ui.settings.clear_recent_hint": "只清空本机列表，不改动档案文件。",
     "ui.settings.clear_recent_action": "清空列表",
+    "ui.settings.clear_passwords": "已记住的密码",
+    "ui.settings.clear_passwords_hint": "删除本 Windows 账户密码库中的全部口令，档案文件不受影响。",
+    "ui.settings.clear_passwords_action": "全部删除",
     "ui.settings.restore": "恢复默认",
 
     "ui.tasks.unknown_time": "时间未知",

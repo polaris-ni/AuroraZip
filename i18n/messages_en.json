@@ -20,6 +20,8 @@
     "@ui.nav.drive": {"placeholders": {"root": {"type": "string"}}},
 
     "ui.status.no_archive": "No archive selected.",
+    "ui.status.vault_cleared": "Saved passwords deleted.",
+    "ui.status.vault_clear_failed": "Could not rewrite the password vault.",
     "ui.status.open_first": "Open an archive first",
     "ui.status.test_wip": "Testing an archive arrives with the task pipeline.",
     "ui.status.delete_wip": "Deleting entries arrives with the entry pipeline.",
@@ -198,6 +200,9 @@
     "ui.settings.clear_recent": "Recent archives",
     "ui.settings.clear_recent_hint": "Removes the local list only; the archives stay untouched.",
     "ui.settings.clear_recent_action": "Clear list",
+    "ui.settings.clear_passwords": "Saved passwords",
+    "ui.settings.clear_passwords_hint": "Deletes every password kept in this Windows account's vault. Archive files stay untouched.",
+    "ui.settings.clear_passwords_action": "Delete all",
     "ui.settings.restore": "Restore defaults",
 
     "ui.tasks.unknown_time": "unknown time",
