@@ -99,6 +99,7 @@ add_library(az_core STATIC
         src/core/format/format.cpp
         src/core/format/archive.cpp
         src/core/format/cab.cpp
+        src/core/format/lzx_decoder.cpp
         src/core/format/deb.cpp
         src/core/format/ar.cpp
         src/core/format/cpio.cpp

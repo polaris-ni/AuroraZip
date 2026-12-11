@@ -29,6 +29,31 @@ MULTI_FIRST = (b"multi-extent first chunk. " * 128)[:2048]
 MULTI = MULTI_FIRST + b"second chunk tail"
 
 
+def lzx_payload(size: int) -> bytes:
+    """Mirror of make_wide_corpus.lzx_payload: the LZX fixtures' plaintext."""
+    phrase = b"AuroraZip LZX corpus: the quick brown fox jumps over the lazy dog.\n"
+    data = bytearray()
+    state = 0x2545F491
+    while len(data) < size:
+        if len(data) % 8192 < 4096:
+            data += phrase
+            continue
+        state = (state * 1103515245 + 12345) & 0xFFFFFFFF
+        byte = (state >> 16) & 0xFF
+        data.append(0xB0 if byte == 0xE8 else byte)
+    data = data[:size]
+    for pos in range(1024, size - 16, 3072):
+        value = (pos * 2654435761) & 0x3FFFF
+        data[pos:pos + 5] = b"\xE8" + struct.pack("<I", value)
+    return bytes(data)
+
+
+def lzx_capable(tar: str, corpus: pathlib.Path) -> bool:
+    """Probe whether this libarchive can decode LZX cabinets at all."""
+    listing = subprocess.run([tar, "-tf", str(corpus / "cab_lzx_3files.cab")], capture_output=True)
+    return b"code.bin" in (listing.stdout or b"")
+
+
 def _tar_probe_ok(exe: str) -> bool:
     """Probe that a tar can actually read a PAX archive with a long path.
 
@@ -251,6 +276,16 @@ def main() -> int:
                               ["dict-a.bin", "dict-b.bin"],
                               {"dict-a.bin": DICT_BLOCK, "dict-b.bin": DICT_BLOCK})
     problems += check_cab_dictionary(corpus / "cab_mszip_dict.cab")
+    if lzx_capable(tar, corpus):
+        problems += check_archive(tar, corpus / "cab_lzx_3files.cab",
+                                  ["code.bin", "notes.txt", "empty.bin"],
+                                  {"code.bin": lzx_payload(90000), "notes.txt": lzx_payload(20000)})
+        problems += check_archive(tar, corpus / "cab_lzx_w15.cab",
+                                  ["wrap.bin"], {"wrap.bin": lzx_payload(70000)})
+        problems += check_archive(tar, corpus / "cab_lzx_raw.cab",
+                                  ["raw.bin"], {"raw.bin": lzx_payload(5000).replace(b"\xE8", b"\xE9")})
+    else:
+        print("SKIP: this libarchive cannot read LZX cabinets")
     problems += check_archive(tar, corpus / "rpm_gzip_3files.rpm",
                               ["alpha.txt", "sub", "sub/beta.bin", "link.txt"],
                               {"alpha.txt": ALPHA, "sub/beta.bin": BETA})

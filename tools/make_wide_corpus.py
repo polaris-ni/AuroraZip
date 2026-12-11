@@ -28,8 +28,11 @@ import gzip
 import io
 import lzma
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
 
 ALPHA = b"AuroraZip wide-format cross-check line. " * 120
@@ -116,6 +119,142 @@ def make_cab(path, entries, msizip=True, dictionary=False):
         handle.write(header)
         handle.write(bytes(file_records))
         handle.write(folder_bytes)
+
+
+def lzx_payload(size: int) -> bytes:
+    """Deterministic mixed content for LZX fixtures.
+
+    Alternating compressible phrases and LCG noise gives the encoder both long matches
+    and literal runs; the periodic ``E8`` runs give the x86 CALL transform something to
+    rewrite. Every other 0xE8 is remapped, because the transform is not information
+    preserving outside those runs (the decoder rewrites every occurrence it sees).
+    """
+    phrase = b"AuroraZip LZX corpus: the quick brown fox jumps over the lazy dog.\n"
+    data = bytearray()
+    state = 0x2545F491
+    while len(data) < size:
+        if len(data) % 8192 < 4096:
+            data += phrase
+            continue
+        state = (state * 1103515245 + 12345) & 0xFFFFFFFF
+        byte = (state >> 16) & 0xFF
+        data.append(0xB0 if byte == 0xE8 else byte)
+    data = data[:size]
+    for pos in range(1024, size - 16, 3072):
+        value = (pos * 2654435761) & 0x3FFFF
+        data[pos:pos + 5] = b"\xE8" + struct.pack("<I", value)
+    return bytes(data)
+
+
+class LzxBitWriter:
+    """Writes an LZX bitstream: 16-bit little-endian words, bits filled MSB first."""
+
+    def __init__(self) -> None:
+        self.out = bytearray()
+        self.acc = 0
+        self.count = 0
+
+    def bits(self, value: int, count: int) -> None:
+        for shift in range(count - 1, -1, -1):
+            self.acc = (self.acc << 1) | ((value >> shift) & 1)
+            self.count += 1
+            if self.count == 16:
+                self.out += struct.pack("<H", self.acc)
+                self.acc = 0
+                self.count = 0
+
+    def align16(self) -> None:
+        if self.count:
+            self.out += struct.pack("<H", self.acc << (16 - self.count))
+            self.acc = 0
+            self.count = 0
+
+    def raw(self, data: bytes) -> None:
+        assert self.count == 0, "raw bytes need a 16-bit boundary"
+        self.out += data
+
+
+def lzx_uncompressed_stream(data: bytes) -> bytes:
+    """A whole LZX stream that is one uncompressed block (type 3).
+
+    The stream opens with the LZX header bit: 0 means "no E8 size in this stream", which
+    also switches the E8 reversal off for the payload.
+    """
+    writer = LzxBitWriter()
+    writer.bits(0, 1)                        # stream header: E8 size absent
+    writer.bits(3, 3)                        # block type: uncompressed
+    writer.bits(len(data) >> 8, 16)          # 24-bit length, high half first
+    writer.bits(len(data) & 0xFF, 8)
+    writer.align16()
+    writer.raw(struct.pack("<III", 1, 1, 1))  # R0/R1/R2 reset values
+    writer.raw(data)
+    if len(data) % 2:
+        writer.raw(b"\x00")                  # pad to the next 16-bit boundary
+    return bytes(writer.out)
+
+
+def make_cab_lzx(path, entries, window_bits=21):
+    """Build a real LZX cabinet with Microsoft's makecab.
+
+    Hand-assembling LZX would need a full encoder, so the corpus uses the system
+    makecab (the reference producer) and keeps the plaintext deterministic, which lets
+    the test recompute the expected bytes instead of storing them.
+    """
+    makecab = shutil.which("makecab")
+    if makecab is None:
+        print(f"SKIP {os.path.basename(path)}: makecab is not available")
+        return False
+    with tempfile.TemporaryDirectory() as folder:
+        for name, payload in entries:
+            target = os.path.join(folder, os.path.basename(name))
+            with open(target, "wb") as handle:
+                handle.write(payload)
+            os.utime(target, (1704153600, 1704153600))  # 2024-01-02T00:00:00Z
+        directive = os.path.join(folder, "corpus.ddf")
+        with open(directive, "w", encoding="ascii", newline="\n") as handle:
+            handle.write(".Set CabinetNameTemplate=corpus.cab\n")
+            handle.write(".Set DiskDirectoryTemplate=.\n")
+            handle.write(".Set Cabinet=on\n")
+            handle.write(".Set Compress=on\n")
+            handle.write(f".Set CompressionType=LZX\n")
+            handle.write(f".Set CompressionMemory={window_bits}\n")
+            handle.write(".Set ReservePerCabinetSize=0\n")
+            handle.write(".Set MaxDiskSize=0\n")
+            handle.write(".Set RptFileName=nul\n")
+            handle.write(".Set InfFileName=nul\n")
+            for name, _ in entries:
+                handle.write(f'"{os.path.basename(name)}"\n')
+        result = subprocess.run([makecab, "/F", directive], cwd=folder, capture_output=True, text=True)
+        produced = os.path.join(folder, "corpus.cab")
+        if result.returncode != 0 or not os.path.exists(produced):
+            print(f"SKIP {os.path.basename(path)}: makecab failed: {result.stdout.strip()} {result.stderr.strip()}")
+            return False
+        shutil.copyfile(produced, path)
+        return True
+
+
+def make_cab_lzx_raw(path, entries, window_bits=21):
+    """Assemble a cabinet whose single folder holds one uncompressed LZX block."""
+    stream = b"".join(payload for _, payload in entries)
+    packed = lzx_uncompressed_stream(stream)
+    if len(packed) > 0xFFFF:
+        raise SystemExit("raw LZX probe does not fit one CFDATA block")
+    file_records = bytearray()
+    offset = 0
+    for name, payload in entries:
+        file_records += cab_file(name, len(payload), offset, 0)
+        offset += len(payload)
+    header_size = 36 + 8 * 1
+    coff_files = header_size
+    data_start = coff_files + len(file_records)
+    block = struct.pack("<IHH", 0, len(packed), len(stream)) + packed
+    total = data_start + len(block)
+    kind = (window_bits << 8) | 3
+    header = cab_header(entries, [(data_start, 1, kind)], coff_files, total)
+    with open(path, "wb") as handle:
+        handle.write(header)
+        handle.write(bytes(file_records))
+        handle.write(block)
 
 
 def cpio_newc(entries):
@@ -853,6 +992,20 @@ def main() -> int:
     make_cab(os.path.join(out_dir, "cab_mszip_dict.cab"),
              [("dict-a.bin", dictionary_block), ("dict-b.bin", dictionary_block)],
              msizip=True, dictionary=True)
+
+    # LZX needs a real encoder, so these two come from makecab; the plaintext is
+    # generated here so utest_cab can recompute it instead of storing expected bytes.
+    make_cab_lzx(os.path.join(out_dir, "cab_lzx_3files.cab"),
+                 [("code.bin", lzx_payload(90000)), ("notes.txt", lzx_payload(20000)),
+                  ("empty.bin", b"")],
+                 window_bits=21)
+    make_cab_lzx(os.path.join(out_dir, "cab_lzx_w15.cab"),
+                 [("wrap.bin", lzx_payload(70000))],
+                 window_bits=15)
+    # One folder whose stream is a single uncompressed LZX block: the type-3 path,
+    # which makecab never chooses for data this compressible.
+    make_cab_lzx_raw(os.path.join(out_dir, "cab_lzx_raw.cab"),
+                     [("raw.bin", lzx_payload(5000).replace(b"\xE8", b"\xE9"))])
 
     rpm_entries = [
         (".", b"", 0o040755),
