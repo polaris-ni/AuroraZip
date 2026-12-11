@@ -53,7 +53,7 @@ jobs:
         run: ctest --preset ninja-x64
 
   msvc-arm64:
-    name: MSVC ARM64 · build smoke
+    name: MSVC ARM64 · configure smoke
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -64,11 +64,12 @@ jobs:
         with:
           arch: amd64_arm64
 
+      # 完整 build 被 aurora 交叉编译缺口挡住：aurora 的 codegen host 工具
+      # （gen_error_codes.exe）按 target(ARM64) 架构构建，无法在 x64 runner
+      # 运行（exit 216）。见 docs/aurora-issues.md AI-024；框架修复前本 job
+      # 只验证 ARM64 交叉工具链 configure 与全仓解析（含 FetchContent aurora）。
       - name: Configure (vs-arm64, VS generator)
         run: cmake --preset vs-arm64
-
-      - name: Build (Release)
-        run: cmake --build --preset vs-arm64 --parallel
 
   clang-x64:
     name: clang-cl x64 · build smoke
@@ -82,10 +83,17 @@ jobs:
         with:
           arch: x64
 
-      # runner 预装的 clang-cl 版本旧于 VS18 MSVC STL 的要求（STL1000: 需要
-      # Clang 22+），choco 安装社区维护的 llvm 新版（shim 会排在 PATH 前面）。
-      - name: Install current LLVM (clang-cl)
-        run: choco install llvm -y --no-progress
+      # runner 预装 LLVM 仅 20.x（choco llvm 包同样 20.1.8），低于 VS18 MSVC
+      # STL 的要求（STL1000: 需要 Clang 22+）。VS18 自带配套 clang-cl，只是
+      # 排在 PATH 末尾；前置后 CMake 才能选到版本匹配的那份。
+      - name: Prefer VS-bundled clang-cl
+        shell: pwsh
+        run: |
+          $bin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\18\*\VC\Tools\Llvm\x64\bin" -Directory |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "VS-bundled clang-cl not found" }
+          Write-Output "vs-bundled clang-cl at: $bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
 
       - name: Configure (ninja-clang-x64)
         run: cmake --preset ninja-clang-x64
