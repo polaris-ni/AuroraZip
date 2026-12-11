@@ -240,7 +240,7 @@ if (AZ_BUILD_GUI)
     set_target_properties(azgui PROPERTIES OUTPUT_NAME "aurorazip-gui")
     target_link_libraries(azgui PRIVATE az_api az_aurora_interface az_gui_model az_diagnostics)
     if (WIN32)
-        target_link_libraries(azgui PRIVATE shell32)
+        target_link_libraries(azgui PRIVATE shell32 powrprof advapi32)
     endif ()
     az_setup_aurora_consumer(azgui)
 
@@ -258,6 +258,7 @@ if (AZ_BUILD_GUI)
                 NAMESPACE az::msg
                 BASE i18n/messages_en.json
                 LOCALES i18n/messages_zh-Hans-CN.json
+                        i18n/messages_zh-Hant-TW.json
                 OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/i18n"
                 ID_BASE 1024)
     else ()
@@ -718,6 +719,9 @@ if (AZ_BUILD_TESTS)
 
     # Layer boundary gate (AGENTS.md §3.1): the engine must stay aurora-free.
     if (AZ_PYTHON)
+        add_test(NAME check_codespec_xref
+                 COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_codespec_xref.py"
+                         --root "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME check_core_layer_boundary
                  COMMAND ${AZ_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_core_layer_boundary.py")
         # i18n gate (AGENTS.md 规则 11): 上屏中文只许出现在 i18n/*.json，`src/**` 不许有 CJK 字面量。

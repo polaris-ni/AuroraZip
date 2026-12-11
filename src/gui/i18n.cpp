@@ -88,10 +88,10 @@ auto normalize_tag(std::string tag) -> au::Locale {
   if (parts.empty() || parts[0] != "zh") {
     return english;
   }
-  // 繁体地区（TW / HK / MO）本词表无对应档，直接落英文兜底。
+  // 繁体地区（TW / HK / MO 或 Hant 文字）走繁中词表；词表未覆盖的长尾回落英文。
   for (const std::string &part : parts) {
     if (part == "tw" || part == "hk" || part == "mo" || part == "hant") {
-      return english;
+      return au::Locale{.language = "zh", .script = "Hant", .region = "TW"};
     }
   }
   return au::Locale{.language = "zh", .script = "Hans", .region = "CN"};

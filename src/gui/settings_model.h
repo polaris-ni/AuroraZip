@@ -15,9 +15,10 @@ enum class ThemeMode : int {
 
 /// @brief UI language policy; applied on the next launch until T5.10 lands.
 enum class LocaleMode : int {
-  System = 0,  ///< OS UI language
-  English = 1, ///< en
-  Chinese = 2, ///< zh-Hans-CN
+  System = 0,      ///< OS UI language
+  English = 1,     ///< en
+  Chinese = 2,     ///< zh-Hans-CN
+  Traditional = 3, ///< zh-Hant-TW
 };
 
 /// @brief What the app should do after a successful task.

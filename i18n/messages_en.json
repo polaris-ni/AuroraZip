@@ -134,6 +134,7 @@
     "ui.settings.locale_system": "System",
     "ui.settings.locale_english": "English",
     "ui.settings.locale_chinese": "Chinese",
+    "ui.settings.locale_traditional": "Traditional Chinese",
     "ui.settings.accent": "Accent color",
     "ui.settings.accent_hint": "Brand default; custom accents are reserved for P1.",
     "ui.settings.reduce_motion": "Reduce motion",
@@ -369,6 +370,21 @@
     "ui.settings.risk_extra": "Also warn about",
     "ui.settings.risk_extra_hint": "Comma-separated extensions added to the built-in list, e.g. xyz, foo.",
     "ui.settings.risk_allowed": "Never warn about",
-    "ui.settings.risk_allowed_hint": "Comma-separated extensions removed from the list, e.g. lnk."
+    "ui.settings.risk_allowed_hint": "Comma-separated extensions removed from the list, e.g. lnk.",
+    "ui.post.title": "Task finished",
+    "ui.post.body": "Run \"{action}\" now?",
+    "@ui.post.body": {
+      "placeholders": {
+        "action": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.post.run": "Run",
+    "ui.post.cancel": "Cancel",
+    "ui.post.shutdown": "Shut down the PC",
+    "ui.post.sleep": "Sleep",
+    "ui.post.exit": "Exit AuroraZip",
+    "ui.post.failed": "The post-task action could not be started."
   }
 }

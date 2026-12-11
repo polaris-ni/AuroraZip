@@ -1,0 +1,624 @@
+{
+  "version": 1,
+  "locale": "zh-Hant-TW",
+  "id_base": 1024,
+  "messages": {
+    "ui.toolbar.extract": "解壓",
+    "ui.toolbar.add": "新增到壓縮包",
+    "ui.toolbar.test": "測試",
+    "ui.toolbar.remove": "刪除選中",
+    "ui.toolbar.search": "搜尋檔案…",
+    "ui.toolbar.tasks": "任務中心",
+    "ui.toolbar.settings": "設定",
+    "ui.nav.recent": "最近開啟",
+    "ui.nav.this_pc": "此電腦",
+    "ui.nav.favorites": "收藏",
+    "ui.nav.no_recent": "暫無最近檔案",
+    "ui.nav.no_favorites": "暫無收藏",
+    "ui.nav.drive": "此電腦：{root}",
+    "@ui.nav.drive": {
+      "placeholders": {
+        "root": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.no_archive": "未選擇檔案。",
+    "ui.status.vault_cleared": "已刪除記住的密碼。",
+    "ui.status.vault_clear_failed": "密碼庫寫入失敗。",
+    "ui.status.open_first": "請先開啟檔案",
+    "ui.status.test_wip": "檔案測試將隨任務管線接入。",
+    "ui.status.delete_wip": "刪除條目將隨條目管線接入。",
+    "ui.status.task_pinned": "任務中心固定在狀態列上方。",
+    "ui.status.settings_wip": "設定中心將在 T6.3 落地。",
+    "ui.status.drag_out_ok": "已拖放到目標位置",
+    "ui.status.drag_cancelled": "已取消拖放",
+    "ui.status.drag_refused": "目標拒絕接收檔案",
+    "ui.status.drag_failed": "拖放失敗，詳見狀態日誌",
+    "ui.status.search_failed": "條目搜尋失敗",
+    "ui.status.drop_empty": "拖入內容不含本地檔案",
+    "ui.status.drop_unreadable": "拖入：無法讀取檔案列表",
+    "ui.status.reading": "正在讀取 {name} …",
+    "@ui.status.reading": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.read_failed": "{name}：無法讀取檔案",
+    "@ui.status.read_failed": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.entries": "共 {count, plural, other {# 個條目}}，來自 {name}",
+    "@ui.status.entries": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.list_failed": "{name}：{message}",
+    "@ui.status.list_failed": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.forwarded": "已轉發請求：{uri}",
+    "@ui.status.forwarded": {
+      "placeholders": {
+        "uri": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.close_pending": "任務仍在執行，退出前請確認。",
+    "ui.status.inputs_dropped": "已加入 {count} 組輸入 —— 請檢查嚮導",
+    "@ui.status.inputs_dropped": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.selected": "已選 {count} 項 —— {size}",
+    "@ui.status.selected": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        },
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.status.free": "剩餘 {size}",
+    "@ui.status.free": {
+      "placeholders": {
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.list.name": "名稱",
+    "ui.list.size": "大小",
+    "ui.list.packed": "壓縮後",
+    "ui.list.modified": "修改時間",
+    "ui.list.footer": "{count, plural, other {共 # 個專案}} - {size}",
+    "@ui.list.footer": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        },
+        "size": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.list.drag_hint": "拖出行即可解壓",
+    "ui.list.empty_open": "尚未開啟檔案 —— 拖入檔案即可壓縮，拖入檔案即可瀏覽。",
+    "ui.list.empty_filter": "當前篩選條件下沒有條目。",
+    "ui.list.error_title_password": "這份檔案需要密碼",
+    "ui.list.error_body_password": "請重新開啟並輸入正確密碼；密碼缺失或錯誤時無法列出內容。",
+    "ui.list.error_title_corrupt": "檔案可能已損壞",
+    "ui.list.error_body_corrupt": "請檢查檔案本身與分卷是否完整；部分恢復仍可能取回完好的條目。",
+    "ui.list.error_title_unsupported": "暫不支援該檔案格式",
+    "ui.list.error_body_unsupported": "該容器或加密方式還沒有讀取路徑，可先用參考實現 7-Zip 開啟。",
+    "ui.list.error_title_volume": "缺少分卷",
+    "ui.list.error_body_volume": "請把全部分卷放到首卷同目錄後重新開啟。",
+    "ui.list.error_title_generic": "無法開啟這份檔案",
+    "ui.list.error_body_generic": "請檢查路徑、許可權與磁碟空間後重試。",
+    "ui.details.title": "詳情",
+    "ui.details.favorite": "收藏當前檔案",
+    "ui.details.no_preview": "無預覽",
+    "ui.details.size": "大小",
+    "ui.details.packed": "壓縮後",
+    "ui.details.modified": "修改時間",
+    "ui.details.type": "型別",
+    "ui.details.encrypted": "加密",
+    "ui.details.format": "格式",
+    "ui.details.entries": "條目數",
+    "ui.details.comment": "註釋",
+    "ui.details.type_file": "檔案",
+    "ui.details.type_folder": "資料夾",
+    "ui.details.type_archive": "檔案",
+    "ui.details.yes": "是",
+    "ui.details.no": "否",
+    "ui.details.no_archive": "尚未開啟檔案",
+    "ui.dock.title": "工作列  [{active}/10 進行中，{queued} 排隊]",
+    "@ui.dock.title": {
+      "placeholders": {
+        "active": {
+          "type": "string"
+        },
+        "queued": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.dock.expand": "展開",
+    "ui.dock.clear_done": "清除已完成",
+    "ui.dock.pause": "暫停",
+    "ui.dock.resume": "繼續",
+    "ui.dock.cancel": "取消",
+    "ui.dock.no_tasks": "暫無任務",
+    "ui.dock.no_tasks_hint": "你啟動的任務會顯示在這裡。",
+    "ui.tasks.title": "任務中心",
+    "ui.tasks.today": "今天 · {count} 項",
+    "@ui.tasks.today": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.tasks.all": "全部任務",
+    "ui.tasks.cancel_all": "全部取消",
+    "ui.tasks.clear_done": "清除已完成",
+    "ui.tasks.queued": "排隊中：{title}",
+    "@ui.tasks.queued": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.tasks.recovery_title": "任務已恢復",
+    "ui.tasks.recovered": "異常退出後恢復了 {count} 個未完成任務",
+    "@ui.tasks.recovered": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.title": "設定 · AuroraZip",
+    "ui.settings.tab_general": "常規",
+    "ui.settings.tab_theme": "主題與語言",
+    "ui.settings.tab_compress": "壓縮",
+    "ui.settings.tab_extract": "解壓",
+    "ui.settings.tab_shell": "關聯與右鍵",
+    "ui.settings.tab_advanced": "高階",
+    "ui.settings.saved": "更改自動儲存",
+    "ui.settings.portable": "便攜模式：配置存於程式目錄",
+    "ui.settings.reopen_last": "重新開啟上次的檔案",
+    "ui.settings.reopen_last_hint": "啟動時自動開啟上次瀏覽的檔案。",
+    "ui.settings.confirm_close": "有任務執行時關閉前確認",
+    "ui.settings.confirm_close_hint": "避免丟失排隊或執行中的任務。",
+    "ui.settings.theme": "外觀主題",
+    "ui.settings.theme_hint": "跟隨系統時隨 Windows 深淺色實時切換，無需重啟。",
+    "ui.settings.theme_system": "跟隨系統",
+    "ui.settings.theme_light": "淺色",
+    "ui.settings.theme_dark": "深色",
+    "ui.settings.locale": "介面語言",
+    "ui.settings.locale_hint": "即改即生效，無需重啟。",
+    "ui.settings.locale_system": "跟隨系統",
+    "ui.settings.locale_english": "English",
+    "ui.settings.locale_chinese": "簡體中文",
+    "ui.settings.locale_traditional": "繁體中文",
+    "ui.settings.accent": "強調色",
+    "ui.settings.accent_hint": "當前採用品牌預設明藍；自定義強調色留待 P1。",
+    "ui.settings.reduce_motion": "減弱動效",
+    "ui.settings.reduce_motion_hint": "開啟後過渡一步到位；聯動系統「動畫效果」開關。",
+    "ui.settings.dense_rows": "高密度列表",
+    "ui.settings.dense_rows_hint": "條目行高 32 → 26 dp；預設關閉以保證觸控命中。",
+    "ui.settings.level": "預設壓縮級別",
+    "ui.settings.level_hint": "嚮導與快速壓縮使用；0 = 僅儲存，9 = 極限。",
+    "ui.settings.format": "預設容器格式",
+    "ui.settings.format_hint": "拖入未指定格式時使用。",
+    "ui.settings.format_zip": "ZIP",
+    "ui.settings.format_7z": "7Z",
+    "ui.settings.format_tar": "TAR",
+    "ui.settings.format_zstd": "ZSTD",
+    "ui.settings.solid": "固實壓縮",
+    "ui.settings.solid_hint": "7z 預設開啟；zip 預設關閉（跨平臺相容優先）。",
+    "ui.settings.threads": "並行執行緒",
+    "ui.settings.threads_hint": "0 = 自動（物理核心數）；範圍 1..256。",
+    "ui.settings.threads_auto": "自動",
+    "ui.settings.utf8_names": "寫入 UTF-8 檔名",
+    "ui.settings.utf8_names_hint": "新建 zip 一律帶 UTF-8 標誌位。",
+    "ui.settings.extract_mode": "預設解壓位置",
+    "ui.settings.extract_mode_hint": "智慧模式讓單根檔案原地展開；原地模式總寫在檔案旁。",
+    "ui.settings.extract_smart": "智慧",
+    "ui.settings.extract_here": "原地",
+    "ui.settings.extract_named": "同名資料夾",
+    "ui.settings.extract_flat": "不建目錄",
+    "ui.settings.conflict": "遇到同名檔案",
+    "ui.settings.conflict_hint": "詢問、跳過、替換、保留兩份或保留較新。",
+    "ui.settings.conflict_ask": "詢問",
+    "ui.settings.conflict_skip": "跳過",
+    "ui.settings.conflict_overwrite": "替換",
+    "ui.settings.conflict_keep_both": "保留兩份",
+    "ui.settings.conflict_keep_newer": "保留較新",
+    "ui.settings.preserve_timestamps": "保留時間戳",
+    "ui.settings.preserve_timestamps_hint": "格式支援時恢復條目修改時間。",
+    "ui.settings.open_folder": "完成後開啟目標資料夾",
+    "ui.settings.open_folder_hint": "僅在解壓任務成功結束時。",
+    "ui.settings.assoc_formats": "檔案關聯",
+    "ui.settings.assoc_hint": "把本應用宣告進系統“開啟方式”候選；預設程式始終由你決定。",
+    "ui.settings.assoc_zip": "ZIP 檔案",
+    "ui.settings.assoc_7z": "7Z 檔案",
+    "ui.settings.assoc_tar": "TAR 檔案",
+    "ui.settings.assoc_gz": "GZIP 檔案",
+    "ui.settings.assoc_applied": "AuroraZip 已成為 .{ext} 檔案的“開啟方式”候選",
+    "@ui.settings.assoc_applied": {
+      "placeholders": {
+        "ext": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.assoc_removed": "AuroraZip 不再提供開啟 .{ext} 檔案的候選",
+    "@ui.settings.assoc_removed": {
+      "placeholders": {
+        "ext": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.assoc_failed": "關聯變更失敗：{reason}",
+    "@ui.settings.assoc_failed": {
+      "placeholders": {
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.settings.temp_dir": "臨時目錄",
+    "ui.settings.temp_dir_hint": "留空使用系統臨時目錄；執行中的任務需重啟後生效。",
+    "ui.settings.complete": "任務完成後",
+    "ui.settings.complete_hint": "預設後續動作；嚮導可按任務覆蓋。",
+    "ui.settings.complete_none": "不操作",
+    "ui.settings.complete_folder": "開啟資料夾",
+    "ui.settings.complete_exit": "退出應用",
+    "ui.settings.complete_sleep": "睡眠",
+    "ui.settings.complete_shutdown": "關機",
+    "ui.settings.telemetry": "匿名使用統計",
+    "ui.settings.telemetry_hint": "預設關閉；絕不收集檔案名與路徑。",
+    "ui.settings.shell_restart": "Shell 整合",
+    "ui.settings.shell_restart_hint": "右鍵選單與檔案關聯由安裝器或重啟生效。",
+    "ui.settings.clear_recent": "最近檔案",
+    "ui.settings.clear_recent_hint": "只清空本機列表，不改動檔案檔案。",
+    "ui.settings.clear_recent_action": "清空列表",
+    "ui.settings.clear_passwords": "已記住的密碼",
+    "ui.settings.clear_passwords_hint": "刪除本 Windows 賬戶密碼庫中的全部口令，檔案檔案不受影響。",
+    "ui.settings.clear_passwords_action": "全部刪除",
+    "ui.settings.restore": "恢復預設",
+    "ui.tasks.unknown_time": "時間未知",
+    "ui.report.title": "解壓報告 · {name}",
+    "@ui.report.title": {
+      "placeholders": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.errors": "已攔截 {count}",
+    "@ui.report.errors": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.warnings": "告警 {count}",
+    "@ui.report.warnings": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.success": "成功 {count}",
+    "@ui.report.success": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.rate": "錯誤率 {rate}%",
+    "@ui.report.rate": {
+      "placeholders": {
+        "rate": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.all_kept": "全部保留明細",
+    "ui.report.code": "程式碼 {code}",
+    "@ui.report.code": {
+      "placeholders": {
+        "code": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.empty": "沒有條目級錯誤。",
+    "ui.report.copy": "複製診斷資訊",
+    "ui.report.export_log": "匯出日誌",
+    "ui.report.done": "完成",
+    "ui.report.export_title": "儲存錯誤報告",
+    "ui.report.export_name": "error-report.txt",
+    "ui.report.view_issues": "檢視 {count} 項問題",
+    "@ui.report.view_issues": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_title": "AuroraZip 任務",
+    "ui.report.notify_success": "{title} 已完成，寫入 {count} 個條目",
+    "@ui.report.notify_success": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_partial": "{title}：已寫入 {count} 個，{errors} 項錯誤，{warnings} 項告警",
+    "@ui.report.notify_partial": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_failed": "{title} 失敗：{errors} 個條目被攔截",
+    "@ui.report.notify_failed": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.report.notify_cancelled": "{title} 已取消",
+    "@ui.report.notify_cancelled": {
+      "placeholders": {
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.close.title": "任務仍在執行",
+    "ui.close.body": "現在關閉會丟失進度。取消正在執行和排隊中的任務後再關閉？",
+    "ui.close.confirm": "取消任務並關閉",
+    "ui.close.stay": "繼續等待",
+    "ui.common.back": "上一步",
+    "ui.common.cancel": "取消",
+    "ui.common.next": "下一步",
+    "ui.common.start": "開始",
+    "ui.common.browse": "瀏覽",
+    "ui.common.choose_files": "選擇檔案",
+    "ui.common.close": "關閉",
+    "ui.common.ok": "確定",
+    "ui.common.proceed": "繼續",
+    "ui.wizard.title": "新增到壓縮包",
+    "ui.wizard.step_target": "目標與格式",
+    "ui.wizard.step_level": "壓縮級別",
+    "ui.wizard.step_encrypt": "加密",
+    "ui.wizard.step_finish": "分卷與完成",
+    "ui.wizard.field_output": "輸出檔案",
+    "ui.wizard.field_format": "格式",
+    "ui.wizard.field_inputs": "輸入集合",
+    "ui.wizard.field_level": "級別",
+    "ui.wizard.field_solid": "固實塊",
+    "ui.wizard.field_threads": "執行緒",
+    "ui.wizard.field_dictionary": "字典",
+    "ui.wizard.field_include": "包含",
+    "ui.wizard.field_exclude": "排除",
+    "ui.wizard.field_password": "密碼",
+    "ui.wizard.field_confirm": "確認",
+    "ui.wizard.field_volume": "分卷",
+    "ui.wizard.field_custom_size": "自定義大小",
+    "ui.wizard.field_when_done": "完成後",
+    "ui.wizard.field_comment": "註釋",
+    "ui.wizard.advanced": "高階",
+    "ui.wizard.placeholder_output": "D:/out/photos.zip",
+    "ui.wizard.placeholder_dict": "例如 16m",
+    "ui.wizard.placeholder_include": "*.jpg, *.png",
+    "ui.wizard.placeholder_exclude": "*.tmp",
+    "ui.wizard.placeholder_volume": "例如 250m",
+    "ui.wizard.placeholder_comment": "可選備註",
+    "ui.wizard.inputs_count": "{count} 組輸入",
+    "ui.wizard.inputs_selected": "已選 {count} 組輸入",
+    "@ui.wizard.inputs_selected": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "@ui.wizard.inputs_count": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.inputs_summary": "{count} 組輸入；體積估算為 P1",
+    "@ui.wizard.inputs_summary": {
+      "placeholders": {
+        "count": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.zip_note": "ZipCrypto 在設計上沒有寫入路徑，AES-256 是唯一的建立選項；密碼留空即不加密。",
+    "ui.wizard.error_output_required": "必須填寫輸出檔案",
+    "ui.wizard.error_output_extension": "輸出檔案必須以 {extension} 結尾",
+    "@ui.wizard.error_output_extension": {
+      "placeholders": {
+        "extension": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.wizard.error_inputs_required": "請至少選擇一個輸入",
+    "ui.wizard.error_check_output": "請檢查輸出檔案",
+    "ui.wizard.error_check_password": "請檢查密碼輸入",
+    "ui.wizard.error_password_required": "必須填寫密碼",
+    "ui.wizard.error_confirm_required": "請再次輸入密碼",
+    "ui.wizard.error_password_mismatch": "兩次輸入的密碼不一致",
+    "ui.wizard.error_inputs_empty": "輸入路徑不能為空",
+    "ui.wizard.error_header_needs_7z": "加密檔名需要 7z 格式",
+    "ui.wizard.error_enable_encryption": "請先啟用加密再加密檔名",
+    "ui.wizard.error_volume_format": "分卷大小應寫成 700m 或 4g 這樣的形式",
+    "ui.wizard.error_threads_range": "執行緒數須在 0 到 256 之間",
+    "ui.wizard.error_dict_range": "字典大小須在 64k 到 1g 之間",
+    "ui.wizard.error_level_range": "壓縮級別須在 0 到 9 之間",
+    "ui.wizard.level_fast": "1 快速",
+    "ui.wizard.level_3": "3",
+    "ui.wizard.level_balanced": "5 均衡",
+    "ui.wizard.level_7": "7",
+    "ui.wizard.level_max": "9 極限",
+    "ui.wizard.volume_none": "不分卷",
+    "ui.wizard.volume_700": "700MB",
+    "ui.wizard.volume_4g": "4.4GB",
+    "ui.wizard.volume_custom": "自定義",
+    "ui.wizard.action_none": "無",
+    "ui.wizard.action_sleep": "睡眠",
+    "ui.wizard.action_shutdown": "關機",
+    "ui.wizard.action_exit": "退出",
+    "ui.wizard.crypto_aes": "AES-256 (AE)",
+    "ui.wizard.dialog_output_title": "選擇輸出檔案",
+    "ui.wizard.dialog_inputs_title": "選擇要壓縮的檔案",
+    "ui.prompt.password_title": "需要密碼",
+    "ui.prompt.password_hint": "檔案需要密碼才能繼續。",
+    "ui.prompt.remember_session": "在本次會話內記住（僅記憶體）",
+    "ui.prompt.remember_device": "在本機記住（加密儲存）",
+    "ui.prompt.vault_save_failed": "密碼已用於本次任務，但沒能存入密碼庫。",
+    "ui.prompt.conflict_title": "名稱衝突",
+    "ui.prompt.conflict_apply_all": "應用到所有剩餘衝突",
+    "ui.prompt.keep_both": "兩者都保留",
+    "ui.prompt.replace": "替換",
+    "ui.prompt.skip": "跳過",
+    "ui.prompt.cancel_task": "取消任務",
+    "ui.prompt.vs": "對比",
+    "ui.prompt.password_empty": "密碼不能為空。",
+    "ui.prompt.input_password": "輸入密碼",
+    "ui.prompt.file_exists": "檔案已存在",
+    "ui.prompt.security_note": "密碼不會進入日誌、任務快照或崩潰轉儲（I-4）。",
+    "ui.prompt.conflict_count": "{count, plural, other {# 個同名衝突}}",
+    "@ui.prompt.conflict_count": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.prompt.current_file": "當前檔案",
+    "ui.prompt.from_archive": "來自檔案",
+    "ui.prompt.newer": "較新",
+    "ui.prompt.older": "較舊",
+    "ui.prompt.keep_newer": "保留較新的檔案",
+    "ui.prompt.replace_existing": "覆蓋現有檔案",
+    "ui.prompt.skip_existing": "保留現有檔案（跳過此條目）",
+    "ui.prompt.rename_both": "重新命名以兩者都保留",
+    "ui.security.level_very_weak": "很弱",
+    "ui.security.level_weak": "弱",
+    "ui.security.level_fair": "一般",
+    "ui.security.level_strong": "較強",
+    "ui.security.level_very_strong": "很強",
+    "ui.security.strength": "強度：{level} —— 建議 12 位以上並混合大小寫與符號。",
+    "@ui.security.strength": {
+      "placeholders": {
+        "level": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.security.strength_empty": "建議 12 位以上並混合大小寫與符號。",
+    "ui.risk.title": "可執行內容",
+    "ui.risk.body": "{count} 個條目被開啟時會執行程式碼。只要不開啟它們，解壓本身是安全的。",
+    "@ui.risk.body": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.risk.more": "還有 {count} 個",
+    "@ui.risk.more": {
+      "placeholders": {
+        "count": {
+          "type": "int64"
+        }
+      }
+    },
+    "ui.risk.extract_anyway": "繼續解壓",
+    "ui.risk.exclude": "排除這些條目",
+    "ui.risk.cancel": "取消",
+    "ui.settings.risk_warn": "可執行內容告警",
+    "ui.settings.risk_warn_hint": "解壓前掃描條目表，列出開啟後會執行程式碼的條目（FR-SEC-08）。",
+    "ui.settings.remember_passwords": "記住壓縮包密碼",
+    "ui.settings.remember_passwords_hint": "密碼儲存在僅當前使用者可解的本機密碼庫中，預設關閉。",
+    "ui.settings.risk_extra": "額外告警副檔名",
+    "ui.settings.risk_extra_hint": "在內建清單上追加，逗號分隔，例如 xyz, foo。",
+    "ui.settings.risk_allowed": "不告警的副檔名",
+    "ui.settings.risk_allowed_hint": "從清單中移除，逗號分隔，例如 lnk。",
+    "ui.post.title": "任務已完成",
+    "ui.post.body": "現在執行“{action}”？",
+    "@ui.post.body": {
+      "placeholders": {
+        "action": {
+          "type": "string"
+        }
+      }
+    },
+    "ui.post.run": "執行",
+    "ui.post.cancel": "取消",
+    "ui.post.shutdown": "關閉計算機",
+    "ui.post.sleep": "睡眠",
+    "ui.post.exit": "退出 AuroraZip",
+    "ui.post.failed": "完成後動作無法啟動。"
+  }
+}

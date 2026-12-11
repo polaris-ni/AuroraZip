@@ -28,6 +28,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <powrprof.h>
 // shellapi.h 与 aurora
 // 的消费端预编译头宏组合会冲突；这里只补声明所需的单个入口。
 extern "C" __declspec(dllimport) wchar_t **__stdcall
@@ -543,6 +544,8 @@ struct TaskEntry {
   bool notified = false;
   std::chrono::steady_clock::time_point started{};
   std::string journal_key;  ///< crash-recovery file stem; empty when not journalled
+  std::string post_action;  ///< JobSpec post_action: none/shutdown/sleep/exit
+  bool post_prompted = false; ///< confirmation shown once per finished task
 };
 
 /// @brief Reactive slots for one fixed TaskDock row.
@@ -747,6 +750,9 @@ struct AppState {
   au::preferences::Preferences *prefs = nullptr;
   /// @brief 关窗三选一确认浮层（非拥有）。
   au::Dialog *close_dialog = nullptr;
+  /// @brief 完成后动作二次确认浮层（FR-CMP-14，非拥有）。
+  au::Dialog *post_dialog = nullptr;
+  std::string post_action_pending;  ///< none/shutdown/sleep/exit，确认前暂存
   bool close_when_idle = false;
   std::uint32_t close_window_id = 0;
   /// @brief Application 指针；关窗三选一确认后用于 `close_window`。
@@ -1027,6 +1033,11 @@ void cancel_all_tasks(AppState &state);
 
 /// @brief Drop terminal rows from the dock and expanded window.
 void clear_finished_tasks(AppState &state);
+
+/// @brief Show the post-task action confirmation once per successful task (FR-CMP-14).
+/// @param state Root state.
+/// @param entry Task that just reached a terminal state.
+void maybe_prompt_post_action(AppState &state, TaskEntry &entry);
 
 /// @brief Remove one task's journal file once it can no longer be recovered.
 void drop_journal(TaskEntry &entry);
@@ -1405,6 +1416,7 @@ void refresh_task_center(AppState &state) {
     drop_journal(*entry);
     entry->sink->take_failures(entry->failures);
     notify_task_terminal(*entry);
+    maybe_prompt_post_action(state, *entry);
     state.status.set(entry->title + " -> " +
                      (entry->phase == azgui::TaskPhase::Succeeded ? "ok"
                                                                   : "failed"));
@@ -1563,6 +1575,7 @@ void submit(const az::JobSpec &job, AppState &state) {
   entry->handle = handle;
   entry->title = task_title(job);
   entry->action = az::JobSpec::action_name(job.action);
+  entry->post_action = job.post_action;
   entry->sink = std::make_shared<TaskEventSink>();
   if (handle == nullptr) {
     entry->phase = azgui::TaskPhase::Failed;
@@ -4303,9 +4316,128 @@ class EntryList : public au::LazyList {
   return au::Node{std::move(column)};
 }
 
+#ifdef _WIN32
+/// @brief Enable SE_SHUTDOWN_NAME for the current process; failure is reported by the caller.
+auto enable_shutdown_privilege() -> bool {
+  HANDLE token = nullptr;
+  if (::OpenProcessToken(::GetCurrentProcess(),
+                         TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token) == FALSE) {
+    return false;
+  }
+  LUID luid{};
+  if (::LookupPrivilegeValueW(nullptr, L"SeShutdownPrivilege", &luid) == FALSE) {
+    ::CloseHandle(token);
+    return false;
+  }
+  TOKEN_PRIVILEGES privileges{};
+  privileges.PrivilegeCount = 1;
+  privileges.Privileges[0].Luid = luid;
+  privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+  const BOOL adjusted =
+      ::AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr, nullptr);
+  ::CloseHandle(token);
+  return adjusted != FALSE && ::GetLastError() == ERROR_SUCCESS;
+}
+#endif
+
+/// @brief Run one post-task action after the user confirms it (FR-CMP-14).
+/// @param state Root state (status line and window close).
+/// @param action `none` / `shutdown` / `sleep` / `exit`.
+void run_post_action(AppState &state, const std::string &action) {
+  if (action == "exit") {
+    if (state.app != nullptr) {
+      state.app->close_window(state.close_window_id);
+    }
+    return;
+  }
+#ifdef _WIN32
+  if (action == "sleep") {
+    if (::SetSuspendState(FALSE, FALSE, FALSE) == FALSE) {
+      state.status.set(tr_text(az::msg::ui::post::failed()));
+    }
+    return;
+  }
+  if (action == "shutdown") {
+    if (!enable_shutdown_privilege() ||
+        ::ExitWindowsEx(EWX_SHUTDOWN | EWX_FORCEIFHUNG,
+                        SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_OTHER |
+                            SHTDN_REASON_FLAG_PLANNED) == FALSE) {
+      state.status.set(tr_text(az::msg::ui::post::failed()));
+    }
+    return;
+  }
+#else
+  (void)action;
+  state.status.set(tr_text(az::msg::ui::post::failed()));
+#endif
+}
+
+/// @brief Localized label for one post-task action.
+auto post_action_label(const std::string &action) -> au::LocalizedString {
+  if (action == "shutdown") {
+    return az::msg::ui::post::shutdown();
+  }
+  if (action == "sleep") {
+    return az::msg::ui::post::sleep();
+  }
+  return az::msg::ui::post::exit();
+}
+
+/// @brief Confirmation content for a finished task's post-action (FR-CMP-14).
+[[nodiscard]] auto build_post_confirm(AppState &state) -> au::Node {
+  auto title = au::Text(au::TextProps()
+                            .set_content(az::msg::ui::post::title())
+                            .set_font_size(16.0F));
+  auto body = au::Text(
+      au::TextProps()
+          .set_content(az::msg::ui::post::body(
+              tr_text(post_action_label(state.post_action_pending))))
+          .set_font_size(12.0F));
+  auto cancel = text_button(az::msg::ui::post::cancel());
+  cancel.set_on_click([&state] {
+    if (auto *dialog = state.post_dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+  auto run = text_button(az::msg::ui::post::run());
+  run.set_on_click([&state] {
+    const std::string action = state.post_action_pending;
+    if (auto *dialog = state.post_dialog; dialog != nullptr) {
+      dialog->close();
+    }
+    run_post_action(state, action);
+  });
+  auto buttons = au::Row({au::Node{au::Spacer()}, au::Node{std::move(cancel)},
+                          au::Node{std::move(run)}});
+  buttons.set_gap(8.0F);
+  buttons.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+
+  auto column = au::Column({au::Node{std::move(title)}, au::Node{std::move(body)},
+                            au::Node{std::move(buttons)}});
+  column.set_gap(12.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  column.set_modifier(au::Modifier{}.width(420.0F).padding(au::EdgeInsets{
+      .left = 24.0F, .top = 20.0F, .right = 24.0F, .bottom = 18.0F}));
+  return au::Node{std::move(column)};
+}
+
+/// @brief Show the post-task confirmation once, right after a task succeeds.
+void maybe_prompt_post_action(AppState &state, TaskEntry &entry) {
+  if (entry.post_prompted || entry.post_action.empty() ||
+      entry.post_action == "none") {
+    return;
+  }
+  entry.post_prompted = true;
+  state.post_action_pending = entry.post_action;
+  if (state.post_dialog != nullptr) {
+    state.post_dialog->set_content(build_post_confirm(state));
+    state.post_dialog->show();
+  }
+}
+
 /// @brief Unix seconds -> local `YYYY-MM-DD` for the conflict comparison.
-[[nodiscard]] auto format_mtime(std::uint64_t seconds) -> std::string {
-  if (seconds == 0) {
+[[nodiscard]] auto format_mtime(std::uint64_t seconds) -> std::string {  if (seconds == 0) {
     return tr_text(az::msg::ui::tasks::unknown_time());
   }
   std::time_t stamp = static_cast<std::time_t>(seconds);
@@ -5283,6 +5415,8 @@ auto resolve_ui_locale(azgui::LocaleMode mode) -> au::Locale {
       return au::Locale{.language = "en"};
     case azgui::LocaleMode::Chinese:
       return au::Locale{.language = "zh", .script = "Hans", .region = "CN"};
+    case azgui::LocaleMode::Traditional:
+      return au::Locale{.language = "zh", .script = "Hant", .region = "TW"};
     case azgui::LocaleMode::System:
     default:
       return azgui::app_locale();
@@ -5677,12 +5811,13 @@ auto build_settings(AppState &state) -> au::Node {
                state,
                {tr_text(az::msg::ui::settings::locale_system()),
                 tr_text(az::msg::ui::settings::locale_english()),
-                tr_text(az::msg::ui::settings::locale_chinese())},
+                tr_text(az::msg::ui::settings::locale_chinese()),
+                tr_text(az::msg::ui::settings::locale_traditional())},
                ui.locale.get(),
                [&ui, &state](int index) {
                  ui.locale.set(index);
                  apply_ui_locale(
-                     state, static_cast<azgui::LocaleMode>(std::clamp(index, 0, 2)));
+                     state, static_cast<azgui::LocaleMode>(std::clamp(index, 0, 3)));
                  refresh_localized_dialogs_soon(state);
                })),
        settings_row(
@@ -6132,6 +6267,11 @@ void refresh_prompts(AppState &state) {
   state.close_dialog = close_dialog.get();
   close_dialog->set_content(build_close_confirm(state));
   (void)host->add_overlay(au::Node{close_dialog});
+  auto post_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.post_dialog = post_dialog.get();
+  post_dialog->set_content(au::Node{au::Text(std::string{})});
+  (void)host->add_overlay(au::Node{post_dialog});
   auto prompt_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.prompts.dialog = prompt_dialog.get();

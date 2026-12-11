@@ -66,7 +66,7 @@ auto sanitize_settings(AppSettings value) -> AppSettings {
   value.theme = static_cast<ThemeMode>(
       std::clamp(static_cast<int>(value.theme), 0, 2));
   value.locale = static_cast<LocaleMode>(
-      std::clamp(static_cast<int>(value.locale), 0, 2));
+      std::clamp(static_cast<int>(value.locale), 0, 3));
   value.level = std::clamp(value.level, 0, 9);
   value.format = std::clamp(value.format, 0, 3);
   value.threads = std::clamp(value.threads, 0, 256);
