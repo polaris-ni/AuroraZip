@@ -89,6 +89,8 @@ add_library(az_core STATIC
         src/core/tools/info.cpp
         src/core/tools/integrity.cpp
         src/core/tools/repair.cpp
+        src/core/tools/scan.cpp
+        src/core/tools/sfx.cpp
         src/core/codepage/codepage.cpp
         src/core/io/archive.cpp
         src/core/io/path.cpp
@@ -384,6 +386,17 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_tools PRIVATE az_core)
     target_compile_definitions(utest_tools PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/tools")
     add_test(NAME utest_tools COMMAND utest_tools)
+
+    # T9.3: the scan hook is driven by a fake scanner whose exit code encodes the
+    # verdict, so exit-code mapping and the timeout path stay deterministic on CI.
+    add_executable(az_fake_scanner tests/fake_scanner.cpp)
+    add_executable(utest_scan tests/utest_scan.cpp)
+    target_link_libraries(utest_scan PRIVATE az_core)
+    target_compile_definitions(utest_scan PRIVATE
+                               AZ_FAKE_SCANNER="$<TARGET_FILE:az_fake_scanner>"
+                               AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/scan")
+    add_dependencies(utest_scan az_fake_scanner)
+    add_test(NAME utest_scan COMMAND utest_scan)
 
     add_executable(utest_hash tests/utest_hash.cpp)
     target_link_libraries(utest_hash PRIVATE az_core)

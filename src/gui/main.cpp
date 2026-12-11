@@ -53,6 +53,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/pa/vault.h"
 #include "az/security/risky.h"
 #include "az/security/strength.h"
+#include "az/tools/scan.h"
 #include "az/version.h"
 #include "gui/archive_io.h"
 #include "gui/entry_index.h"
@@ -645,6 +646,7 @@ struct SettingsState {
   au::State<int> complete{0};
   au::State<bool> telemetry{false};
   au::State<bool> risk_warn{true};
+  au::State<bool> scan_before_extract{false};
   au::State<bool> remember_passwords{false};
   au::State<std::string> risk_extra{std::string{}};
   au::State<std::string> risk_allowed{std::string{}};
@@ -1072,6 +1074,7 @@ void persist_settings(AppState &state);
 /// @param state Root state。
 /// @param job 已编译的解压任务。
 void request_extract(AppState &state, az::JobSpec job);
+void begin_extract(AppState &state, az::JobSpec job);
 
 /// @brief Show the settings dialog with freshly loaded control states.
 /// @param state Root state.
@@ -4729,7 +4732,7 @@ void open_risky_gate(AppState &state, az::JobSpec job,
 /// @brief 提交一次解压：先按设置扫描风险条目，命中时先问再跑（FR-SEC-08）。
 /// @param state Root state。
 /// @param job 已编译的解压任务。
-void request_extract(AppState &state, az::JobSpec job) {
+void begin_extract(AppState &state, az::JobSpec job) {
   az::security::RiskyPolicy policy;
   policy.warn = state.settings.risk_warn;
   policy.extra = az::security::parse_extension_list(state.settings.risk_extra);
@@ -4749,6 +4752,32 @@ void request_extract(AppState &state, az::JobSpec job) {
     }
   }
   submit(job, state);
+}
+
+/// @brief 解压前可选病毒扫描；扫描失败/超时只提示，不阻断（FR-EXT-08）。
+/// @param state Root state。
+/// @param job 已编译的解压任务。
+void request_extract(AppState &state, az::JobSpec job) {
+  if (!state.settings.scan_before_extract || job.archive.empty()) {
+    begin_extract(state, std::move(job));
+    return;
+  }
+  const std::string archive = job.archive;
+  state.status.set(tr_text(az::msg::ui::status::scanning()));
+  auto task = au::async([archive]() { return az::tools::scan_file(archive); });
+  task.then([&state, job](const au::Result<az::tools::ScanResult> &result) mutable {
+    if (result) {
+      const az::tools::ScanResult &scan = result.value();
+      if (scan.verdict == az::tools::ScanVerdict::Threat) {
+        state.status.set(tr_text(az::msg::ui::status::scan_threat()) + " " + scan.message);
+      } else if (scan.verdict != az::tools::ScanVerdict::Clean) {
+        state.status.set(tr_text(az::msg::ui::status::scan_warning()) + " " + scan.message);
+      }
+    } else {
+      state.status.set(tr_text(az::msg::ui::status::scan_warning()) + " scanner task failed");
+    }
+    begin_extract(state, std::move(job));
+  });
 }
 
 /// @brief Reverse-prompt actions (implemented below the dialog builder).
@@ -5475,6 +5504,7 @@ void load_settings(AppState &state) {
   ui.complete.set(static_cast<int>(state.settings.complete));
   ui.telemetry.set(state.settings.telemetry);
   ui.risk_warn.set(state.settings.risk_warn);
+  ui.scan_before_extract.set(state.settings.scan_before_extract);
   ui.remember_passwords.set(state.settings.remember_passwords);
   ui.risk_extra.set(state.settings.risk_extra);
   ui.risk_allowed.set(state.settings.risk_allowed);
@@ -5514,6 +5544,7 @@ void persist_settings(AppState &state) {
   value.complete = static_cast<azgui::CompleteAction>(ui.complete.get());
   value.telemetry = ui.telemetry.get();
   value.risk_warn = ui.risk_warn.get();
+  value.scan_before_extract = ui.scan_before_extract.get();
   value.remember_passwords = ui.remember_passwords.get();
   const bool vault_was_on = state.settings.remember_passwords;
   value.risk_extra = ui.risk_extra.get();
@@ -6007,6 +6038,10 @@ auto build_settings(AppState &state) -> au::Node {
            az::msg::ui::settings::risk_warn(),
            az::msg::ui::settings::risk_warn_hint(),
            setting_switch(state, ui.risk_warn)),
+       settings_row(
+           az::msg::ui::settings::scan_before_extract(),
+           az::msg::ui::settings::scan_before_extract_hint(),
+           setting_switch(state, ui.scan_before_extract)),
        settings_row(
            az::msg::ui::settings::remember_passwords(),
            az::msg::ui::settings::remember_passwords_hint(),

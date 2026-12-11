@@ -15,13 +15,13 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <new>
 #include <string>
 #include <string_view>
 #include <vector>
-
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -37,6 +37,9 @@
 #include "az/diagnostics/diagnostics.h"
 #include "az/exit_map.h"
 #include "az/jobspec.h"
+#include "az/io/path.h"
+#include "az/tools/scan.h"
+#include "az/tools/sfx.h"
 #include "spec.h"
 #include "rules.h"
 #include "credentials.h"
@@ -59,6 +62,8 @@ using PositionalSchema = aurora::cli::PositionalSchema;
 using Arity = aurora::cli::Arity;
 using ValueKind = aurora::cli::ValueKind;
 using EarlyView = aurora::cli::EarlyView;
+
+namespace fs = std::filesystem;
 
 /// @brief Read the last occurrence of a string option (rule four: last wins).
 auto take(const aurora::cli::Arguments &args, const char *name, std::string &dst) -> void {
@@ -222,7 +227,93 @@ auto acquire_password(const aurora::cli::Arguments &args, const az::JobSpec &job
     return true;
 }
 
+/// @brief Show a small SFX notice without requiring the console.
+auto sfx_notice(const std::string &text, bool question) -> bool {
+#ifdef _WIN32
+    const std::wstring wide = az::io::to_path(text).wstring();
+    const UINT flags = question ? (MB_OKCANCEL | MB_ICONWARNING) : (MB_OK | MB_ICONINFORMATION);
+    return MessageBoxW(nullptr, wide.c_str(), L"AuroraZip", flags) == IDOK;
+#else
+    std::fputs(text.c_str(), stderr);
+    std::fputc('\n', stderr);
+    return true;
+#endif
+}
+
+/// @brief Extract an SFX payload into a directory named after the executable.
+auto run_sfx(const std::string &self, const az::tools::SfxInfo &info) -> int {
+    if (!info.prompt.empty() && !sfx_notice(info.prompt, true)) {
+        return static_cast<int>(az::AzExit::Cancelled);
+    }
+    std::error_code ec;
+    fs::path temp_root = fs::temp_directory_path(ec);
+    if (ec) {
+        sfx_notice("Cannot access the temporary directory.", false);
+        return static_cast<int>(az::AzExit::Fatal);
+    }
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::string suffix = info.suffix.empty() ? ".bin" : info.suffix;
+    const fs::path temp_archive = temp_root / ("aurorazip-sfx-" + std::to_string(stamp) + suffix);
+    const auto extracted = az::tools::extract_sfx_payload(self, info, az::io::to_utf8(temp_archive));
+    if (!extracted.ok()) {
+        sfx_notice(extracted.error().message, false);
+        return static_cast<int>(az::AzExit::Fatal);
+    }
+
+    const fs::path self_path = az::io::to_path(self);
+    fs::path out_dir = fs::current_path(ec) / self_path.stem();
+    if (ec) {
+        out_dir = self_path.parent_path() / self_path.stem();
+        ec.clear();
+    }
+    fs::create_directories(out_dir, ec);
+    if (ec) {
+        (void)fs::remove(temp_archive, ec);
+        sfx_notice("Cannot create the extraction directory.", false);
+        return static_cast<int>(az::AzExit::Fatal);
+    }
+
+    az::JobSpec job;
+    job.action = az::AzAction::Extract;
+    job.archive = az::io::to_utf8(temp_archive);
+    job.out_dir = az::io::to_utf8(out_dir);
+    job.extract_mode = az::AzExtractMode::Here;
+    job.overwrite = az::AzOverwrite::KeepOld;
+    job.assume_yes = true;
+    job.quiet = true;
+
+    az_error_info detail = {};
+    detail.struct_size = sizeof(detail);
+    az_task task = az_job_from_json(job.to_json().c_str(), &detail);
+    if (task == nullptr) {
+        (void)fs::remove(temp_archive, ec);
+        sfx_notice(detail.message != nullptr ? detail.message : "The SFX payload was rejected.", false);
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+    az_status status = az_task_start(task, nullptr, nullptr, &detail);
+    if (status == AZ_OK) {
+        status = az_task_wait(task, 0, &detail);
+    }
+    az_task_free(task);
+    (void)fs::remove(temp_archive, ec);
+    if (status != AZ_OK) {
+        sfx_notice(detail.message != nullptr ? detail.message : "The SFX extraction failed.", false);
+        return static_cast<int>(status);
+    }
+    sfx_notice("Extracted to " + az::io::to_utf8(out_dir), false);
+    return static_cast<int>(az::AzExit::Ok);
+}
+
 auto real_main(int argc, char **argv) -> int {
+    if (argc == 1) {
+        const std::string self = az::tools::current_executable();
+        if (!self.empty()) {
+            if (const auto info = az::tools::read_sfx_info(self); info.has_value()) {
+                return run_sfx(self, *info);
+            }
+        }
+    }
+
     // FR-CLI-10: policy options are defaults, so they are inserted *before* the real
     // argv. Explicit user tokens stay last and win through last-wins (02 §7).
     std::vector<std::string> env_owned;
@@ -311,6 +402,28 @@ auto real_main(int argc, char **argv) -> int {
 
     az::JobSpec job;
     to_jobspec(invocation.value(), job);
+    const aurora::cli::Arguments &args = invocation.value().arguments;
+    const bool scan_before_extract = args.flag("scan");
+    std::string scan_command;
+    take(args, "scan-command", scan_command);
+    const bool create_sfx = args.flag("sfx");
+    std::string sfx_prompt;
+    std::string sfx_icon;
+    take(args, "sfx-prompt", sfx_prompt);
+    take(args, "sfx-icon", sfx_icon);
+    if (scan_before_extract && job.action != az::AzAction::Extract &&
+        job.action != az::AzAction::ExtractFlat) {
+        std::fprintf(stderr, "%s: --scan is only available for extraction\n", az::kCliCommand);
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+    if (create_sfx && job.action != az::AzAction::Add && job.action != az::AzAction::Update) {
+        std::fprintf(stderr, "%s: --sfx is only available for -a/-u\n", az::kCliCommand);
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+    if (!create_sfx && (!sfx_prompt.empty() || !sfx_icon.empty())) {
+        std::fprintf(stderr, "%s: --sfx-prompt/--sfx-icon require --sfx\n", az::kCliCommand);
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
     if (auto expanded = az::cli::expand_listfiles(job.inputs); !expanded) {
         std::fprintf(stderr, "%s: %s\n", az::kCliCommand, expanded.error().message.c_str());
         return static_cast<int>(az::exit_for(expanded.error()));
@@ -365,11 +478,27 @@ auto real_main(int argc, char **argv) -> int {
     // Invariant I-2: the only way in is the azapi C ABI, fed by the JobSpec JSON.
     az_error_info detail = {};
     detail.struct_size = sizeof(az_error_info);
+    bool scan_warning = false;
+    if (scan_before_extract) {
+        az::tools::ScanSettings scan_settings;
+        scan_settings.command = scan_command;
+        const az::tools::ScanResult scan = az::tools::scan_file(job.archive, scan_settings);
+        if (scan.verdict != az::tools::ScanVerdict::Clean) {
+            scan_warning = true;
+            std::fprintf(stderr, "%s: warning: %s (%s)\n", az::kCliCommand, scan.message.c_str(),
+                         scan.scanner.empty() ? "no scanner" : scan.scanner.c_str());
+        }
+    }
     std::shared_ptr<az::SecureBuffer> secret;
     std::string password_error;
     if (!acquire_password(invocation.value().arguments, job, secret, password_error)) {
         std::fprintf(stderr, "%s: %s (%s)\n", az::kCliCommand, password_error.c_str(),
                      az::to_slug(az::AzErrorCode::CliOptionInvalid));
+        return static_cast<int>(az::AzExit::CommandLine);
+    }
+    if (create_sfx && secret != nullptr) {
+        std::fprintf(stderr, "%s: --sfx cannot wrap an encrypted archive; create it without a password\n",
+                     az::kCliCommand);
         return static_cast<int>(az::AzExit::CommandLine);
     }
 
@@ -414,6 +543,24 @@ auto real_main(int argc, char **argv) -> int {
         }
     }
     az_task_free(task);
+    if (status == AZ_OK && create_sfx) {
+        const std::string output = az::tools::default_sfx_output(job.archive);
+        az::tools::SfxOptions options;
+        options.template_exe = az::tools::current_executable();
+        options.prompt = sfx_prompt;
+        options.icon = sfx_icon;
+        const auto made = az::tools::make_sfx(job.archive, output, options);
+        if (!made.ok()) {
+            std::fprintf(stderr, "%s: %s\n", az::kCliCommand, made.error().message.c_str());
+            return static_cast<int>(az::AzExit::Fatal);
+        }
+        if (!job.quiet) {
+            std::printf("SFX created: %s\n", output.c_str());
+        }
+    }
+    if (status == AZ_OK && scan_warning) {
+        return static_cast<int>(az::AzExit::Warning);
+    }
     return static_cast<int>(status);
 }
 

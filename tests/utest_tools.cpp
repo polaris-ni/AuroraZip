@@ -27,6 +27,7 @@
 #include "az/format/registry.h"
 #include "az/tools/info.h"
 #include "az/tools/integrity.h"
+#include "az/tools/sfx.h"
 
 #ifndef AZ_INTEROP_DIR
 #define AZ_INTEROP_DIR "."
@@ -268,6 +269,40 @@ void test_comments(const fs::path &dir) {
     expect(az::tools::read_comment(seven.string()).value().empty(), "7z reports no comment");
 }
 
+void test_sfx(const fs::path &dir) {
+    const fs::path archive = dir / "payload.zip";
+    build_archive(archive, Format::Zip, {file_spec("inside.txt", "sfx payload")}, "store");
+    const std::string original = slurp(archive);
+
+    const std::string self = az::tools::current_executable();
+    expect(!self.empty(), "the test process reports its own executable");
+    az::tools::SfxOptions options;
+    options.template_exe = self;
+    options.prompt = "Open the archive?";
+    const fs::path sfx = dir / "payload.exe";
+    const auto made = az::tools::make_sfx(archive.string(), sfx.string(), options);
+    expect(static_cast<bool>(made), "an SFX is created from the current executable");
+    if (made) {
+        const auto info = az::tools::read_sfx_info(sfx.string());
+        expect(info.has_value(), "the SFX footer is readable");
+        if (info) {
+            expect(info->suffix == ".zip", "the footer keeps the archive suffix");
+            expect(info->prompt == "Open the archive?", "the prompt round-trips as UTF-8");
+            expect(info->archive_size == original.size(), "the footer records the archive size");
+            const fs::path unpacked = dir / "unpacked.zip";
+            const auto extracted = az::tools::extract_sfx_payload(sfx.string(), *info, unpacked.string());
+            expect(static_cast<bool>(extracted), "the payload is copied out of the SFX");
+            expect(slurp(unpacked) == original, "the extracted payload is byte-identical");
+        }
+    }
+
+    const auto same = az::tools::make_sfx(archive.string(), archive.string(), options);
+    expect(!same && same.error().code == AzErrorCode::JobspecInvalid,
+           "an SFX output equal to its input is refused");
+    expect(!az::tools::read_sfx_info(archive.string()).has_value(),
+           "a plain archive carries no SFX footer");
+}
+
 }  // namespace
 
 int main() {
@@ -279,6 +314,7 @@ int main() {
         test_integrity_cancel(dir);
         test_info(dir);
         test_comments(dir);
+        test_sfx(dir);
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAIL: unexpected exception: %s\n", error.what());
         ++g_failures;

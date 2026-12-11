@@ -106,6 +106,7 @@ void test_option_vocabulary() {
         "yes",  "quiet", "verbose", "recursive", "solid",      "format", "level", "threads", "dict", "out",
         "password", "password-file", "volume", "overwrite", "extract-mode", "include", "exclude", "codepage",
         "algorithm", "progress", "log", "post-action", "stdin", "stdout", "json", "sfx",
+        "sfx-prompt", "sfx-icon", "scan", "scan-command",
     };
     for (const auto &name : required) {
         expect(find_option(spec, name) != nullptr, "the option vocabulary is complete");

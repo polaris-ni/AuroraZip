@@ -75,6 +75,7 @@ auto test_round_trip() -> int {
   input.temp_dir = "D:/temp/az";
   input.complete = azgui::CompleteAction::Exit;
   input.telemetry = true;
+  input.scan_before_extract = true;
 
   const auto map = azgui::settings_to_map(input);
   const auto output = azgui::settings_from_map(map, azgui::AppSettings{});
@@ -101,6 +102,8 @@ auto test_round_trip() -> int {
   failed += !expect(output.temp_dir == input.temp_dir, "temp_dir");
   failed += !expect(output.complete == input.complete, "complete");
   failed += !expect(output.telemetry == input.telemetry, "telemetry");
+  failed += !expect(output.scan_before_extract == input.scan_before_extract,
+                    "scan_before_extract");
   return failed;
 }
 

@@ -110,6 +110,7 @@ auto settings_to_map(const AppSettings &value)
   map["advanced.complete"] = std::to_string(static_cast<int>(s.complete));
   map["advanced.telemetry"] = bool_text(s.telemetry);
   map["security.risk_warn"] = bool_text(s.risk_warn);
+  map["security.scan_before_extract"] = bool_text(s.scan_before_extract);
   map["security.remember_passwords"] = bool_text(s.remember_passwords);
   map["security.risk_extra"] = s.risk_extra;
   map["security.risk_allowed"] = s.risk_allowed;
@@ -150,6 +151,8 @@ auto settings_from_map(const std::unordered_map<std::string, std::string> &map,
       map, "advanced.complete", static_cast<int>(value.complete)));
   value.telemetry = read_bool(map, "advanced.telemetry", value.telemetry);
   value.risk_warn = read_bool(map, "security.risk_warn", value.risk_warn);
+  value.scan_before_extract =
+      read_bool(map, "security.scan_before_extract", value.scan_before_extract);
   value.remember_passwords = read_bool(map, "security.remember_passwords", value.remember_passwords);
   value.risk_extra = read_string(map, "security.risk_extra", value.risk_extra);
   value.risk_allowed = read_string(map, "security.risk_allowed", value.risk_allowed);

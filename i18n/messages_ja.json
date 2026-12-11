@@ -28,6 +28,9 @@
     "ui.status.test_wip": "アーカイブのテストはタスク パイプラインとともに行われます。",
     "ui.status.delete_wip": "エントリの削除はエントリ パイプラインとともに行われます。",
     "ui.status.task_pinned": "タスク センターはステータス バーの上に固定されます。",
+    "ui.status.scanning": "Windows Defender でアーカイブをスキャンしています…",
+    "ui.status.scan_warning": "スキャンの警告：",
+    "ui.status.scan_threat": "Windows Defender が脅威を報告しました。展開は続行します。",
     "ui.status.settings_wip": "設定は T6.3 に到着します。",
     "ui.status.drag_out_ok": "ドロップターゲットまでドラッグアウト",
     "ui.status.drag_cancelled": "ドラッグがキャンセルされました",
@@ -202,6 +205,8 @@
         }
       }
     },
+    "ui.settings.scan_before_extract": "展開前のウイルス スキャン",
+    "ui.settings.scan_before_extract_hint": "展開前に Windows Defender でスキャンします。スキャン失敗は警告のみで、展開は停止しません。",
     "ui.settings.title": "設定 · AuroraZip",
     "ui.settings.tab_general": "一般的な",
     "ui.settings.tab_theme": "テーマと言語",

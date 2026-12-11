@@ -97,9 +97,9 @@
 
 ## T9 · M2/M3 追加项
 
-- [~] T9.1 SFX 创建（图标/提示注入）（FR-FMT-03；01 §8）——未落地：`--sfx` 仍是 planned 标志；需要自解压 stub 可执行体 + 图标资源 + 追加档案定位（EOCD 扫描），并解决 stub 的代码签名/杀软误报，留待发布阶段单独立项
-- [~] T9.2 zip 分卷/恢复记录完善、格式转换、分卷合并（01 §10；FR-TOOL-05/06）——未落地：zip 多盘分卷与恢复记录按结构性拒绝（无写侧盘号/偏移支持）；格式转换与分卷合并需要新 JobSpec 动作（先走 `codespec/changes/` 提案），本轮不擅自扩 ABI
-- [~] T9.3 NTFS ACL、注释写入、完成后动作、病毒扫描钩子（FR-CMP-07/12/14、FR-EXT-08）——已完成：注释读写（`format::zip::set_comment` + 工具层，`utest_tools` 覆盖）、完成后动作（GUI 任务成功后就 `post_action` 弹二次确认，确认后执行 shutdown/sleep/exit；`build_post_confirm` + `run_post_action`，需 `powrprof/advapi32`）。待完成：NTFS ACL 采样、病毒扫描外部命令钩子（需进程边界与失败不阻断策略），P2 留后续
+- [x] T9.1 SFX 创建（图标/提示注入）（FR-FMT-03；01 §8）——已完成未签名路径：`--sfx` + `--sfx-prompt`/`--sfx-icon`，复制当前 CLI、注入 `.ico` 资源后追加档案与 48 字节 footer；无参数启动读 footer 自解压。`utest_tools` 覆盖打包/读回/载荷逐字节一致，`build\vs-x64-local` 实机跑通「创建 SFX → 双击自解压到同名目录」。代码签名与发布证书不在本任务范围（发布流水线单独立项），未签名 SFX 会触发 SmartScreen/杀软提示，文档如实标注
+- [~] T9.2 zip 分卷/恢复记录完善、格式转换、分卷合并（01 §10；FR-TOOL-05/06）——提案已写：`codespec/changes/format-convert-volume-merge/proposal.md`（JobSpec v2 只追加 `convert`/`merge` 两个动作、不新增键，复用 `archive`/`inputs`/`format`/`volume`；转换走 reader→writer 流式管道，合并走 `discover`/`join` + 可选 `split`，目标临时档原子替换）。待评审后按提案 §6 落地；zip 多盘分卷与恢复记录仍按结构性拒绝，不在本提案范围
+- [~] T9.3 NTFS ACL、注释写入、完成后动作、病毒扫描钩子（FR-CMP-07/12/14、FR-EXT-08）——已完成：注释读写（`format::zip::set_comment` + 工具层，`utest_tools` 覆盖）、完成后动作（GUI 任务成功后就 `post_action` 弹二次确认，确认后执行 shutdown/sleep/exit；`build_post_confirm` + `run_post_action`，需 `powrprof/advapi32`）、病毒扫描钩子（`az/tools/scan.h`：Windows Defender `MpCmdRun.exe`，60 s 超时，0/2/其它→Clean/Threat/Failed，失败只警告不阻断；CLI `--scan`/`--scan-command`，GUI 设置开关 `security.scan_before_extract`；`utest_scan` 用假扫描器钉住退出码映射与超时）。待完成：NTFS ACL 采样/保留（P2，需 POSIX 侧同口径），因此本任务保持 `[~]`
 - [~] T9.4 macOS/Linux pa 与 Shell 对应集成、同源构建矩阵扩展（04 §5/6.1；Q1 M3）——未落地：本机无 POSIX 环境可验证；代码中 Windows 专属面已 `#ifdef` 隔离，但 pa（DPAPI/通知）与 Shell（COM）仍只有 Win 实现，需 M3 在目标平台补实现并扩 CI 矩阵
 - [x] T9.5 繁中/日/韩语料（FR-GUI-09 P1）——繁中：`i18n/messages_zh-Hant-TW.json`（367 条，opencc s2twp 机转 + 专有名词复核）+ `LocaleMode::Traditional` + 设置页「繁体中文」档 + `normalize_tag` 识别 TW/HK/MO/Hant；日/韩：`messages_ja.json`/`messages_ko.json` 各 367 条（与 en 键集、占位符集合、ICU plural 结构逐条对齐，机器翻译，`clients5` 端点生成并人工修占位符/复数分支）+ `LocaleMode::Japanese/Korean`（4/5）+ 设置页「日本語/한국어」两档 + `normalize_tag` 识别 ja/ko + CMake `LOCALES` 四语种；`gen_i18n` 重建通过，全量 ctest 79/79。机器译文，发布前需母语审校（P2）
 

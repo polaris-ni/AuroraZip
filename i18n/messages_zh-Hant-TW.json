@@ -30,6 +30,9 @@
     "ui.status.test_wip": "檔案測試將隨任務管線接入。",
     "ui.status.delete_wip": "刪除條目將隨條目管線接入。",
     "ui.status.task_pinned": "任務中心固定在狀態列上方。",
+    "ui.status.scanning": "正在用 Windows Defender 掃描封存檔…",
+    "ui.status.scan_warning": "掃描警告：",
+    "ui.status.scan_threat": "Windows Defender 回報威脅；仍將繼續解壓縮。",
     "ui.status.settings_wip": "設定中心將在 T6.3 落地。",
     "ui.status.drag_out_ok": "已拖放到目標位置",
     "ui.status.drag_cancelled": "已取消拖放",
@@ -204,6 +207,8 @@
         }
       }
     },
+    "ui.settings.scan_before_extract": "解壓縮前病毒掃描",
+    "ui.settings.scan_before_extract_hint": "先用 Windows Defender 掃描封存檔；掃描失敗只提示，不阻斷解壓縮。",
     "ui.settings.title": "設定 · AuroraZip",
     "ui.settings.tab_general": "常規",
     "ui.settings.tab_theme": "主題與語言",

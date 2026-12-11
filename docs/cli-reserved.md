@@ -34,7 +34,7 @@
 
 ## 仅长指令（短位保留）
 
-`--dict`（V1.4 起取消原 `-d` 短位，避让动作 `-d/--delete`）、`--volume`、`--overwrite`、`--keep-old`、`--skip`、`--include`、`--exclude`、`--sfx`、`--stdin`、`--stdout`、`--json`、`--progress`、`--log`、`--algorithm`、`--password-file`、`--password-prompt`、`--codepage`、`--preset`、`--extract-mode`、`--post-action`。
+`--dict`（V1.4 起取消原 `-d` 短位，避让动作 `-d/--delete`）、`--volume`、`--overwrite`、`--keep-old`、`--skip`、`--include`、`--exclude`、`--sfx`、`--sfx-prompt`、`--sfx-icon`、`--scan`、`--scan-command`、`--stdin`、`--stdout`、`--json`、`--progress`、`--log`、`--algorithm`、`--password-file`、`--password-prompt`、`--codepage`、`--preset`、`--extract-mode`、`--post-action`。
 
 ## 空闲短位
 

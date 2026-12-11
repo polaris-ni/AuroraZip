@@ -86,6 +86,7 @@ struct AppSettings {
 
   // Security (T2.5, FR-SEC-04/08; 05 §2/§5)
   bool risk_warn = true;         ///< scan entries for executable payloads before extracting
+  bool scan_before_extract = false; ///< run Windows Defender on the archive before extracting
   bool remember_passwords = false; ///< keep archive passwords in the DPAPI vault (05 §6)
   std::string risk_extra;        ///< extra risky extensions, e.g. "xyz, foo"
   std::string risk_allowed;      ///< exemptions from the builtin risky list, e.g. "lnk"

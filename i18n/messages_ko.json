@@ -28,6 +28,9 @@
     "ui.status.test_wip": "아카이브 테스트는 작업 파이프라인과 함께 도착합니다.",
     "ui.status.delete_wip": "항목 삭제는 항목 파이프라인과 함께 이루어집니다.",
     "ui.status.task_pinned": "작업 센터는 상태 표시줄 위에 고정되어 있습니다.",
+    "ui.status.scanning": "Windows Defender로 압축 파일을 검사하는 중...",
+    "ui.status.scan_warning": "검사 경고:",
+    "ui.status.scan_threat": "Windows Defender가 위협을 보고했습니다. 압축 풀기를 계속합니다.",
     "ui.status.settings_wip": "설정은 T6.3에 도착합니다.",
     "ui.status.drag_out_ok": "드롭 대상으로 드래그",
     "ui.status.drag_cancelled": "드래그가 취소되었습니다.",
@@ -202,6 +205,8 @@
         }
       }
     },
+    "ui.settings.scan_before_extract": "압축 풀기 전 바이러스 검사",
+    "ui.settings.scan_before_extract_hint": "압축 풀기 전에 Windows Defender로 검사합니다. 검사가 실패해도 경고만 표시하고 압축 풀기는 중단하지 않습니다.",
     "ui.settings.title": "설정 · AuroraZip",
     "ui.settings.tab_general": "일반적인",
     "ui.settings.tab_theme": "테마 및 언어",

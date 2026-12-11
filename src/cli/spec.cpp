@@ -174,7 +174,11 @@ auto command_spec() noexcept -> const CommandSpec & {
         spec.options.push_back(flag_option("stdin", '\0', "read the payload from standard input"));
         spec.options.push_back(flag_option("stdout", '\0', "write the payload to standard output"));
         spec.options.push_back(flag_option("json", '\0', "structured output for list / test / info"));
-        spec.options.push_back(flag_option("sfx", '\0', "create a self-extracting executable (planned)"));
+        spec.options.push_back(flag_option("sfx", '\0', "append the archive to this executable (unsigned SFX)"));
+        spec.options.push_back(value_option("sfx-prompt", '\0', "TEXT", "prompt shown by the SFX before extraction"));
+        spec.options.push_back(value_option("sfx-icon", '\0', "PATH", "replace the SFX icon from an .ico file"));
+        spec.options.push_back(flag_option("scan", '\0', "scan the archive with Windows Defender before extracting"));
+        spec.options.push_back(value_option("scan-command", '\0', "PATH", "scanner executable; default is Windows Defender"));
 
         {
             // Rule four: `--no-` negation is a declared companion that conflicts with
