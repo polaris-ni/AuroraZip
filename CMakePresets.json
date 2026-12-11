@@ -45,10 +45,10 @@
     },
     {
       "name": "ninja-arm64",
-      "displayName": "Ninja + MSVC ARM64 cross (msvc-dev-cmd -arch arm64 required)",
+      "displayName": "Ninja + MSVC ARM64 cross (msvc-dev-cmd amd64_arm64 required)",
+      "description": "Ninja cannot take CMAKE_GENERATOR_PLATFORM; target arch follows the active vcvarsall environment. CI uses the vs-arm64 preset instead.",
       "inherits": "base",
-      "generator": "Ninja Multi-Config",
-      "cacheVariables": { "CMAKE_GENERATOR_PLATFORM": "ARM64" }
+      "generator": "Ninja Multi-Config"
     },
     {
       "name": "ninja-clang-x64",

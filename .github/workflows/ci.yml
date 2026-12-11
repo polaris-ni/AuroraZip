@@ -64,11 +64,11 @@ jobs:
         with:
           arch: amd64_arm64
 
-      - name: Configure (ninja-arm64)
-        run: cmake --preset ninja-arm64
+      - name: Configure (vs-arm64, VS generator)
+        run: cmake --preset vs-arm64
 
       - name: Build (Release)
-        run: cmake --build --preset ninja-arm64 --parallel
+        run: cmake --build --preset vs-arm64 --parallel
 
   clang-x64:
     name: clang-cl x64 · build smoke
@@ -81,6 +81,11 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      # runner 预装的 clang-cl 版本旧于 VS18 MSVC STL 的要求（STL1000: 需要
+      # Clang 22+），choco 安装社区维护的 llvm 新版（shim 会排在 PATH 前面）。
+      - name: Install current LLVM (clang-cl)
+        run: choco install llvm -y --no-progress
 
       - name: Configure (ninja-clang-x64)
         run: cmake --preset ninja-clang-x64
