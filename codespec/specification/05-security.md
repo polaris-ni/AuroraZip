@@ -106,7 +106,8 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 - 内层：逐行 `base64(档案名) 空格 base64(密码)`；解析时跳过空行与半截记录（前向兼容），非法 base64 或 DPAPI 失败直接报错，不静默清库。
 - 写入：先写 `vault.json.tmp` 再 `rename` 替换（失败时先删旧文件再试一次），避免半截文件把整库读废；目录不存在时创建。
 - API：`set/find/erase/clear/size/path`，同名写入即覆盖；`load()` 在文件缺失时返回成功 + `false`（空库）。
-- 验证：`utest_vault` 覆盖缺失文件、同名覆盖、保存后密文不含明文、重开读回、删除持久化、垃圾文件被拒；全量 ctest 74/74。GUI/CLI 的「记住密码」接线（默认关闭、档案名粒度、解除记忆入口）留待 P2 交互面。
+- 验证：`utest_vault` 覆盖缺失文件、同名覆盖、保存后密文不含明文、重开读回、删除持久化、垃圾文件被拒；全量 ctest 74/74。
+- GUI 接线（P2）：设置 Advanced 新增 `security.remember_passwords`（默认关，键写进 `settings_model`）；开启后密码弹窗多一行「Remember on this device (encrypted)」，`submit_prompt_password` 命中勾选即 `vault.set(<档案全路径>, 密码)` + `save()`，落库失败只在状态栏提示、不阻塞应答；弹层打开时若开启且库里有该路径则预填密码（用户仍按 OK 才提交）。CLI 不写库（`-p`/`--password-file` 已足够，避免脚本环境静默持久化密码）。
 
 > 说明：文档此处按实现口径把存储路径写成 `vault.json`（早期写的是无扩展名的 `vault`），二者同一个文件。
 

@@ -49,6 +49,7 @@ CommandLineToArgvW(const wchar_t *lp_cmd_line, int *num_args);
 #include "az/io/path.h"
 #include "az/jobspec.h"
 #include "az/pa/platform.h"
+#include "az/pa/vault.h"
 #include "az/security/risky.h"
 #include "az/security/strength.h"
 #include "az/version.h"
@@ -589,6 +590,8 @@ struct PromptState {
   PromptNotice current;
   au::State<std::string> password{std::string{}};
   au::State<bool> remember{true};
+  au::State<bool> store{false}; ///< 记住到 DPAPI 密码库（仅当设置开启时可见）
+  bool used_vault = false;      ///< 本次弹层是否用已保存密码预填
   au::State<int> overwrite_choice{0}; ///< 0 keep newer, 1 replace, 2 skip, 3 rename
   au::State<bool> apply_to_all{true};
   au::State<std::string> error{std::string{}};
@@ -639,6 +642,7 @@ struct SettingsState {
   au::State<int> complete{0};
   au::State<bool> telemetry{false};
   au::State<bool> risk_warn{true};
+  au::State<bool> remember_passwords{false};
   au::State<std::string> risk_extra{std::string{}};
   au::State<std::string> risk_allowed{std::string{}};
   bool loaded = false;
@@ -671,6 +675,8 @@ struct PreviewState {
 struct AppState {
   /// @brief 匿名使用统计 JSONL 落盘路径（T7.4；`advanced.telemetry` 开启时才写入）。
   std::filesystem::path diag_usage_log;
+  /// @brief DPAPI 密码库（FR-SEC-06；`security.remember_passwords` 打开时读写）。
+  az::pa::Vault vault{az::pa::default_vault_path()};
   au::State<std::string> status{tr_text(az::msg::ui::status::no_archive())};
   au::State<std::string> archive{std::string{}};
   /// @brief 最近一次打开失败的引擎错误码与原始说明（空说明 = 无错误）。
@@ -4675,6 +4681,18 @@ void close_prompt_dialog(AppState &state);
     children.push_back(au::Node{std::move(password_node)});
     children.push_back(strength_meter(state, prompt.password));
     children.push_back(au::Node{std::move(remember_row)});
+    if (state.settings.remember_passwords) {
+      auto store = au::Checkbox(prompt.store);
+      store.set_modifier(au::Modifier{}.width(20.0F).height(20.0F));
+      auto store_label = au::Text(au::TextProps()
+                                      .set_content(az::msg::ui::prompt::remember_device())
+                                      .set_font_size(12.0F));
+      auto store_row =
+          au::Row({au::Node{std::move(store)}, au::Node{std::move(store_label)}});
+      store_row.set_gap(8.0F);
+      store_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+      children.push_back(au::Node{std::move(store_row)});
+    }
     children.push_back(au::Node{std::move(security)});
     children.push_back(au::Node{std::move(error)});
   } else {
@@ -4788,6 +4806,7 @@ void close_prompt_dialog(AppState &state) {
 void submit_prompt_password(AppState &state) {
   auto &prompt = state.prompts;
   const std::string &text = prompt.password.get();
+  const std::string typed = text;
   if (text.empty()) {
     prompt.error.set(tr_text(az::msg::ui::prompt::password_empty()));
     return;
@@ -4812,6 +4831,14 @@ void submit_prompt_password(AppState &state) {
     prompt.error.set(detail.message != nullptr ? detail.message
                                                 : "cannot answer the prompt");
     return;
+  }
+  if (state.settings.remember_passwords && prompt.store.get() &&
+      !state.archive.get().empty()) {
+    // 落库失败只是「没记住」，不阻塞本次应答：错误留在状态栏提示。
+    state.vault.set(state.archive.get(), typed);
+    if (!state.vault.save()) {
+      state.status.set(tr_text(az::msg::ui::prompt::vault_save_failed()));
+    }
   }
   if (prompt.remember.get()) {
     prompt.remembered = std::move(secret);
@@ -4868,6 +4895,15 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
   prompt.closing = false;
   prompt.current = std::move(notice);
   prompt.password.set(std::string{});
+  prompt.store.set(false);
+  prompt.used_vault = false;
+  if (prompt.current.kind == AZ_EVENT_NEEDS_PASSWORD &&
+      state.settings.remember_passwords && !state.archive.get().empty()) {
+    if (auto hit = state.vault.find(state.archive.get()); hit.has_value()) {
+      prompt.password.set(*hit);
+      prompt.used_vault = true;
+    }
+  }
   prompt.error.set(std::string{});
   prompt.remember.set(true);
   prompt.overwrite_choice.set(0);
@@ -5301,6 +5337,7 @@ void load_settings(AppState &state) {
   ui.complete.set(static_cast<int>(state.settings.complete));
   ui.telemetry.set(state.settings.telemetry);
   ui.risk_warn.set(state.settings.risk_warn);
+  ui.remember_passwords.set(state.settings.remember_passwords);
   ui.risk_extra.set(state.settings.risk_extra);
   ui.risk_allowed.set(state.settings.risk_allowed);
 }
@@ -5334,6 +5371,7 @@ void persist_settings(AppState &state) {
   value.complete = static_cast<azgui::CompleteAction>(ui.complete.get());
   value.telemetry = ui.telemetry.get();
   value.risk_warn = ui.risk_warn.get();
+  value.remember_passwords = ui.remember_passwords.get();
   value.risk_extra = ui.risk_extra.get();
   value.risk_allowed = ui.risk_allowed.get();
   state.settings = azgui::sanitize_settings(value);
@@ -5815,6 +5853,10 @@ auto build_settings(AppState &state) -> au::Node {
            az::msg::ui::settings::risk_warn(),
            az::msg::ui::settings::risk_warn_hint(),
            setting_switch(state, ui.risk_warn)),
+       settings_row(
+           az::msg::ui::settings::remember_passwords(),
+           az::msg::ui::settings::remember_passwords_hint(),
+           setting_switch(state, ui.remember_passwords)),
        settings_row(
            az::msg::ui::settings::risk_extra(),
            az::msg::ui::settings::risk_extra_hint(),
