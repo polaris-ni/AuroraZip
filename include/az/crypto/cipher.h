@@ -76,6 +76,42 @@ class AesCtr final {
     std::unique_ptr<Impl> impl_;
 };
 
+/// @brief Incremental plain SHA-1 (FIPS 180-4), for containers that identify payload by it.
+///
+/// WIM single-instances its blobs by SHA-1, so the WIM reader both looks blobs up by digest
+/// and re-checks every stream it hands out (TASK.md T1.6). This is a plain hash: unlike
+/// `HmacSha1` it keys nothing, so it carries no wipe obligations and lives behind the same
+/// backend gate (`AZ_HAVE_7Z_CONTAINER`, the SDK's public-domain `Sha1.c`).
+class Sha1 final {
+  public:
+    /// @brief Empty instance; `ready()` reports whether a backend exists.
+    Sha1() noexcept;
+    ~Sha1();
+
+    Sha1(const Sha1 &) = delete;
+    auto operator=(const Sha1 &) -> Sha1 & = delete;
+    Sha1(Sha1 &&) = delete;
+    auto operator=(Sha1 &&) -> Sha1 & = delete;
+
+    /// @brief Whether this build can hash (false without the SDK's SHA-1 core).
+    /// @return true when `update()`/`finish()` work.
+    [[nodiscard]] auto ready() const noexcept -> bool;
+
+    /// @brief Absorb message bytes.
+    /// @param data Bytes to absorb; may be nullptr when `size` is 0.
+    /// @param size Byte count.
+    void update(const std::uint8_t *data, std::size_t size) noexcept;
+
+    /// @brief Complete the digest.
+    /// @return 20 digest bytes, or FormatUnsupported when there is no backend.
+    [[nodiscard]] auto finish() -> Result<std::array<std::uint8_t, 20>>;
+
+  private:
+    struct Impl;
+
+    std::unique_ptr<Impl> impl_;
+};
+
 /// @brief Incremental HMAC-SHA1 (RFC 2104) over ciphertext.
 class HmacSha1 final {
   public:

@@ -1281,6 +1281,310 @@ def make_msi_v4(path):
         handle.write(builder.build())
 
 
+def wim_pack_bits(bits: list[int]) -> bytes:
+    """Pack bits the way the decoder reads them.
+
+    wimlib pulls 16-bit little-endian coding units into a left-justified buffer and peeks
+    from the top, so the first bit of a unit is the most significant bit of its *second*
+    byte; bits 0..7 land in byte 1 and bits 8..15 in byte 0.
+    """
+    while len(bits) % 16:
+        bits.append(0)
+    body = bytearray()
+    for i in range(0, len(bits), 16):
+        unit = bits[i:i + 16]
+        high = 0
+        for bit in unit[0:8]:
+            high = (high << 1) | bit
+        low = 0
+        for bit in unit[8:16]:
+            low = (low << 1) | bit
+        body += bytes([low, high])
+    return bytes(body)
+
+
+def wim_xpress_stream(data: bytes) -> bytes:
+    """One XPRESS (LZ77 + Huffman) chunk that stores `data` as literals only.
+
+    Every one of the 512 symbols gets a 9-bit code (512 * 2**-9 fills the code space),
+    so the Huffman code degenerates to "9 bits = symbol value" and the chunk is just the
+    literals. That exercises the decoder's table walk and coding units; matches are
+    covered by `wim_xpress_run` and by the real Windows WIM.
+    """
+    code_lengths = bytes([0x99] * 256)  # 512 nibbles of 9
+    bits = []
+
+    def put(value: int, width: int) -> None:
+        for shift in range(width - 1, -1, -1):
+            bits.append((value >> shift) & 1)
+
+    for byte in data:
+        put(byte, 9)
+    return code_lengths + wim_pack_bits(bits)
+
+
+def wim_xpress_run(chunk: bytes) -> bytes:
+    """One XPRESS chunk of repeated 'A' bytes, encoded as literals plus matches.
+
+    The code table holds two symbols of one bit each: 'A' (code 0) and symbol 256
+    (code 1), which means "copy 3 bytes from distance 1". The chunk therefore compresses
+    at roughly 1/24 of its plaintext and drives the decoder's match path, including the
+    overlapping copy and a second chunk after the first.
+    """
+    size = len(chunk)
+    code_lengths = bytearray(256)
+    code_lengths[65 // 2] |= 0x10  # 'A', odd symbol -> high nibble
+    code_lengths[256 // 2] |= 0x01  # symbol 256, even -> low nibble
+    bits = []
+
+    def put(bit_value: int) -> None:
+        bits.append(bit_value)
+
+    produced = 0
+    if size > 0:
+        put(0)  # literal 'A'
+        produced = 1
+    while produced < size:
+        if size - produced >= 3:
+            put(1)  # match: length 3, offset 1
+            produced += 3
+        else:
+            put(0)  # a short tail is another literal, one bit each
+            produced += 1
+    return bytes(code_lengths) + wim_pack_bits(bits)
+
+
+def wim_resource(payload: bytes, compress: bool, chunk_size: int = 32768,
+                 stream_builder=None) -> tuple[bytes, dict]:
+    """Encode one WIM resource; returns its bytes and the resource header facts."""
+    if not compress:
+        return payload, {"size": len(payload), "flags": 0, "usize": len(payload)}
+    chunks = [payload[i:i + chunk_size] for i in range(0, len(payload), chunk_size)] or [b""]
+    stored = []
+    for chunk in chunks:
+        stream = stream_builder(chunk) if stream_builder else wim_xpress_stream(chunk)
+        stored.append(stream if len(stream) < len(chunk) else chunk)
+    entry_bytes = 8 if len(payload) >= (1 << 32) else 4
+    offsets = [0]
+    for stream in stored[:-1]:
+        offsets.append(offsets[-1] + len(stream))
+    # The table stores the offsets of chunks 1..n-1 only; chunk 0 starts right after it.
+    table = b"".join(struct.pack("<Q" if entry_bytes == 8 else "<I", value)
+                     for value in offsets[1:])
+    body = table + b"".join(stored)
+    return body, {"size": len(body), "flags": 0x04, "usize": len(payload)}
+
+
+def wim_reshdr(size: int, flags: int, offset: int, usize: int) -> bytes:
+    return size.to_bytes(7, "little") + bytes([flags]) + struct.pack("<QQ", offset, usize)
+
+
+def wim_metadata(entries) -> bytes:
+    """Build one image's metadata resource: security data then the dentry tree.
+
+    `entries` is a list of dicts: {"path": "dir/file", "data": bytes or None,
+    "dir": bool, "mtime": FILETIME, "sha1": digest for files}.
+    """
+    security = struct.pack("<II", 8, 0)  # 8-byte header, no descriptors
+    nodes = {}
+    for entry in entries:
+        parts = [part for part in entry["path"].split("/") if part]
+        parent = "/".join(parts[:-1])
+        nodes.setdefault(parent, []).append((parts[-1], entry))
+    for key in nodes:
+        nodes[key].sort(key=lambda item: item[0].lower())
+
+    def dentry_bytes(name: str, entry: dict, subdir_offset: int) -> bytes:
+        encoded = name.encode("utf-16le")
+        length = 102 + (len(encoded) + 2 if encoded else 0)
+        length = (length + 7) & ~7
+        body = bytearray()
+        body += struct.pack("<Q", length)
+        body += struct.pack("<I", 0x10 if entry.get("dir") else 0x20)   # attributes
+        body += struct.pack("<I", 0)                                   # security id
+        body += struct.pack("<Q", subdir_offset)
+        body += struct.pack("<QQ", 0, 0)                               # unused
+        body += struct.pack("<QQQ", entry.get("mtime", 0), entry.get("mtime", 0), entry.get("mtime", 0))
+        body += entry.get("sha1", b"\x00" * 20)
+        body += struct.pack("<I", 0)                                   # unknown padding field
+        body += struct.pack("<Q", entry.get("hardlink", 0))
+        body += struct.pack("<H", entry.get("streams", 0))
+        body += struct.pack("<H", 0)                                   # short name length
+        body += struct.pack("<H", len(encoded))
+        if encoded:
+            body += encoded + b"\x00\x00"
+        body += b"\x00" * (length - len(body))
+        return bytes(body)
+
+    # subdir_offset is an absolute offset into the metadata resource, so the dentry area is
+    # laid out after the security data and every offset counts from there.
+    layout = bytearray(security)
+
+    def emit(directory: str) -> int:
+        """Append `directory`'s child block, then its subdirectories' blocks.
+
+        A directory's children must be contiguous and terminated by an 8-byte zero record;
+        subdirectory blocks live after that terminator and are addressed by subdir_offset.
+        """
+        offset = len(layout)
+        pending = []
+        for name, entry in nodes.get(directory, []):
+            if entry.get("dir"):
+                start = len(layout)
+                layout.extend(dentry_bytes(name, entry, 0))
+                pending.append((start, name, entry))
+            else:
+                layout.extend(dentry_bytes(name, entry, 0))
+        layout.extend(b"\x00" * 8)
+        for start, name, entry in pending:
+            child = f"{directory}/{name}" if directory else name
+            subdir = emit(child)
+            patched = dentry_bytes(name, entry, subdir)
+            layout[start:start + len(patched)] = patched
+        return offset
+
+    root_start = len(layout)
+    root = dentry_bytes("", {"dir": True, "mtime": 0}, 0)
+    layout.extend(root)
+    root_subdir = emit("")
+    layout[root_start:root_start + len(root)] = dentry_bytes("", {"dir": True, "mtime": 0}, root_subdir)
+    return bytes(layout)
+
+
+def build_wim(images, compress=True, chunk_size=32768, image_names=None, stream_builder=None) -> bytes:
+    """Assemble a standalone WIM.
+
+    `images` is a list of entry lists (see wim_metadata). Every distinct payload becomes
+    one blob; the blob table and the metadata resources are laid out after the header.
+    """
+    import hashlib
+
+    blobs = []          # (payload, digest, is_metadata)
+    blob_index = {}
+
+    def blob_for(payload: bytes) -> int:
+        digest = hashlib.sha1(payload).digest()
+        if digest not in blob_index:
+            blob_index[digest] = len(blobs)
+            blobs.append((payload, digest, False))
+        return blob_index[digest]
+
+    metadata_payloads = []
+    for image in images:
+        for entry in image:
+            if entry.get("dir") or not entry.get("data"):
+                entry.setdefault("sha1", b"\x00" * 20)
+                continue
+            entry["sha1"] = blobs[blob_for(entry["data"])][1]
+        metadata_payloads.append(wim_metadata(image))
+
+    meta_indices = []
+    for payload in metadata_payloads:
+        digest = hashlib.sha1(payload).digest()
+        if digest not in blob_index:
+            blob_index[digest] = len(blobs)
+            blobs.append((payload, digest, True))
+        meta_indices.append(blob_index[digest])
+
+    names = image_names or [f"Image {i + 1}" for i in range(len(images))]
+    rows = "".join(f'<IMAGE INDEX="{i + 1}"><NAME>{name}</NAME></IMAGE>' for i, name in enumerate(names))
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><WIM><VERSION>1.0</VERSION>'
+           f"{rows}</WIM>").encode("utf-16le")
+
+    header_size = 208
+    xml_body, xml_hdr = wim_resource(xml, compress, chunk_size)
+    blob_bodies = []
+    for payload, _digest, is_meta in blobs:
+        body, hdr = wim_resource(payload, compress, chunk_size,
+                                 stream_builder=None if is_meta else stream_builder)
+        if is_meta:
+            hdr["flags"] |= 0x02
+        blob_bodies.append((body, hdr))
+
+    table_size = 50 * (len(blobs) + 1)
+    table_offset = header_size
+    xml_offset = table_offset + table_size
+    offset = xml_offset + len(xml_body)
+    body_offsets = []
+    for body, _hdr in blob_bodies:
+        body_offsets.append(offset)
+        offset += len(body)
+
+    table = bytearray()
+    for (body, hdr), at, (_payload, digest, _is_meta) in zip(blob_bodies, body_offsets, blobs):
+        table += wim_reshdr(hdr["size"], hdr["flags"], at, hdr["usize"])
+        table += struct.pack("<HI", 1, 1)
+        table += digest
+    table += wim_reshdr(table_size, 0x02, table_offset, table_size)
+    table += struct.pack("<HI", 1, 1)
+    table += b"\x00" * 20   # the table does not hash itself
+    assert len(table) == table_size, (len(table), table_size)
+
+    header = bytearray(header_size)
+    header[0:8] = b"MSWIM\x00\x00\x00"
+    struct.pack_into("<I", header, 8, header_size)
+    struct.pack_into("<I", header, 0x0C, 0x010D00)
+    struct.pack_into("<I", header, 0x10, 0x00000002 | 0x00020000 if compress else 0)
+    struct.pack_into("<I", header, 0x14, chunk_size if compress else 0)
+    struct.pack_into("<HHI", header, 0x28, 1, 1, len(images))
+    header[0x30:0x48] = wim_reshdr(table_size, 0x02, table_offset, table_size)
+    header[0x48:0x60] = wim_reshdr(xml_hdr["size"], xml_hdr["flags"] | 0x02, xml_offset, xml_hdr["usize"])
+    boot_body, boot_hdr = blob_bodies[meta_indices[0]]
+    header[0x60:0x78] = wim_reshdr(boot_hdr["size"], boot_hdr["flags"], body_offsets[meta_indices[0]],
+                                   boot_hdr["usize"])
+    struct.pack_into("<I", header, 0x78, 1)
+    out = bytearray(header)
+    out += table
+    out += xml_body
+    for body, _hdr in blob_bodies:
+        out += body
+    return bytes(out)
+
+
+def make_wim_stored(path):
+    """Uncompressed resources: the plain header/blob-table/dentry path."""
+    entries = [
+        {"path": "alpha.txt", "data": ALPHA, "mtime": 132537600000000000},
+        {"path": "docs", "dir": True, "mtime": 132537600000000000},
+        {"path": "docs/beta.bin", "data": BETA, "mtime": 132537600000000000},
+        {"path": "docs/empty.txt", "data": b"", "mtime": 132537600000000000},
+    ]
+    with open(path, "wb") as handle:
+        handle.write(build_wim([entries], compress=False))
+
+
+def make_wim_xpress_two_images(path):
+    """XPRESS blobs across three chunks, two images: exercises chunk tables and prefixes."""
+    big = (b"AuroraZip WIM chunk line. " * 4000)[:100000]
+    first = [
+        {"path": "big.bin", "data": big, "mtime": 132537600000000000},
+        {"path": "sub", "dir": True, "mtime": 132537600000000000},
+        {"path": "sub/small.txt", "data": ALPHA, "mtime": 132537600000000000},
+    ]
+    second = [
+        {"path": "other.txt", "data": ALPHA, "mtime": 132537600000000000},  # same blob as image 1
+        {"path": "empty.txt", "data": GAMMA, "mtime": 132537600000000000},
+        {"path": "big.bin", "data": big, "mtime": 132537600000000000},  # single-instanced across images
+    ]
+    with open(path, "wb") as handle:
+        handle.write(build_wim([first, second], compress=True, image_names=["first", "second"]))
+
+
+def make_wim_raw_chunk(path):
+    """One resource whose XPRESS chunk is larger than its plaintext (stored untouched)."""
+    payload = bytes(range(256)) * 40
+    with open(path, "wb") as handle:
+        handle.write(build_wim([[{"path": "raw.bin", "data": payload, "mtime": 0}]], compress=True))
+
+
+def make_wim_run(path):
+    """A genuinely compressed chunk: 40000 'A' bytes over two 32 KiB chunks."""
+    payload = b"A" * 40000
+    with open(path, "wb") as handle:
+        handle.write(build_wim([[{"path": "run.bin", "data": payload, "mtime": 0}]],
+                               compress=True, stream_builder=wim_xpress_run))
+
+
 def main() -> int:
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests/corpus"
     os.makedirs(out_dir, exist_ok=True)
@@ -1343,6 +1647,11 @@ def main() -> int:
     make_chm(os.path.join(out_dir, "chm_lzx_reset1.chm"), reset_frames=1)
     make_chm(os.path.join(out_dir, "chm_stored_only.chm"), with_transform=False)
     make_chm_verbatim(os.path.join(out_dir, "chm_lzx_verbatim.chm"))
+
+    make_wim_stored(os.path.join(out_dir, "wim_stored_dirs.wim"))
+    make_wim_xpress_two_images(os.path.join(out_dir, "wim_xpress_2images.wim"))
+    make_wim_raw_chunk(os.path.join(out_dir, "wim_xpress_rawchunk.wim"))
+    make_wim_run(os.path.join(out_dir, "wim_xpress_run.wim"))
 
     print(f"wide corpus written to {out_dir}")
     return 0

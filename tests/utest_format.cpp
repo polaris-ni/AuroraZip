@@ -260,8 +260,8 @@ void test_builtin_registration_is_honest() {
     reg.reset();
     az::format::register_builtin_containers();
     // The landed set (TASK.md T1.3-T1.5) must appear; containers whose tasks have not
-    // landed (T1.6/T1.7: cab/iso/wim/rar/...) may not claim a factory. The RAR gate
-    // is structural: no writer row for it can ever exist.
+    // landed (T1.7 rar, T1.2 br/lz4) may not claim a factory. The RAR gate is structural:
+    // no writer row for it can ever exist.
     const auto readable = reg.readable_formats();
     const auto writable = reg.writable_formats();
     const std::vector<const char *> landed_readers = {"7z", "zip", "tar", "gz", "bz2", "xz", "zstd"};
@@ -272,14 +272,14 @@ void test_builtin_registration_is_honest() {
                (std::string{slug} + " writer registered once its sources link").c_str());
     }
     // T1.6 wide-format batches: read-only containers, no writer row exists for them.
-    const std::vector<const char *> read_only = {"cab", "rpm", "deb", "iso", "cpio", "ar", "msi", "chm"};
+    const std::vector<const char *> read_only = {"cab", "rpm", "deb", "iso", "cpio", "ar", "msi", "chm", "wim"};
     for (const char *slug : read_only) {
         expect(std::find(readable.begin(), readable.end(), slug) != readable.end(),
                (std::string{slug} + " reader registered with the wide-format batch").c_str());
         expect(std::find(writable.begin(), writable.end(), slug) == writable.end(),
                (std::string{slug} + " has no writer").c_str());
     }
-    const std::vector<const char *> not_landed = {"wim", "rar", "rar5", "br", "lz4"};
+    const std::vector<const char *> not_landed = {"rar", "rar5", "br", "lz4"};
     for (const char *slug : not_landed) {
         expect(std::find(readable.begin(), readable.end(), slug) == readable.end(),
                (std::string{slug} + " stays unregistered before its task lands").c_str());

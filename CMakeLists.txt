@@ -107,6 +107,8 @@ add_library(az_core STATIC
         src/core/format/iso.cpp
         src/core/format/msi.cpp
         src/core/format/rpm.cpp
+        src/core/format/wim.cpp
+        src/core/format/xpress_decoder.cpp
         src/core/format/registry.cpp
         src/core/format/sevenz.cpp
         src/core/format/sevenz_crypto.cpp
@@ -499,6 +501,15 @@ if (AZ_BUILD_TESTS)
     target_compile_definitions(utest_chm PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(utest_chm PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/chm")
     add_test(NAME utest_chm COMMAND utest_chm)
+
+    add_executable(utest_wim tests/utest_wim.cpp)
+    target_link_libraries(utest_wim PRIVATE az_core)
+    # The XPRESS decoder is an internal unit of the WIM reader; the test drives it directly
+    # because no in-tree fixture compresses, so a broken decoder would otherwise pass.
+    target_include_directories(utest_wim PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/core/format")
+    target_compile_definitions(utest_wim PRIVATE AZ_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(utest_wim PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/wim")
+    add_test(NAME utest_wim COMMAND utest_wim)
 
     # Reverse golden direction: our writer's archives must decode in libarchive
     # and python zipfile (a second independent parser).

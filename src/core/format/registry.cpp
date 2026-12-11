@@ -219,11 +219,15 @@ void register_container();
 
 namespace msi {
 void register_container();
-}
+}  // namespace msi
 
 namespace chm {
 void register_container();
-}  // namespace msi
+}  // namespace chm
+
+namespace wim {
+void register_container();
+}  // namespace wim
 
 void register_builtin_containers() {
     // Container implementations arrive in TASK.md T1.3-T1.7 (7z first, then zip, tar,
@@ -255,6 +259,7 @@ void register_builtin_containers() {
     ar::register_container();
     msi::register_container();
     chm::register_container();
+    wim::register_container();
 }
 
 }  // namespace az::format

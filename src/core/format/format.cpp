@@ -119,6 +119,9 @@ auto probe(const std::vector<uint8_t> &header, const std::string &path_hint) -> 
     if (starts_with(header, 0, {0x49, 0x54, 0x53, 0x46})) {  // "ITSF" (compiled HTML help)
         return Format::Chm;
     }
+    if (starts_with(header, 0, {0x4D, 0x53, 0x57, 0x49, 0x4D, 0x00, 0x00, 0x00})) {  // "MSWIM\0\0\0"
+        return Format::Wim;
+    }
     if (starts_with(header, 0, {0xED, 0xAB, 0xEE, 0xDB})) {  // RPM lead magic
         return Format::Rpm;
     }

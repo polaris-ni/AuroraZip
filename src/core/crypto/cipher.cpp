@@ -191,6 +191,55 @@ void AesCtr::process(std::uint8_t *data, std::size_t size) noexcept {
 
 auto AesCtr::ready() const noexcept -> bool { return impl_ != nullptr; }
 
+// -------------------------------------------------------------- plain SHA-1
+
+struct Sha1::Impl {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    CSha1 state{};
+#endif
+};
+
+Sha1::Sha1() noexcept {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    prepare_once();
+    impl_ = std::make_unique<Impl>();
+    Sha1_Init(&impl_->state);
+#endif
+}
+
+Sha1::~Sha1() = default;
+
+auto Sha1::ready() const noexcept -> bool { return impl_ != nullptr; }
+
+void Sha1::update(const std::uint8_t *data, std::size_t size) noexcept {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    if (impl_ == nullptr || size == 0) {
+        return;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): SDK 的 C 接口取 const Byte*，字节语义不变
+    Sha1_Update(&impl_->state, reinterpret_cast<const Byte *>(data), size);
+#else
+    static_cast<void>(data);
+    static_cast<void>(size);
+#endif
+}
+
+auto Sha1::finish() -> Result<std::array<std::uint8_t, 20>> {
+#if defined(AZ_HAVE_7Z_CONTAINER)
+    if (impl_ == nullptr) {
+        return Result<std::array<std::uint8_t, 20>>::failure(
+            make_error(AzErrorCode::FormatUnsupported, "crypto: this build has no SHA-1 backend"));
+    }
+    std::array<std::uint8_t, 20> out{};
+    ::az::crypto::finish(impl_->state, out.data());
+    return Result<std::array<std::uint8_t, 20>>::success(out);
+#else
+    return Result<std::array<std::uint8_t, 20>>::failure(
+        make_error(AzErrorCode::FormatUnsupported, "crypto: this build has no SHA-1 backend",
+                   "rebuild with AZ_WITH_7ZSDK=ON"));
+#endif
+}
+
 // -------------------------------------------------------------- HMAC-SHA1
 
 struct HmacSha1::Impl {
