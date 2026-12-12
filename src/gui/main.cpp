@@ -181,29 +181,21 @@ au::State<int> g_locale_revision{0};
       au::Text(au::TextProps().set_content(std::move(text)).set_font_size(size))};
 }
 
-/// @brief 设计稿 v2 的填充式按钮：图标 + 文字（可带尾部 chevron），无描边、圆角 8。
+/// @brief 可点击表面：无底、悬停/按下叠色，内容由调用方给定（表头单元格、侧栏项）。
 ///
-/// 三档底色：`Primary`（主按钮，primary 底）/ `Tonal`（次级，container_high 底）/
-/// `Ghost`（无底，仅 hover 叠色）。悬停与按下的叠色都走主题 `roles.hover` / `roles.pressed`，
-/// 明暗切换随 ctx 解析，不需要重建树。
+/// 动作按钮一律走框架 `au::Button`（原生 `variant` 档位 + 前导/尾随图标槽，见 `action_button` /
+/// `icon_button`）；这里只承载「不是按钮内容模型」的两处：表头要按列对齐、侧栏项要 ListItem
+/// 角色与选中底，都不是单一 label 能表达的。
+/// 悬停与按下的叠色都走主题 `roles.hover` / `roles.pressed`，明暗切换随 ctx 解析，不需要重建树。
 /// @note Thread: main-thread only
-class ActionButton : public au::Container {
+class ClickSurface : public au::Container {
  public:
-  /// @brief 底色档。
-  enum class Tone : std::uint8_t {
-    Primary,  ///< 主按钮（primary 底 + on_primary 文字）。
-    Tonal,    ///< 次级按钮（container_high 底）。
-    Ghost     ///< 无底（仅悬停/按下叠色）。
-  };
-
   /// @brief 构造。
   /// @param child 唯一子节点（通常是带内边距的 Row）。
-  /// @param tone 底色档。
   /// @param height 控件高（dp）。
   /// @param radius 圆角（dp）。
-  ActionButton(au::Node child, Tone tone, float height = 32.0F,
-               float radius = 8.0F)
-      : tone_(tone), radius_(radius), height_(height) {
+  ClickSurface(au::Node child, float height = 32.0F, float radius = 8.0F)
+      : radius_(radius), height_(height) {
     children_.push_back(std::move(child));
     set_modifier(au::Modifier{}.height(height));
   }
@@ -211,7 +203,7 @@ class ActionButton : public au::Container {
   /// @brief 控件类型名。
   /// @return 字符串字面量。
   [[nodiscard]] auto type_name() const -> const char * override {
-    return "ActionButton";
+    return "ClickSurface";
   }
 
   /// @brief 读屏角色：整枚按钮按 Button 暴露（默认推断会落到 Generic）。
@@ -275,13 +267,6 @@ class ActionButton : public au::Container {
     }
   }
 
-  /// @brief 强制底色（`NavItem` 用选中色覆盖档位底色）。
-  /// @param color 底色；空 = 回到档位默认。
-  auto set_override_background(std::optional<au::Color> color) -> void {
-    override_bg_ = color;
-    mark_needs_paint();
-  }
-
   /// @brief 悬停/按下要重绘（基类只记录状态位）。
   auto on_hover_change(bool entered) -> void override {
     au::Container::on_hover_change(entered);
@@ -314,17 +299,6 @@ class ActionButton : public au::Container {
   auto on_paint(au::Painter &p, const au::Rect &bounds,
                 const au::BuildContext &ctx) -> void override {
     const auto &roles = au::inherit_theme(ctx).roles;
-    std::optional<au::Color> fill = override_bg_;
-    if (!fill.has_value()) {
-      if (tone_ == Tone::Primary) {
-        fill = roles.primary;
-      } else if (tone_ == Tone::Tonal) {
-        fill = roles.surface_container_high;
-      }
-    }
-    if (fill.has_value()) {
-      p.fill_rounded_rect(bounds, radius_, *fill);
-    }
     if (held_) {
       p.fill_rounded_rect(bounds, radius_, roles.pressed);
     } else if (hovered()) {
@@ -338,22 +312,19 @@ class ActionButton : public au::Container {
     return height_ > 0.0F ? height_ : 32.0F;
   }
 
-  Tone tone_;
   float radius_;
   float height_ = 32.0F;
   bool held_ = false;
-  std::optional<au::Color> override_bg_;
   std::shared_ptr<std::function<void()>> click_;
   std::optional<au::LocalizedString> a11y_label_;
 };
 
-/// @brief 侧栏导航项：无底容器，选中时铺 `primary_container`，悬停铺 `roles.hover`。
-class NavItem : public ActionButton {
+/// @brief 侧栏导航项：无底可点表面，选中时铺 `primary_container`，悬停铺 `roles.hover`。
+class NavItem : public ClickSurface {
  public:
-  /// @brief 构造（30dp 高、圆角 8、Ghost 底）。
+  /// @brief 构造（30dp 高、圆角 8）。
   /// @param child 唯一子节点。
-  explicit NavItem(au::Node child)
-      : ActionButton(std::move(child), Tone::Ghost, 30.0F, 8.0F) {}
+  explicit NavItem(au::Node child) : ClickSurface(std::move(child), 30.0F, 8.0F) {}
 
   /// @brief 控件类型名。
   /// @return 字符串字面量。
@@ -395,7 +366,7 @@ class NavItem : public ActionButton {
       au::Container::on_paint(p, bounds, ctx);
       return;
     }
-    ActionButton::on_paint(p, bounds, ctx);
+    ClickSurface::on_paint(p, bounds, ctx);
   }
 
  private:
@@ -820,80 +791,95 @@ struct AppState {
   });
 }
 
-/// @brief 设计稿 v2 的动作按钮：图标 + 文字（可带尾部 chevron）。
-/// @param state Root state（取色与回调）。
-/// @param icon 语义图标名。
+/// @brief 设计稿 v2 的动作按钮：框架 `au::Button` + 前导图标（可带尾部 chevron）。
+///
+/// 三档语义直接落到框架的 `ButtonVariant`：主操作 `Filled`、次操作 `Tonal`。底色 / 文字色 /
+/// 图标色都由档位的回落点给出（图标与文字同源着色），切明暗档只重绘不重建树，调用点不再需要
+/// 传白 / 灰两种字面色值。盒高不表态：跟随主题 `controls.control_height`（Windows 档 32dp）。
+/// @param icon 语义图标名（前导槽）。
 /// @param text 文案。
-/// @param tone 底色档。
+/// @param variant 视觉档位。
 /// @param on_click 点击回调。
 /// @param chevron 是否在文字后画一个下拉箭头（「解压 ▾」）。
 /// @return 按钮节点。
-[[nodiscard]] auto action_button(AppState &state, std::string icon,
-                                  au::LocalizedString text, ActionButton::Tone tone,
-                                  std::function<void()> on_click,
-                                  bool chevron = false) -> au::Node {
-  const bool primary = tone == ActionButton::Tone::Primary;
-  auto text_color = primary ? std::optional<au::ReadOnlyState<au::Color>>(
-                                  role_color(state, &au::ColorRoles::on_primary))
-                            : std::nullopt;
-  au::Text label(au::TextProps().set_content(text).set_font_size(13.0F));
-  const au::LocalizedString a11y_text = text;
-  if (text_color.has_value()) {
-    label.set_color(*text_color);
-  }
-  std::vector<au::Node> kids;
-  kids.push_back(icon_node(std::move(icon), 16.0F,
-                           primary ? au::Color{255, 255, 255}
-                                   : au::Color{100, 104, 117}));
-  kids.push_back(au::Node{std::move(label)});
+[[nodiscard]] auto action_button(std::string icon, au::LocalizedString text,
+                                 au::ButtonVariant variant,
+                                 std::function<void()> on_click,
+                                 bool chevron = false) -> au::Node {
+  au::Button button(au::ButtonProps()
+                        .set_label(std::move(text))
+                        .set_variant(variant)
+                        .set_font_size(13.0F)
+                        .set_corner_radius(8.0F)
+                        .set_padding(au::EdgeInsets{.left = 14.0F, .right = 14.0F})
+                        .set_leading_icon(au::IconSlot{
+                            .name = std::move(icon), .size = 16.0F, .gap = 6.0F}));
   if (chevron) {
-    kids.push_back(icon_node("chevron_down", 12.0F,
-                             primary ? au::Color{255, 255, 255}
-                                     : au::Color{100, 104, 117}));
+    button.set_trailing_icon(
+        au::IconSlot{.name = "chevron_down", .size = 12.0F, .gap = 4.0F});
   }
-  au::Row row(std::move(kids));
-  row.set_gap(6.0F);
-  row.set_main_axis_size(au::MainAxisSize::Min);
-  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
-      .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
-  ActionButton button(au::Node{std::move(row)}, tone);
-  button.set_a11y_label(a11y_text);
   button.set_on_click(std::move(on_click));
   return au::Node{std::move(button)};
 }
 
 /// @brief 用词条直接构造按钮。
-///
-/// aurora-issue: AI-019 —— `au::Button` 只有 `std::string` / `const char *` 构造器，
-/// 没有 `LocalizedString` 重载（`ButtonProps::set_label` 有），故这里走属性式构造。
 /// @param label 按钮文案。
 /// @return 已绑定文案的按钮（可继续 `set_on_click`）。
 [[nodiscard]] auto text_button(au::LocalizedString label) -> au::Button {
   return au::Button(au::ButtonProps().set_label(std::move(label)));
 }
 
-/// @brief 仅图标的工具按钮（32×32，圆角 6，Ghost 底）。
+/// @brief 仅图标按钮：框架 `au::Button` + 读屏名。
 ///
-/// aurora-issue: AI-023 —— `au::IconButton` 在 UIA 树里落成 pane（只有 set_focus，
-/// 没有 invoke），读屏器无法激活；这里改走项目内 `ActionButton` 的 Ghost 档，
-/// 角色/动作/键盘激活与普通按钮一致。
-/// @param icon 语义图标名。
+/// `Button::accessibility_label()` 只从 `label` 取读屏名，空标签（图标独占整组）会丢名字；
+/// 这里用一支极薄的子类补语义名——角色 / 动作 / 键盘激活 / 绘制全部继承框架，不复制任何逻辑。
+/// @note Thread: main-thread only
+class IconOnlyButton : public au::Button {
+ public:
+  /// @brief 构造。
+  /// @param name 读屏名（词条，取用时按当前区域解析）。
+  explicit IconOnlyButton(au::LocalizedString name) : name_(std::move(name)) {}
+
+  /// @brief 控件类型名。
+  /// @return 字符串字面量。
+  [[nodiscard]] auto type_name() const -> const char * override {
+    return "IconOnlyButton";
+  }
+
+  /// @brief 读屏角色：按按钮暴露（本类型名不在框架的角色推断表里，显式声明）。
+  /// @return `AccessibilityRole::Button`。
+  [[nodiscard]] auto accessibility_role() const -> au::AccessibilityRole override {
+    return au::AccessibilityRole::Button;
+  }
+
+  /// @brief 读屏名：词条按当前区域即时解析，切语言后下一次投影即换名。
+  /// @return 当前区域的按钮名。
+  [[nodiscard]] auto accessibility_label() const -> std::string override {
+    return tr_text(name_);
+  }
+
+ private:
+  au::LocalizedString name_;
+};
+
+/// @brief 仅图标的工具按钮（32×32，圆角 6，Text 档）。
+///
+/// aurora-issue: AI-023 —— `au::IconButton` 在 UIA 树里落成 pane（只有 set_focus，没有 invoke），
+/// 读屏器无法激活；这里走 `au::Button`，角色/动作/键盘激活全部由框架给出。空标签会丢读屏名
+/// （`Button::accessibility_label()` 只认 `label`），故用 `IconOnlyButton` 补一支。
+/// @param icon 语义图标名（前导槽；空标签时图标独占整组，不留文字间距）。
 /// @param tooltip 读屏名（词条，随区域即时解析）。
 /// @param on_click 点击回调。
 /// @return 按钮节点。
 [[nodiscard]] auto icon_button(std::string icon, au::LocalizedString tooltip,
                                std::function<void()> on_click) -> au::Node {
-  std::vector<au::Node> kids;
-  kids.push_back(icon_node(std::move(icon), 16.0F));
-  au::Row row(std::move(kids));
-  row.set_main_axis_size(au::MainAxisSize::Min);
-  row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
-  row.set_modifier(au::Modifier{}.padding(au::EdgeInsets{
-      .left = 8.0F, .top = 0.0F, .right = 8.0F, .bottom = 0.0F}));
-  ActionButton button(au::Node{std::move(row)}, ActionButton::Tone::Ghost, 32.0F,
-                      6.0F);
-  button.set_a11y_label(tooltip);
+  IconOnlyButton button(std::move(tooltip));
+  button.set_variant(au::ButtonVariant::Text);
+  button.set_leading_icon(au::IconSlot{.name = std::move(icon), .size = 16.0F});
+  button.set_padding(au::EdgeInsets{.left = 8.0F, .right = 8.0F});
+  button.set_min_width(32.0F);
+  button.set_min_height(32.0F);
+  button.set_corner_radius(6.0F);
   button.set_on_click(std::move(on_click));
   return au::Node{std::move(button)};
 }
@@ -2325,11 +2311,17 @@ private:
   return au::Node{std::move(column)};
 }
 
-/// @brief 向导内错误按钮的关闭动作。
-void close_wizard(WizardState &wizard) {
+/// @brief 向导的取消语义：清密钥、清错误、回第一步；不关窗（关窗由调用方决定）。
+/// @param wizard 向导状态。
+void reset_wizard(WizardState &wizard) {
   clear_wizard_secret(wizard);
   wizard.error.set(au::LocalizedString{});
   wizard.step.set(0);
+}
+
+/// @brief 向导内错误按钮的关闭动作。
+void close_wizard(WizardState &wizard) {
+  reset_wizard(wizard);
   // Dialog 在派发栈外会自行解析宿主权威 FocusManager（AI-010 已由 aurora 0444f773 修复）。
   if (auto *dialog = wizard.dialog; dialog != nullptr) {
     dialog->close();
@@ -2559,8 +2551,8 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
 /// @return 工具栏节点。
 [[nodiscard]] auto build_tool_bar(AppState &state) -> au::Node {
   auto extract = action_button(
-      state, "archive_extract", az::msg::ui::toolbar::extract(),
-      ActionButton::Tone::Primary,
+      "archive_extract", az::msg::ui::toolbar::extract(),
+      au::ButtonVariant::Filled,
       [&state] {
         if (state.archive.get().empty()) {
           state.status.set(tr_text(az::msg::ui::status::open_first()));
@@ -2593,10 +2585,10 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
       },
       true);
   auto add = action_button(
-      state, "archive_add", az::msg::ui::toolbar::add(), ActionButton::Tone::Tonal,
+      "archive_add", az::msg::ui::toolbar::add(), au::ButtonVariant::Tonal,
       [&state] { open_compress_wizard(state); });
   auto test = action_button(
-      state, "archive_test", az::msg::ui::toolbar::test(), ActionButton::Tone::Tonal,
+      "archive_test", az::msg::ui::toolbar::test(), au::ButtonVariant::Tonal,
       [&state] { state.status.set(tr_text(az::msg::ui::status::test_wip())); });
   auto remove = icon_button("trash", az::msg::ui::toolbar::remove(), [&state] {
     state.status.set(tr_text(az::msg::ui::status::delete_wip()));
@@ -2604,9 +2596,8 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
 
   auto search = std::make_shared<au::TextInput>(
       au::TextInputProps()
-          // aurora-issue: AI-017 —— `TextInputProps::set_placeholder` 只收 `std::string`，
-          // 无 `LocalizedString` 重载（`Text`/`Button` 都有），故此处就地解析一次。
-          .set_placeholder(tr_text(az::msg::ui::toolbar::search()))
+          // 占位符走词条源：主窗不随语言变更重建，词条行由框架在布局/绘制期按当前 locale 解析。
+          .set_placeholder(az::msg::ui::toolbar::search())
           .set_corner_radius(99.0F)
           .set_padding(au::EdgeInsets{
               .left = 14.0F, .top = 0.0F, .right = 14.0F, .bottom = 0.0F}));
@@ -3531,10 +3522,9 @@ void forward_drop(au::SystemDropEvent &e, AppState &state) {
     content.set_modifier(au::Modifier{}.padding(
         au::EdgeInsets{.right = 8.0F}));
   }
-  // 表头进 Tab 链：ActionButton(Ghost) 提供 Button 角色 + Enter/Space 激活，
-  // 外观仍是无底文字，悬停才叠色。
-  ActionButton button(au::Node{std::move(content)}, ActionButton::Tone::Ghost,
-                      28.0F, 6.0F);
+  // 表头进 Tab 链：ClickSurface 提供 Button 角色 + Enter/Space 激活，
+  // 外观仍是无底文字，悬停才叠色（按列对齐与方向标记需要任意内容，故不用 au::Button）。
+  ClickSurface button(au::Node{std::move(content)}, 28.0F, 6.0F);
   button.set_a11y_label(label);
   button.set_modifier(expand ? au::Modifier{}.expand().height(28.0F)
                              : au::Modifier{}.width(width).height(28.0F));
@@ -4628,15 +4618,21 @@ struct StrengthPaint {
 /// @return 面板节点。
 [[nodiscard]] auto build_risky_gate(AppState &state) -> au::Node;
 
-/// @brief 关闭风险条目确认层（不启动任务）。
+/// @brief 风险确认层的取消语义：撤掉待办与档案名；不关窗。
 /// @param state Root state。
-void close_risky_gate(AppState &state) {
+void reset_risky_gate(AppState &state) {
   auto &gate = state.risky;
   gate.open = false;
   gate.flagged.clear();
   gate.pending = az::JobSpec{};
   gate.archive.clear();
-  if (auto *dialog = gate.dialog; dialog != nullptr) {
+}
+
+/// @brief 关闭风险条目确认层（不启动任务）。
+/// @param state Root state。
+void close_risky_gate(AppState &state) {
+  reset_risky_gate(state);
+  if (auto *dialog = state.risky.dialog; dialog != nullptr) {
     dialog->close();
   }
 }
@@ -4709,7 +4705,7 @@ void open_risky_gate(AppState &state, az::JobSpec job,
   auto cancel = text_button(az::msg::ui::risk::cancel());
   cancel.set_on_click([&state] { close_risky_gate(state); });
   auto exclude = action_button(
-      state, "trash", az::msg::ui::risk::exclude(), ActionButton::Tone::Tonal,
+      "trash", az::msg::ui::risk::exclude(), au::ButtonVariant::Tonal,
       [&state] {
         auto &gate = state.risky;
         az::JobSpec job = std::move(gate.pending);
@@ -4721,8 +4717,8 @@ void open_risky_gate(AppState &state, az::JobSpec job,
         submit(job, state);
       });
   auto go = action_button(
-      state, "archive_extract", az::msg::ui::risk::extract_anyway(),
-      ActionButton::Tone::Primary, [&state] {
+      "archive_extract", az::msg::ui::risk::extract_anyway(),
+      au::ButtonVariant::Filled, [&state] {
         auto &gate = state.risky;
         az::JobSpec job = std::move(gate.pending);
         close_risky_gate(state);
@@ -4970,6 +4966,16 @@ void close_prompt_dialog(AppState &state);
   return au::Node{std::move(panel)};
 }
 
+/// @brief 清理密码提示层的会话状态（不关窗）；关窗由调用方决定。
+/// @param state Root state。
+void reset_prompt_dialog(AppState &state) {
+  state.prompts.active = false;
+  state.prompts.focus_target = nullptr;
+  state.prompts.current = PromptNotice{};
+  state.prompts.password.set(std::string{});
+  state.prompts.error.set(std::string{});
+}
+
 /// @brief Close the prompt dialog without answering (main thread).
 void close_prompt_dialog(AppState &state) {
   auto *dialog = state.prompts.dialog;
@@ -4979,12 +4985,8 @@ void close_prompt_dialog(AppState &state) {
   state.prompts.closing = true;
   // Dialog 只弹自己压过的那一帧焦点作用域（AI-010 已由 aurora 0444f773 修复）。
   dialog->close();
-  state.prompts.active = false;
+  reset_prompt_dialog(state);
   state.prompts.closing = false;
-  state.prompts.focus_target = nullptr;
-  state.prompts.current = PromptNotice{};
-  state.prompts.password.set(std::string{});
-  state.prompts.error.set(std::string{});
 }
 
 /// @brief Answer the parked password prompt (main thread).
@@ -5274,7 +5276,7 @@ void open_prompt_dialog(AppState &state, PromptNotice notice) {
     (void)au::Clipboard::set_text(log->export_text(title));
   });
   auto export_log = text_button(az::msg::ui::report::export_log());
-  export_log.set_on_click([&state, log, title = state.report.title] {
+  export_log.set_on_click([log, title = state.report.title] {
     au::file_dialog::Options options;
     options.title = tr_text(az::msg::ui::report::export_title());
     options.suggested_name = tr_text(az::msg::ui::report::export_name());
@@ -6571,6 +6573,8 @@ void refresh_prompts(AppState &state) {
   auto dialog = std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.wizard.dialog = dialog.get();
   dialog->set_content(build_wizard(state));
+  // Esc 取消：与「取消」按钮同一套清理（密钥必须先清，不能只关窗）。
+  dialog->set_on_dismiss([&state] { reset_wizard(state.wizard); });
 
   // Dialog 必须挂在 OverlayHost 的浮层槽位，不能与基础内容并列塞进 Stack：
   // 后者的命中/焦点链不认遮罩语义（utest_dialog 的端到端形态即
@@ -6581,6 +6585,7 @@ void refresh_prompts(AppState &state) {
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.tasks.dialog = task_dialog.get();
   task_dialog->set_content(build_task_center(state));
+  task_dialog->set_on_dismiss([&state] { state.tasks.expanded.set(false); });
   (void)host->add_overlay(au::Node{task_dialog});
   auto close_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
@@ -6596,6 +6601,8 @@ void refresh_prompts(AppState &state) {
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.prompts.dialog = prompt_dialog.get();
   prompt_dialog->set_content(au::Node{au::Text(std::string{})});
+  // Esc = 不回答：清掉已敲入的密码与驻留的提示。
+  prompt_dialog->set_on_dismiss([&state] { reset_prompt_dialog(state); });
   (void)host->add_overlay(au::Node{prompt_dialog});
   auto report_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
@@ -6611,6 +6618,8 @@ void refresh_prompts(AppState &state) {
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
   state.risky.dialog = risky_dialog.get();
   risky_dialog->set_content(au::Node{au::Text(std::string{})});
+  // Esc = 不继续：撤掉暂存的 JobSpec 与风险清单，避免下次误用。
+  risky_dialog->set_on_dismiss([&state] { reset_risky_gate(state); });
   (void)host->add_overlay(au::Node{risky_dialog});
   auto tools_dialog =
       std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
