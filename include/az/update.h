@@ -58,6 +58,8 @@ struct Input {
     std::int64_t size = -1;                  ///< on-disk size when known (sync compares it)
     std::uint64_t mtime = 0;                 ///< Unix seconds UTC
     std::uint32_t mode_bits = 0;             ///< POSIX permission bits when known
+    std::uint32_t win_attributes = 0;        ///< Windows FILE_ATTRIBUTE_* when known
+    std::string ntfs_acl;                    ///< self-relative SECURITY_DESCRIPTOR when known
     std::string link_target;                 ///< symlink target
     std::string from_archive;                ///< Copy: source archive path; empty = filesystem
     std::string from_name;                   ///< Copy: entry name inside `from_archive`

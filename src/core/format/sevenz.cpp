@@ -215,7 +215,10 @@ class SevenZipReader final : public IArchiveReader {
                 info.mtime = win_time_to_unix(db_.MTime.Vals[i]);
             }
             if (SzBitWithVals_Check(&db_.Attribs, i)) {
+                // The 7z property carries Windows FILE_ATTRIBUTE_* bits; POSIX archives
+                // also pack st_mode here, so keep both views and let the host pick.
                 info.mode = db_.Attribs.Vals[i];
+                info.win_attributes = db_.Attribs.Vals[i];
             }
             out.push_back(std::move(info));
         }

@@ -927,7 +927,9 @@ class SevenZipWriter final : public IArchiveWriter {
         FileRecord record;
         record.path = std::move(safe.value().name);
         record.kind = info.kind;
-        record.attributes = info.kind == EntryKind::Directory ? 0x10U : 0x20U;
+        record.attributes = info.win_attributes != 0
+                                ? info.win_attributes
+                                : (info.kind == EntryKind::Directory ? 0x10U : 0x20U);
         // EntryInfo.mtime is Unix seconds; 7z stores FILETIME ticks since 1601.
         const uint64_t unix_seconds = options_.store_mtime ? info.mtime : 0;
         record.mtime = (unix_seconds * 10000000ULL) + AURORA_K_EPOCH_SHIFT_TICKS;

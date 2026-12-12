@@ -94,7 +94,7 @@ public:
 | `threads` | FR-CMP-04 | 物理核数 |
 | `include/exclude` 通配 | FR-CMP-05 | — |
 | `store_mtime` | FR-CMP-06 | 开 |
-| `acl`(NTFS P2) / `follow_links`(P1，默认跳过并计数) | FR-CMP-07/08 | — |
+| NTFS 属性/ACL（P2，Windows 自动采样，zip 0x4453 保留；无独立开关） / `follow_links`(P1，默认跳过并计数) | FR-CMP-07/08 | 采样即保留 |
 | `path_mode`：相对/去盘符，禁绝对 | FR-CMP-10 | 相对 |
 | `listfile` @语法，UTF-8/UTF-16 BOM 自动识别 | FR-CMP-11 | 10 万行 ≤ 2 s（mmap+行索引） |
 | `comment` 读写(P2) | FR-CMP-12 | — |
@@ -122,6 +122,8 @@ public:
 - **病毒扫描钩子**（FR-EXT-08，P2）：可选调用 `MpCmdRun`，超时 60 s 或不可得即跳过并 WARN，不阻断。**已落地**：`include/az/tools/scan.h` + `src/core/tools/scan.cpp` 以 `MpCmdRun.exe -Scan -ScanType 3 -File <archive> -DisableRemediation` 扫描，退出码 0/2/其它映射 Clean/Threat/Failed，找不到扫描器为 Unavailable；CLI `--scan`/`--scan-command` 仅限解压，GUI 设置 `security.scan_before_extract`，三条路径都只警告不阻断。`utest_scan` 用退出码由文件首字节决定的假扫描器覆盖三档映射与超时。
 - **可执行内容告警**（FR-SEC-08）：解压前按扩展名列表（可配置）产生 `Warning` 事件，GUI 汇总展示。
 - **解压侧已落地形态**（TASK.md T1.11）：`include/az/extract.h` + `src/core/extract/extract.cpp`。布局（FR-EXT-01/02）：`Mode` 四值 smart/here/named/flat；smart 只看条目名——根组件恰为一个且是目录条目时直接落到目标（保留该根目录自身名字），否则包一层 `<档案名去末扩展>/`（单根文件也不算「单根目录」）。冲突策略机（FR-EXT-03）：`Policy` 五值 ask/skip/overwrite/rename/keep-newer，`Answer.apply_to_all` 记录会话级应答，`rename` 生成 `name (2).ext` 并逐次递增到空位，keep-newer 用条目 mtime 与磁盘 mtime 比较（条目无 mtime 视为可替换，宁可重写不丢条目）；`ask` 由 `Options::ask` 回调解析（对应 NeedsOverwrite 的反向交互），回调缺失时 skip 并只发一次 Warning，绝不阻塞。控制（FR-EXT-05）：`Control` 状态机 `Running ⇌ Paused → Cancelling → Cancelled`，`checkpoint()` 在每个 64 KiB 读块的边界执行，暂停在条件变量上等待、取消同时唤醒暂停者；取消不是错误——`Report::cancelled` 如实上报且已写条目保留。尽力恢复（FR-EXT-07）：条目级隔离，失败入 `Report::failures`（名字 + 错误码 + 说明）、半截输出文件删除、后续条目继续；档案级无法列举时如实返回错误，zip 索引重建（FR-TOOL-04）仍归 T1.15。安全护栏：条目名就地归一（`\`→`/`、去尾斜杠、拒绝对路径/盘符/`..`），符号链接目标拒绝逃出解压根（zip 的目标存在载荷里，此处按需读出后同一条判据）；UTF-8 路径经 `u8string` 构造 `fs::path`，避免 Windows ANSI 代码页改写非 ASCII 名字。zip 索引重建（FR-TOOL-04）已落地，见 §10。验证：`utest_extract` 覆盖五种布局、策略矩阵（含 apply-to-all、无应答回退）、取消/暂停四路（事件触发取消，实测 < 1 s）、CRC 损坏条目隔离与三类安全拒绝；`tools/check_extract_interop.py`（ctest `check_extract_interop`，依赖 `utest_extract`）用 Python zipfile/tarfile 独立重演同一布局规则并逐字节比对。
+
+- **NTFS 属性/ACL 已落地形态**（TASK.md T9.3，FR-CMP-07 P2）：枚举层（`src/core/fs/enumerate.cpp`）在 Windows 上用 `GetFileAttributesW` 采样 `FILE_ATTRIBUTE_*`，用 `GetFileSecurityW(OWNER|GROUP|DACL)` 采样自相对 `SECURITY_DESCRIPTOR`（不请求 SACL；失败非致命，该条目按无 ACL 处理），经 `fs::EnumEntry` → `update::Input` → `EntryInfo` 一路带到 writer。zip 侧以 Info-ZIP `0x4453` extra 承载：本地头写完整块（`BSize + version=0 + method=0 + crc32 + descriptor`，长度上限 `0xFFF0`），中央目录写 8 字节 `id/len/BSize` 标记；外部属性低 16 位写 Windows 属性，高 16 位继续承载 Unix mode/`0xA1FF`。reader 在中央目录命中 `0x4453` 时回读本地头取出 descriptor（读前保存/恢复文件游标，避免打乱中央目录遍历），并始终用外部属性低 16 位填 `win_attributes`。解压侧 `apply_ntfs_metadata()` 先 `IsValidSecurityDescriptor` + `SE_SELF_RELATIVE` 校验，再 `SetFileSecurityW(OWNER|GROUP|DACL)`，权限不足时回退 DACL-only；属性只恢复 `READONLY/HIDDEN/SYSTEM/ARCHIVE/NOT_CONTENT_INDEXED/TEMPORARY`，保留目录位；目录元数据在子项全部落盘后逆序应用，避免 ACL 先拒绝写入。7z 侧仅保留 `WIN_ATTRIBUTES`：SDK 的 `CSzArEx` C API 不暴露 `kNtSecure`，本产品不改 third_party，故 7z 档的 ACL 不宣称保留；POSIX ACL 归 T9.4。验证：`utest_acl`（Windows-only）覆盖枚举采样、zip/7z 属性写入、zip ACL 往返与 `DACL` SDDL 归一比较；命令行另以 `attrib`/`icacls` 实测文件/目录/多条目场景，属性与 DACL 规则一致（仅 `D:AI` 自动继承标记因目标父目录不同而异）。
 
 ## 5 交互事件机制（AZ-CORE-05）
 

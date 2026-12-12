@@ -68,6 +68,8 @@ constexpr uint16_t kFlagUtf8 = 0x0800;
 
 constexpr uint16_t kExtraZip64 = 0x0001;
 constexpr uint16_t kExtraExtendedTimestamp = 0x5455;
+/// Info-ZIP "SD" extra: self-relative Windows SECURITY_DESCRIPTOR (FR-CMP-07).
+constexpr uint16_t kExtraNtfsSecurity = 0x4453;
 /// WinZip AES extra field: version, "AE", strength, real method (T2.1).
 constexpr uint16_t kExtraAes = 0x9901;
 constexpr std::size_t kAesExtraSize = 7;
@@ -522,6 +524,56 @@ class ZipReader final : public IArchiveReader {
         return Result<void>::success();
     }
 
+    /// @brief Pull the local 0x4453 descriptor for a central entry.
+    ///
+    /// The central copy only carries the descriptor size; the descriptor itself lives in
+    /// the local extra. A malformed block is ignored rather than failing the listing:
+    /// ACL metadata is best-effort decoration, not archive structure.
+    auto read_local_security(uint64_t local_offset, std::string &out) -> bool {
+        constexpr size_t kLocalFixed = 30;
+        const uint64_t resume = current_position(file_);
+        const auto restore = [this, resume]() { (void)seek_to(file_, resume); };
+        std::array<uint8_t, kLocalFixed> fixed{};
+        if (local_offset > total_bytes_ || total_bytes_ - local_offset < kLocalFixed ||
+            seek64_failed(file_, local_offset) || !read_exact(file_, fixed.data(), fixed.size()) ||
+            std::memcmp(fixed.data(), "PK\x03\x04", 4) != 0) {
+            restore();
+            return false;
+        }
+        const size_t name_len = read_u16(fixed.data() + 26);
+        const size_t extra_len = read_u16(fixed.data() + 28);
+        if (local_offset + kLocalFixed + name_len + extra_len > total_bytes_ ||
+            seek64_failed(file_, local_offset + kLocalFixed + name_len)) {
+            restore();
+            return false;
+        }
+        std::vector<uint8_t> extra(extra_len);
+        if (!extra.empty() && !read_exact(file_, extra.data(), extra.size())) {
+            restore();
+            return false;
+        }
+        for (const ExtraField &field : parse_extra(extra.data(), extra.size())) {
+            if (field.id != kExtraNtfsSecurity || field.data.size() < 11) {
+                continue;
+            }
+            const uint32_t unpacked = read_u32(field.data.data());
+            const uint8_t version = field.data[4];
+            const uint16_t method = read_u16(field.data.data() + 5);
+            const uint32_t crc = read_u32(field.data.data() + 7);
+            const std::span<const uint8_t> payload(field.data.data() + 11, field.data.size() - 11);
+            if (version != 0 || method != 0 || payload.size() != unpacked ||
+                az::codec::crc32(payload.data(), payload.size()) != crc) {
+                restore();
+                return false;
+            }
+            out.assign(reinterpret_cast<const char *>(payload.data()), payload.size());
+            restore();
+            return true;
+        }
+        restore();
+        return false;
+    }
+
     auto list() -> Result<std::vector<EntryInfo>> override {
         if (!header_ok_) {
             return Result<std::vector<EntryInfo>>::failure(make_error(AzErrorCode::FormatCorrupt, "zip: archive not opened"));
@@ -787,6 +839,7 @@ class ZipReader final : public IArchiveReader {
             // ZIP64: 8-byte replacements appear in order for the fields stored as 0xFFFFFFFF.
             bool need_zip64 = packed == kZip32SizeLimit || unpacked == kZip32SizeLimit ||
                               entry.local_offset == kZip32SizeLimit;
+            bool has_acl_extra = false;
             uint32_t mtime_unix = dos_to_unix(dos_time, dos_date);
             for (const ExtraField &field : parse_extra(extra.data(), extra.size())) {
                 if (field.id == kExtraZip64 && need_zip64) {
@@ -816,6 +869,8 @@ class ZipReader final : public IArchiveReader {
                     // Method 99 without a valid AES extra stays `aes == false` and is
                     // refused by open_entry instead of being decoded as plaintext.
                     apply_aes_extra(field, entry);
+                } else if (field.id == kExtraNtfsSecurity) {
+                    has_acl_extra = true;
                 }
             }
             entry.dos_time = dos_time;
@@ -841,6 +896,10 @@ class ZipReader final : public IArchiveReader {
                 if (((external >> 16) & 0xF000u) == 0xA000u) {  // S_IFLNK
                     entry.info.kind = EntryKind::Symlink;
                 }
+            }
+            entry.info.win_attributes = external & 0xFFFFU;
+            if (has_acl_extra) {
+                (void)read_local_security(entry.local_offset, entry.info.ntfs_acl);
             }
             entry.info.size = static_cast<int64_t>(unpacked);
             entry.info.packed_size = static_cast<int64_t>(packed);

@@ -53,6 +53,10 @@ struct EntryInfo {
     bool has_crc = false;
     uint64_t mtime = 0;            ///< modification time, Unix seconds UTC
     uint32_t mode = 0;             ///< POSIX permission bits when the container carries them
+    uint32_t win_attributes = 0;   ///< Windows FILE_ATTRIBUTE_* bits when the container carries them
+    /// Self-relative Windows SECURITY_DESCRIPTOR (DACL + owner/group), empty when absent.
+    /// zip carries it in the Info-ZIP "SD" extra field (0x4453); restore is best-effort.
+    std::string ntfs_acl;
     std::string codec;             ///< per-entry codec slug; empty = stored
     std::string link_target;       ///< symlink target, empty for other kinds
     bool encrypted = false;        ///< entry payload is encrypted

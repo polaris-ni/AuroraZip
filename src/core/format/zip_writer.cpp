@@ -66,6 +66,8 @@ constexpr uint16_t AURORA_K_FLAG_ENCRYPTED = 0x0001;
 constexpr uint16_t AURORA_K_EXTRA_ZIP64 = 0x0001;
 constexpr uint16_t AURORA_K_EXTRA_EXTENDED_TIMESTAMP = 0x5455;
 constexpr uint16_t AURORA_K_EXTRA_AES = 0x9901;
+/// Info-ZIP "SD" extra: a self-relative Windows SECURITY_DESCRIPTOR (FR-CMP-07).
+constexpr uint16_t AURORA_K_EXTRA_NTFS_SECURITY = 0x4453;
 
 /// AE layout constants: AES-256 always (05 §1), 16-byte salt, 2-byte check value,
 /// 10-byte truncated HMAC-SHA1, 1000 PBKDF2 rounds.
@@ -158,6 +160,8 @@ struct CdRecord {
     uint64_t local_offset = 0;
     uint32_t external = 0;
     uint32_t mtime = 0;
+    /// Self-relative SECURITY_DESCRIPTOR for the 0x4453 extra; empty = not stored.
+    std::vector<uint8_t> acl;
     /// AES extra payload (version | "AE" | strength | method); empty for plain entries.
     bool aes = false;
     uint16_t aes_method = AURORA_K_METHOD_STORE;
@@ -181,6 +185,7 @@ struct PendingEntry {
     uint32_t mtime = 0;
     uint64_t unpacked = 0;
     uint32_t external = 0;
+    std::vector<uint8_t> acl;
     uint64_t job_id = 0;
 };
 
@@ -223,15 +228,16 @@ class ZipWriter final : public IArchiveWriter {
 
         std::vector<uint8_t> payload;
         uint32_t external = 0;
+        const uint32_t win_attributes = info.win_attributes & 0xFFFFU;
         if (info.kind == EntryKind::Symlink) {
             // Symlink target travels as the entry payload (unix convention in zip).
             payload.assign(info.link_target.begin(), info.link_target.end());
-            external = 0xA1FF0000U;  // S_IFLNK | 0777 in the high half
+            external = 0xA1FF0000U | win_attributes;  // S_IFLNK | 0777 in the high half
         } else if (info.kind == EntryKind::Directory) {
             if (!name.ends_with('/')) {
                 name.push_back('/');
             }
-            external = ((040755U << 16) | 0x10U);
+            external = (040755U << 16) | (win_attributes != 0 ? win_attributes : 0x10U);
         } else {
             auto bytes = read_all(source);
             if (!bytes) {
@@ -239,6 +245,7 @@ class ZipWriter final : public IArchiveWriter {
             }
             payload = std::move(bytes.value());
             external = info.mode != 0 ? ((info.mode & 0xFFFFU) << 16) : (0100644U << 16);
+            external |= win_attributes;
         }
 
         const Method method = next_method(options_.codec, options_.level);
@@ -248,6 +255,10 @@ class ZipWriter final : public IArchiveWriter {
         pending.external = external;
         unix_to_dos(options_.store_mtime ? info.mtime : 0, pending.dos_time, pending.dos_date);
         pending.mtime = options_.store_mtime ? static_cast<uint32_t>(info.mtime) : 0;
+        // The local 0x4453 block costs 15 bytes of framing; keep the 16-bit size honest.
+        if (!info.ntfs_acl.empty() && info.ntfs_acl.size() <= 0xFFF0U) {
+            pending.acl.assign(info.ntfs_acl.begin(), info.ntfs_acl.end());
+        }
 
         const codec::Algorithm algorithm =
             method == Method::BZip2 ? codec::Algorithm::BZip2 : codec::Algorithm::Deflate;
@@ -457,6 +468,7 @@ class ZipWriter final : public IArchiveWriter {
         record.unpacked = pending.unpacked;
         record.crc = encoded.crc;
         record.external = pending.external;
+        record.acl = std::move(pending.acl);
         record.dos_time = pending.dos_time;
         record.dos_date = pending.dos_date;
         record.mtime = pending.mtime;
@@ -477,7 +489,8 @@ class ZipWriter final : public IArchiveWriter {
         write_u32(header, entry_zip64 ? 0xFFFFFFFFU : static_cast<uint32_t>(record.unpacked));
         write_u16(header, static_cast<uint16_t>(record.name.size()));
         const size_t extra_len = (entry_zip64 ? 20U : 0U) + (record.aes ? AURORA_K_AES_EXTRA_SIZE + 4U : 0U) +
-                                 (options_.store_mtime ? 9U : 0U);
+                                 (options_.store_mtime ? 9U : 0U) +
+                                 (record.acl.empty() ? 0U : record.acl.size() + 15U);
         write_u16(header, static_cast<uint16_t>(extra_len));
         header.insert(header.end(), record.name.begin(), record.name.end());
         if (entry_zip64) {
@@ -495,6 +508,9 @@ class ZipWriter final : public IArchiveWriter {
             write_u16(header, 5);
             header.push_back(0x01);
             write_u32(header, record.mtime);
+        }
+        if (!record.acl.empty()) {
+            append_ntfs_security_local(header, record.acl);
         }
 
         if (!emit(header) || !(encoded.bytes.empty() || emit(encoded.bytes))) {
@@ -515,6 +531,24 @@ class ZipWriter final : public IArchiveWriter {
         out.push_back('E');
         out.push_back(3);  // 3 = AES-256, the only strength this writer emits
         write_u16(out, method);
+    }
+
+    /// @brief Local 0x4453 block: sizes, version 0, stored descriptor, CRC.
+    static void append_ntfs_security_local(std::vector<uint8_t> &out, const std::vector<uint8_t> &acl) {
+        write_u16(out, AURORA_K_EXTRA_NTFS_SECURITY);
+        write_u16(out, static_cast<uint16_t>(11U + acl.size()));
+        write_u32(out, static_cast<uint32_t>(acl.size()));
+        out.push_back(0);   // version 0: a single self-relative SECURITY_DESCRIPTOR
+        write_u16(out, 0);  // compression: stored
+        write_u32(out, az::codec::crc32(acl.data(), acl.size()));
+        out.insert(out.end(), acl.begin(), acl.end());
+    }
+
+    /// @brief Central 0x4453 block: the uncompressed descriptor size only.
+    static void append_ntfs_security_central(std::vector<uint8_t> &out, const std::vector<uint8_t> &acl) {
+        write_u16(out, AURORA_K_EXTRA_NTFS_SECURITY);
+        write_u16(out, 4);
+        write_u32(out, static_cast<uint32_t>(acl.size()));
     }
 
     /// @brief Write every queued entry whose job finished, in submission order.
@@ -556,7 +590,8 @@ class ZipWriter final : public IArchiveWriter {
         const size_t zip64_extra_len = (size_zip64 ? (offset_zip64 ? 24U : 16U) : (offset_zip64 ? 8U : 0U));
         write_u16(out, static_cast<uint16_t>(record.name.size()));
         write_u16(out, static_cast<uint16_t>(zip64_extra_len + (record.aes ? AURORA_K_AES_EXTRA_SIZE + 4U : 0U) +
-                                             (options_.store_mtime ? 9U : 0U)));
+                                             (options_.store_mtime ? 9U : 0U) +
+                                             (record.acl.empty() ? 0U : 8U)));
         write_u16(out, 0);  // no per-entry comment
         write_u16(out, 0);  // disk start
         write_u16(out, 0);  // internal attributes
@@ -583,6 +618,9 @@ class ZipWriter final : public IArchiveWriter {
             write_u16(out, 5);
             out.push_back(0x01);
             write_u32(out, record.mtime);
+        }
+        if (!record.acl.empty()) {
+            append_ntfs_security_central(out, record.acl);
         }
     }
 

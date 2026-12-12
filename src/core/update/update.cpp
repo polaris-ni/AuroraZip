@@ -338,6 +338,8 @@ auto entry_info_from(const Input &input) -> EntryInfo {
     info.size = input.size;
     info.mtime = input.mtime;
     info.mode = input.mode_bits;
+    info.win_attributes = input.win_attributes;
+    info.ntfs_acl = input.ntfs_acl;
     info.link_target = input.link_target;
     return info;
 }

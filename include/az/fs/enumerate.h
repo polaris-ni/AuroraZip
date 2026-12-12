@@ -59,6 +59,8 @@ struct EnumEntry {
     std::int64_t size = 0;                   ///< bytes for regular files, 0 otherwise
     std::uint64_t mtime = 0;                 ///< Unix seconds UTC
     std::uint32_t mode = 0;                  ///< POSIX permission bits (0 on Windows)
+    std::uint32_t win_attributes = 0;        ///< Windows FILE_ATTRIBUTE_* (0 elsewhere)
+    std::string ntfs_acl;                    ///< self-relative SECURITY_DESCRIPTOR, empty when absent
     std::string link_target;                 ///< empty: links are never stored as links here
 };
 

@@ -291,6 +291,8 @@ auto collect_inputs(const JobSpec &job, std::vector<update::Input> &out) -> Resu
         input.size = entry.size;
         input.mtime = entry.mtime;
         input.mode_bits = entry.mode;
+        input.win_attributes = entry.win_attributes;
+        input.ntfs_acl = entry.ntfs_acl;
         input.link_target = entry.link_target;
         out.push_back(std::move(input));
     }

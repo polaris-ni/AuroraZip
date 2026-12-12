@@ -57,6 +57,17 @@
 - 调用点：读侧 `src/core/extract/extract.cpp`（每个条目、重命名后的新名、符号链接目标同判据）；写侧 `src/core/update/update.cpp`（update/add/delete 的名称归一）与 `zip_writer.cpp`/`sevenz_writer.cpp`/`tar_writer.cpp` 的 `add()`，统一在写档前拒绝非法名。
 - 样本与门禁：`tests/corpus/path_escape_cases.tsv` 由 `tools/make_path_escape_corpus.py` 生成，现有 334 条拒绝样本（traversal 70 / absolute 53 / UNC 51 / drive 50 / ADS 55 / link-target 55，每类 ≥50）+ 22 条正样本；`utest_pathsafe` 逐条断言 100% 拒绝，并实测指向 root 外的既有符号链接与多硬链接目标；`tools/check_path_security.py`（ctest `check_path_security`，DEPENDS `utest_pathsafe`）复核分类计数、去重与正样本存在。违例在解压侧逐条进 `Report::failures`（`PathEscapeDetected`），不中断整任务。
 
+## 3.1 NTFS 属性与 ACL 恢复（FR-CMP-07，P2）
+
+ACL 是压缩包携带的**不可信元数据**，按以下边界处理：
+
+- 只保存/恢复 `OWNER`、`GROUP`、`DACL`，**从不保存或设置 SACL**（审计策略）；descriptor 必须是合法的自相对 `SECURITY_DESCRIPTOR`，非法即按无 ACL 处理，不让损坏字节进入 `SetFileSecurityW`。
+- 恢复是 best-effort：`SetFileSecurityW(OWNER|GROUP|DACL)` 因权限不足失败时回退为 DACL-only，再失败静默跳过（不把条目判失败、不阻断解压）；目标文件内容与路径安全判定（§3）先于 ACL 应用。
+- 属性只恢复 `READONLY/HIDDEN/SYSTEM/ARCHIVE/NOT_CONTENT_INDEXED/TEMPORARY`，不恢复 `REPARSE_POINT/DEVICE` 等可改变解析目标或设备语义的位；目录位保留。
+- 目录 ACL 在子项全部落盘后逆序应用，避免只读/拒绝写入的 ACL 先挡住子项创建；文件 ACL 在 mtime 之后应用。
+- 归档方可以携带宽松或收紧的 DACL，这是「保留 ACL」功能的固有语义；解压到共享/敏感目录前的风险提示属产品提示面（P2 后续），若需收敛为显式开关，走 JobSpec v2 而不是默认改写。
+- 承载范围：zip 用 Info-ZIP `0x4453` extra 全链路保留；7z 只保留 `WIN_ATTRIBUTES`（SDK C API 不暴露 `kNtSecure`）；POSIX ACL 归 T9.4。验证见 `utest_acl` 与 01 §3 的「NTFS 属性/ACL 已落地形态」。
+
 ## 4 密码生命周期（FR-SEC-05 / I-4）
 
 ```cpp

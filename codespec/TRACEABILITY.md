@@ -21,7 +21,7 @@
 | FR-CMP-04 多线程/单文件分块 | P0 | 01 §3.1 | 有界流水线（`az/pipeline.h`，窗口 = threads×2，utest_pipeline 断言顺序/背压/错误传播）；7z 块间并行 + 单大文件 2 MiB LZMA2 分片并行（`lzma2_chunked.7z` 结构断言 ≥2 chunk + libarchive/bsdtar 交叉解码）；8 核加速比 ≥4 的基准固化待 T8/T1.15 |
 | FR-CMP-05 通配/隐藏排除 | P0 | 01 §3.2、fs 模块 | `az::fs::wildcard_match` 7-Zip 双层规则（无分隔符→叶名任意深度；含分隔符→逐段，`*`/`?` 不跨段；Windows 折叠 ASCII 大小写）：`utest_fs` 17 条断言覆盖叶名/路径/`?`/反斜杠归一/大小写；隐藏与系统属性独立排除并计数（`exclude_hidden`/`exclude_system`，Windows `GetFileAttributesW`，POSIX 前导点） |
 | FR-CMP-06 mtime | P0 | 01 §3.2、05 pa 时间戳 | 往返误差 0 |
-| FR-CMP-07 NTFS ACL | P2 | 05 §5 pa 扩展属性 | 抽样 |
+| FR-CMP-07 NTFS ACL | P2 | 01 §3、05 §3.1 | Windows 已落地：枚举采样 `FILE_ATTRIBUTE_*` + 自相对 SD（OWNER/GROUP/DACL）；zip `0x4453` 本地完整 SD + 中央尺寸标记，解压 best-effort 恢复（SACL 不保存，失败回退 DACL-only 后只告警）；7z 仅 `WIN_ATTRIBUTES`（SDK 不暴露 `kNtSecure`）；`utest_acl` 覆盖属性/ACL 往返。POSIX ACL 归 T9.4 |
 | FR-CMP-08 链接策略 | P1 | 01 §8、05 §3 | 默认跳过并计数（`symlinks_skipped`）；`--follow-links` 仅展开文件链接、目录链接不跟随（防环）、目标经 `fs::is_within` 限制在 base 内否则拒绝（`escapes_refused`）；硬链接 nlink>1 检测计数、内容按普通文件写入（hardlink 条目留后续）。`utest_fs` 的符号链接用例在无特权 Windows 上明确 SKIP（T8 矩阵机覆盖），`is_within` 的包含/越界/`..` 解析单测常开 |
 | FR-CMP-09 更新五模式 | P0 | 01 §3.2 末段 | `include/az/update.h` 五模式（add 无条件替换 / update 仅更新 / sync 镜像删除 / delete 名与前缀 / copy 跨档案复制），统一「同目录临时档 + 原子替换」写回；`utest_update` 在 zip 与 7z 上跑全模式脚本（含顺序保持、新旧判定、删空档、copy 来源合成、拒绝与原子性）；`tools/check_update_interop.py` 以 libarchive（+ Python zipfile for zip）反向逐字节验证改写产物与空档案。通配/@listfile 属 T1.10 |
 | FR-CMP-10 相对路径存储 | P0 | 01 §3.2、05 §3 写侧 | 路径安全 |

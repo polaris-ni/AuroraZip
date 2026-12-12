@@ -37,6 +37,10 @@
 #include "az/io/tempdir.h"
 #include "az/io/volume.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace az::extract {
 namespace {
 
@@ -217,6 +221,52 @@ void apply_mode(const fs::path &path, std::uint32_t mode) {
     static_cast<void>(mode);
 #endif
 }
+
+/// @brief Best-effort NTFS attributes and DACL restore (FR-CMP-07).
+///
+/// The descriptor is untrusted input: only a valid self-relative SECURITY_DESCRIPTOR is
+/// passed to Windows, OWNER/GROUP/DACL are tried first and DACL alone is the fallback
+/// (owner restore may need SeRestorePrivilege). Attribute bits outside the user-visible
+/// set are ignored so REPARSE_POINT/DEVICE cannot be forged by an archive. No failure is
+/// fatal: an extracted file is better than a failed task when metadata cannot be applied.
+void apply_ntfs_metadata(const fs::path &path, std::uint32_t attributes, const std::string &acl) {
+#ifdef _WIN32
+    if (!acl.empty() && acl.size() >= SECURITY_DESCRIPTOR_MIN_LENGTH) {
+        auto *descriptor = reinterpret_cast<PSECURITY_DESCRIPTOR>(const_cast<char *>(acl.data()));
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD revision = 0;
+        if (::GetSecurityDescriptorControl(descriptor, &control, &revision) != FALSE &&
+            (control & SE_SELF_RELATIVE) != 0) {
+            constexpr SECURITY_INFORMATION kFull =
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            if (::SetFileSecurityW(path.c_str(), kFull, descriptor) == FALSE) {
+                (void)::SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, descriptor);
+            }
+        }
+    }
+    if (attributes != 0) {
+        const DWORD current = ::GetFileAttributesW(path.c_str());
+        if (current != INVALID_FILE_ATTRIBUTES) {
+            constexpr DWORD kManaged = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
+                                       FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED |
+                                       FILE_ATTRIBUTE_TEMPORARY;
+            const DWORD desired = (current & ~kManaged) | (attributes & kManaged);
+            (void)::SetFileAttributesW(path.c_str(), desired);
+        }
+    }
+#else
+    static_cast<void>(path);
+    static_cast<void>(attributes);
+    static_cast<void>(acl);
+#endif
+}
+
+struct DirectoryMetadata {
+    fs::path path;
+    std::uint64_t mtime = 0;
+    std::uint32_t attributes = 0;
+    std::string acl;
+};
 
 /// @brief Publish one event when a stream is attached.
 void emit(EventStream *stream, AzEventKind kind, std::uint64_t task, double done, double total,
@@ -631,7 +681,7 @@ class Extractor {
                                                         "check the destination permissions"));
             }
             apply_mode(target, entry.mode);
-            directory_times_.emplace_back(target, entry.mtime);
+            directory_times_.push_back({target, entry.mtime, entry.win_attributes, entry.ntfs_acl});
             return Result<void>::success();
         }
         const fs::path parent = target.parent_path();
@@ -729,6 +779,7 @@ class Extractor {
         }
         apply_mode(target, entry.mode);
         apply_mtime(target, entry.mtime);
+        apply_ntfs_metadata(target, entry.win_attributes, entry.ntfs_acl);
         return Result<void>::success();
     }
 
@@ -825,7 +876,8 @@ class Extractor {
     /// @brief Directory timestamps last, in reverse order, so children do not bump them.
     void apply_directory_times() {
         for (auto it = directory_times_.rbegin(); it != directory_times_.rend(); ++it) {
-            apply_mtime(it->first, it->second);
+            apply_mtime(it->path, it->mtime);
+            apply_ntfs_metadata(it->path, it->attributes, it->acl);
         }
     }
 
@@ -842,7 +894,7 @@ class Extractor {
     double total_ = 0.0;
     double done_ = 0.0;
     bool warned_no_asker_ = false;
-    std::vector<std::pair<fs::path, std::uint64_t>> directory_times_;
+    std::vector<DirectoryMetadata> directory_times_;
 };
 
 }  // namespace

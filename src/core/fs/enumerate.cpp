@@ -155,7 +155,32 @@ struct Meta {
     std::int64_t size = 0;
     std::uint64_t mtime = 0;
     std::uint32_t mode = 0;
+    std::uint32_t win_attributes = 0;
+    std::string ntfs_acl;
 };
+
+#ifdef _WIN32
+/// @brief Self-relative security descriptor for @p path, empty when unreadable.
+///
+/// OWNER/GROUP/DACL are sampled; the SACL is deliberately excluded because reading or
+/// restoring audit policy needs SeSecurityPrivilege and is not part of FR-CMP-07's
+/// "attributes and ACL" promise. Failure is non-fatal: the archive simply carries no ACL.
+auto read_ntfs_acl(const std::filesystem::path &path) -> std::string {
+    constexpr DWORD kInfo = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    DWORD needed = 0;
+    (void)::GetFileSecurityW(path.c_str(), kInfo, nullptr, 0, &needed);
+    if (needed < SECURITY_DESCRIPTOR_MIN_LENGTH || needed > 1024U * 1024U) {
+        return {};
+    }
+    std::string out(needed, '\0');
+    DWORD got = 0;
+    if (::GetFileSecurityW(path.c_str(), kInfo, out.data(), needed, &got) == FALSE || got == 0) {
+        return {};
+    }
+    out.resize(got);
+    return out;
+}
+#endif
 
 auto read_meta(const std::filesystem::path &path) -> Meta {
     Meta meta;
@@ -186,6 +211,12 @@ auto read_meta(const std::filesystem::path &path) -> Meta {
     if (permissions != std::filesystem::perms::unknown) {
         meta.mode = static_cast<std::uint32_t>(permissions) & 0x1FFU;
     }
+#else
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        meta.win_attributes = static_cast<std::uint32_t>(attributes);
+    }
+    meta.ntfs_acl = read_ntfs_acl(path);
 #endif
     return meta;
 }
@@ -199,6 +230,8 @@ auto make_entry(const std::filesystem::path &path, const std::string &name, Entr
     entry.size = kind == EntryKind::File ? meta.size : 0;
     entry.mtime = meta.mtime;
     entry.mode = meta.mode;
+    entry.win_attributes = meta.win_attributes;
+    entry.ntfs_acl = meta.ntfs_acl;
     return entry;
 }
 

@@ -162,7 +162,8 @@ endif ()
 if (WIN32)
     # BCryptGenRandom backs crypto::fill_random (05 §1, T2.4); the import library must sit
     # on az_core itself because the crypto primitives live here, not in az_pa.
-    target_link_libraries(az_core PRIVATE bcrypt)
+    # advapi32 backs GetFileSecurity/SetFileSecurity for FR-CMP-07 ACL preservation.
+    target_link_libraries(az_core PRIVATE bcrypt advapi32)
 endif ()
 
 add_library(az_pa STATIC src/pa/platform.cpp src/pa/vault.cpp src/pa/secure_erase.cpp)
@@ -397,6 +398,14 @@ if (AZ_BUILD_TESTS)
                                AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/scan")
     add_dependencies(utest_scan az_fake_scanner)
     add_test(NAME utest_scan COMMAND utest_scan)
+
+    if (WIN32)
+        # FR-CMP-07: real NTFS attributes/DACL round trip through zip (0x4453) and 7z.
+        add_executable(utest_acl tests/utest_acl.cpp)
+        target_link_libraries(utest_acl PRIVATE az_core advapi32)
+        target_compile_definitions(utest_acl PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop/acl")
+        add_test(NAME utest_acl COMMAND utest_acl)
+    endif ()
 
     add_executable(utest_hash tests/utest_hash.cpp)
     target_link_libraries(utest_hash PRIVATE az_core)
