@@ -33,11 +33,12 @@ argv → [注入 AURORAZIP_OPTIONS] → au::cli::parse(CommandSpec) → 规则�
 
 ## 3 指令集（表 6-1/6-2 到 OptionSchema 的落地）
 
-- 动作 12 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
+- 动作 14 枚与选项逐条对应 `OptionSchema`；取值类（`-f/-z/-j/-o/-p/--volume/…`）`Arity::value()`，`-p[<pwd>]` 建模为 `Arity::optional_value()`——缺值时置 `password_prompt=true` 走交互（不回显，`ReadConsoleW` 逐字符 `*`）。
 - 短名冻结基线（SPEC.md V1.4）：`-l`/`-d` 归动作 `--list`/`--delete`（附录 B.2 迁移锚点）；压缩级别短名为 `-z`；字典大小仅长指令 `--dict`。全部占用位登记 `docs/cli-reserved.md`。
 - 仅长指令：`--dict / --volume / --overwrite / --keep-old / --skip / --include / --exclude / --codepage / --preset / --extract-mode / --post-action / --stdin / --stdout / --json / --progress / --log / --algorithm / --password-file / --password-prompt / --sfx / --sfx-prompt / --sfx-icon / --scan / --scan-command`（短位保留，SRS 规则六）。
 - `--sfx` 只允许 `-a/-u`：任务成功后把 `archive` 换成同名 `.exe`，可带 `--sfx-prompt TEXT` 与 `--sfx-icon PATH`；加密档案拒绝（`--sfx` 不能包装需要密码才能打开的档）。无参数启动且自身 footer 有效时进入自解压，不解析普通命令行。
 - `--scan` 只允许 `-x/-e`：解压前调用 `--scan-command` 指定或自动探测的 Defender；非 Clean 结果打印 warning，任务仍继续，全部成功时进程最终退出码为 1（`Warning`）。`--scan-command` 单独出现不触发扫描。
+- `--convert` 只允许 1 个位置输入：`azcli --convert out.7z src.zip`，`out.7z` 是 `archive` 输出、`src.zip` 是源；目标格式取 `--format`，缺省按输出扩展名推断，目标已存在或与源同路径直接报 7（`JobspecInvalid`）。`--merge` 接受 1 个首分卷或按序多个分卷：`azcli --merge joined.7z part.7z.001`；两者都可用 `--volume SIZE` 重分卷，源密码仍走 `-p/--password/--password-file`（转换目标恒为明文）。`--convert/--merge` 只有长指令，无短位，登记见 `docs/cli-reserved.md`。
 - `docs/cli-reserved.md` 登记全部 23 个已占用短位（含内置 `-V/--version`）与仅长清单；`tools/check_cli_reserved.py` 在 ctest 中解析 `src/cli/spec.cpp` 的声明调用，逐字比对短位、类别与长名，新增/改义未同步文档即变红。
 - `--include/--exclude` 可重复：`Arity::value()` + 重复计数 `count()` 收集为数组。
 

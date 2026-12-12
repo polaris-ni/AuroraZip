@@ -91,6 +91,7 @@ using PasswordRef = const SecureBuffer*; // 引擎 API 只收引用，不复制�
 - 类型面：无拷贝/移动构造与赋值（移动会让旧对象留下未抹副本）；`bytes()` 返回 `span<const std::byte>`，没有 `text()`；`az::crypto::secure_wipe()` 公开给 T2.1 的密钥材料复用。
 - 通道：`interact::Answer` 的密码字段是 `std::shared_ptr<SecureBuffer> secret`；`Gate::fits` 要求 Password 应答必须带非空指针，缺缓冲的应答按 `CliOptionInvalid` 拒绝（机制层不发明空密码）。`JobSpec::password` 为同类型 `shared_ptr`，`to_json()` 不输出、`jobspec_from_json()` 见键即拒。
 - 验证：`utest_secure` 覆盖构造/长度/4096 字节整存、`clear` 逐字节归零（读取保留的旧区间）、`assign` 替换与扩容、`secure_wipe` 作用于裸区间、JobSpec 序列化无秘密且副本共享指针、Gate 回传同一缓冲；`utest_interact` 的密码用例改为缓冲通道并补"无缓冲拒绝"断言。转储过滤与 `MiniDumpWriter` 参数属 T7.4，命令行 `-p` 风险提示属 T4.4，本项不越界声明。
+- 转换/合并（T9.2）：`convert` 的 `job.password` 只用于打开源档案；`CreateOptions.password` 显式置空，产物恒为明文，避免把用户未明确要求的加密目标造出来。`merge` 的密码只用于拼接后 `io::open_archive` 验证，不写入任何中间文件；两者都不把密码放进 `archive`/`inputs`/`format`/`volume` 等可序列化字段，GUI 只在 `submit()` 瞬间装 `SecureBuffer`，随后清空输入状态。
 
 ## 5 内容风险提示（FR-SEC-08）
 

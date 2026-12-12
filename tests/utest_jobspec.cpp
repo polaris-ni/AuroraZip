@@ -106,7 +106,7 @@ void test_required_and_schema() {
     expect_bad("{}", "empty object is missing schema/action");
     expect_bad(R"({"action":"list"})", "schema is required");
     expect_bad(R"({"schema":"az.jobspec.v1"})", "action is required");
-    expect_bad(R"({"schema":"az.jobspec.v2","action":"list"})", "a different schema id is rejected");
+    expect_bad(R"({"schema":"az.jobspec.v3","action":"list"})", "a different schema id is rejected");
     expect_bad(R"({"schema":1,"action":"list"})", "schema must be a string");
     expect_bad(R"({"schema":"az.jobspec.v1","action":"nope"})", "unknown action is rejected");
 }

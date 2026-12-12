@@ -18,6 +18,8 @@
 #include <string_view>
 #include <vector>
 
+#include "actions.h"
+
 #include "az/codepage.h"
 #include "az/engine.h"
 #include "az/exit_map.h"
@@ -695,6 +697,12 @@ auto task::run(const JobSpec &job, const Hooks &hooks, Report &report) -> Result
         break;
     case AzAction::Benchmark:
         result = run_benchmark(job, hooks, report.exit);
+        break;
+    case AzAction::Convert:
+        result = task::detail::convert(job, hooks, report.exit);
+        break;
+    case AzAction::Merge:
+        result = task::detail::merge(job, hooks, report.exit);
         break;
     default:
         report.exit = AzExit::CommandLine;

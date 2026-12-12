@@ -82,6 +82,8 @@ add_library(az_core STATIC
         src/core/pipeline/compress_pipeline.cpp
         src/core/update/update.cpp
         src/core/task/runner.cpp
+        src/core/task/convert.cpp
+        src/core/task/merge.cpp
         src/core/extract/extract.cpp
         src/core/interact/interact.cpp
         src/core/tools/benchmark.cpp
@@ -340,6 +342,11 @@ if (AZ_BUILD_TESTS)
     target_link_libraries(utest_fs PRIVATE az_core)
     target_compile_definitions(utest_fs PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
     add_test(NAME utest_fs COMMAND utest_fs)
+
+    add_executable(utest_convert tests/utest_convert.cpp)
+    target_link_libraries(utest_convert PRIVATE az_core)
+    target_compile_definitions(utest_convert PRIVATE AZ_INTEROP_DIR="${CMAKE_BINARY_DIR}/interop")
+    add_test(NAME utest_convert COMMAND utest_convert)
 
     add_executable(utest_pathsafe tests/utest_pathsafe.cpp)
     target_link_libraries(utest_pathsafe PRIVATE az_core)

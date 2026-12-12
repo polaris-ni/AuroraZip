@@ -1,6 +1,6 @@
 /// @file src/cli/spec.cpp
-/// @brief aurorazip declaration table: 12 actions, the frozen short-name map and the
-///        option vocabulary from SPEC.md table 6-1/6-2 (TASK.md T4.1).
+/// @brief aurorazip declaration table: 13 actions (v2 adds convert/merge), the frozen
+///        short-name map and the option vocabulary from SPEC.md table 6-1/6-2 (TASK.md T4.1).
 ///
 /// The table is a single static object so `au::cli::parse` can borrow it. Short-name
 /// collisions are already resolved by SPEC.md V1.4: `-l`/`-d` are actions, level is
@@ -92,6 +92,7 @@ auto int_option(const char *long_name, char short_name, int low, int high, const
 auto action_names() noexcept -> const std::vector<std::string_view> & {
     static const std::vector<std::string_view> kNames = {
         "add", "update", "sync", "delete", "extract", "extract-flat", "list", "test", "benchmark", "checksum", "info",
+        "convert", "merge",
     };
     return kNames;
 }
@@ -118,6 +119,8 @@ auto command_spec() noexcept -> const CommandSpec & {
             action_option("benchmark", 'b', "compression and extraction benchmark"),
             action_option("checksum", 'c', "compute file checksums"),
             action_option("info", 'i', "print archive metadata"),
+            action_option("convert", '\0', "re-pack one archive into another format"),
+            action_option("merge", '\0', "join split volumes (optionally re-split with --volume)"),
         };
 
         {

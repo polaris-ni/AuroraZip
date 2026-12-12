@@ -677,6 +677,18 @@ struct PreviewState {
 };
 
 /// @brief Application root state (codespec/specification/03 §3).
+/// @brief Convert/merge tool dialog (T9.2, JobSpec v2).
+struct ToolsState {
+  au::Dialog *dialog = nullptr;
+  au::State<int> mode{0};  ///< 0 = convert, 1 = merge
+  au::State<std::string> source{std::string{}};
+  au::State<std::string> output{std::string{}};
+  au::State<int> format{0};  ///< WizardFormat index for convert
+  au::State<std::string> volume{std::string{}};
+  au::State<std::string> password{std::string{}};
+  au::State<std::string> error{std::string{}};
+};
+
 struct AppState {
   /// @brief 匿名使用统计 JSONL 落盘路径（T7.4；`advanced.telemetry` 开启时才写入）。
   std::filesystem::path diag_usage_log;
@@ -744,6 +756,8 @@ struct AppState {
   ErrorReportState report;
   /// @brief 设置中心（T5.9）。
   SettingsState settings_ui;
+  /// @brief 转换 / 合并工具（T9.2）。
+  ToolsState tools;
   /// @brief 解压前的风险条目确认层（T2.5，FR-SEC-08）。
   RiskyGateState risky;
   /// @brief 已加载的用户设置；UI 控件的持久化副本。
@@ -1079,6 +1093,12 @@ void begin_extract(AppState &state, az::JobSpec job);
 /// @brief Show the settings dialog with freshly loaded control states.
 /// @param state Root state.
 void open_settings(AppState &state);
+
+/// @brief Open the convert/merge dialog in the requested mode (0 = convert, 1 = merge).
+void open_tools(AppState &state, int mode);
+
+/// @brief Build the convert/merge dialog content from `state.tools`.
+[[nodiscard]] auto build_tools_dialog(AppState &state) -> au::Node;
 
 /// @brief Rebuild open dialogs next tick after a language change.
 /// @param state Root state.
@@ -2604,12 +2624,16 @@ void open_compress_wizard(AppState &state, std::vector<std::string> inputs) {
   auto settings_button = icon_button("settings", az::msg::ui::toolbar::settings(), [&state] {
     open_settings(state);
   });
+  auto tools_button = icon_button("archive", az::msg::ui::toolbar::tools(), [&state] {
+    open_tools(state, 0);
+  });
 
   auto bar = bar_node({std::move(extract), std::move(add),
                        au::Show(state.show_tool_test, std::move(test)),
                        au::Show(state.show_tool_test, std::move(remove)),
                        flexible_gap(), au::Node{search},
-                       std::move(tasks_button), std::move(settings_button)},
+                       std::move(tasks_button), std::move(tools_button),
+                       std::move(settings_button)},
                       48.0F, 12.0F, 8.0F);
   return bar;
 }
@@ -6157,6 +6181,258 @@ auto build_settings(AppState &state) -> au::Node {
   return au::Node{std::move(panel)};
 }
 
+/// @brief Convert/merge dialog content (T9.2, UI follows the settings dialog shell).
+[[nodiscard]] auto build_tools_dialog(AppState &state) -> au::Node {
+  auto &tools = state.tools;
+  const bool convert = tools.mode.get() == 0;
+
+  auto title = au::Text(
+      au::TextProps().set_content(az::msg::ui::tools::title()).set_font_size(16.0F));
+  auto close_button = text_button(az::msg::ui::common::cancel());
+  close_button.set_on_click([&state] {
+    if (auto *dialog = state.tools.dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+
+  auto mode = au::SegmentedControl(
+      std::vector<std::string>{tr_text(az::msg::ui::tools::mode_convert()),
+                               tr_text(az::msg::ui::tools::mode_merge())},
+      tools.mode.get());
+  mode.set_corner_radius(8.0F);
+  mode.set_modifier(au::Modifier{}.width(512.0F).height(30.0F));
+  mode.set_on_change([&state](int index) {
+    state.tools.mode.set(index);
+    if (auto *dialog = state.tools.dialog; dialog != nullptr) {
+      dialog->set_content(build_tools_dialog(state));
+    }
+  });
+
+  auto source_input = au::TextInput(au::TextInputProps()
+                                        .set_value(tools.source)
+                                        .set_font_size(13.0F)
+                                        .set_corner_radius(8.0F));
+  source_input.set_modifier(au::Modifier{}.expand().height(32.0F));
+  source_input.set_on_changed(
+      [&tools](const std::string &text) { tools.source.set(text); });
+  auto source_browse = text_button(az::msg::ui::common::browse());
+  source_browse.set_on_click([&state] {
+    auto &tools = state.tools;
+    au::file_dialog::Options options;
+    options.title = tr_text(az::msg::ui::tools::dialog_source_title());
+    auto picked = au::file_dialog::open_file(options);
+    if (!picked || picked.value().empty()) {
+      return;
+    }
+    const std::string source = picked.value().front();
+    tools.source.set(source);
+    if (tools.output.get().empty()) {
+      if (tools.mode.get() == 0) {
+        tools.output.set(with_format_extension(source, tools.format.get()));
+      } else {
+        tools.output.set(source + ".merged");
+      }
+    }
+  });
+  auto source_row =
+      au::Row({au::Node{std::move(source_input)}, au::Node{std::move(source_browse)}});
+  source_row.set_gap(8.0F);
+  source_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  auto source_label = convert ? az::msg::ui::tools::field_source()
+                              : az::msg::ui::tools::field_first_volume();
+  auto source_field = au::FormField(
+      wizard_row(source_label, au::Node{std::move(source_row)}),
+      [&tools] { return tools.source.get(); },
+      au::Validator{[](const std::string &value) {
+        return value.empty() ? std::string{"source is required"} : std::string{};
+      }});
+
+  auto output_input = au::TextInput(au::TextInputProps()
+                                        .set_value(tools.output)
+                                        .set_font_size(13.0F)
+                                        .set_corner_radius(8.0F));
+  output_input.set_modifier(au::Modifier{}.expand().height(32.0F));
+  output_input.set_on_changed(
+      [&tools](const std::string &text) { tools.output.set(text); });
+  auto output_browse = text_button(az::msg::ui::common::browse());
+  output_browse.set_on_click([&state] {
+    auto &tools = state.tools;
+    au::file_dialog::Options options;
+    options.title = tr_text(az::msg::ui::wizard::dialog_output_title());
+    options.suggested_name =
+        std::filesystem::path{tools.output.get()}.filename().string();
+    auto picked = au::file_dialog::save_file(options);
+    if (picked && !picked.value().empty()) {
+      tools.output.set(picked.value());
+    }
+  });
+  auto output_row =
+      au::Row({au::Node{std::move(output_input)}, au::Node{std::move(output_browse)}});
+  output_row.set_gap(8.0F);
+  output_row.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  auto output_field = au::FormField(
+      wizard_row(az::msg::ui::wizard::field_output(), au::Node{std::move(output_row)}),
+      [&tools] { return tools.output.get(); },
+      au::Validator{[](const std::string &value) {
+        return value.empty() ? std::string{"output is required"} : std::string{};
+      }});
+
+  auto format = au::SegmentedControl(
+      std::vector<std::string>{tr_text(az::msg::ui::settings::format_zip()),
+                               tr_text(az::msg::ui::settings::format_7z()),
+                               tr_text(az::msg::ui::settings::format_tar())},
+      tools.format.get());
+  format.set_corner_radius(8.0F);
+  format.set_modifier(au::Modifier{}.width(512.0F).height(30.0F));
+  format.set_on_change([&state](int index) {
+    auto &tools = state.tools;
+    tools.format.set(index);
+    if (!tools.output.get().empty()) {
+      tools.output.set(with_format_extension(tools.output.get(), index));
+    }
+    if (auto *dialog = tools.dialog; dialog != nullptr) {
+      dialog->set_content(build_tools_dialog(state));
+    }
+  });
+
+  auto volume_input = au::TextInput(au::TextInputProps()
+                                        .set_value(tools.volume)
+                                        .set_font_size(13.0F)
+                                        .set_corner_radius(8.0F));
+  volume_input.set_placeholder(tr_text(az::msg::ui::wizard::placeholder_volume()));
+  volume_input.set_modifier(au::Modifier{}.expand().height(32.0F));
+  volume_input.set_on_changed(
+      [&tools](const std::string &text) { tools.volume.set(text); });
+
+  auto password_input = au::TextInput(au::TextInputProps()
+                                          .set_value(tools.password)
+                                          .set_obscure_text(true)
+                                          .set_font_size(13.0F)
+                                          .set_corner_radius(8.0F));
+  password_input.set_modifier(au::Modifier{}.expand().height(32.0F));
+  password_input.set_on_changed(
+      [&tools](const std::string &text) { tools.password.set(text); });
+
+  auto error = au::Text(au::TextProps().set_font_size(11.0F));
+  error.set_content(au::computed(
+      [&tools] { return au::LocalizedString{tools.error.get()}; }));
+
+  auto cancel = text_button(az::msg::ui::common::cancel());
+  cancel.set_on_click([&state] {
+    if (auto *dialog = state.tools.dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+  auto start = text_button(az::msg::ui::common::start());
+  start.set_on_click([&state] {
+    auto &tools = state.tools;
+    const bool convert = tools.mode.get() == 0;
+    const std::string source = tools.source.get();
+    std::string output = tools.output.get();
+    if (source.empty()) {
+      tools.error.set(tr_text(az::msg::ui::tools::source_required()));
+      return;
+    }
+    if (output.empty()) {
+      tools.error.set(tr_text(az::msg::ui::tools::output_required()));
+      return;
+    }
+    if (convert) {
+      output = with_format_extension(output, tools.format.get());
+      tools.output.set(output);
+    }
+    std::error_code ec;
+    const auto source_path =
+        std::filesystem::absolute(std::filesystem::path{source}, ec).lexically_normal();
+    ec.clear();
+    const auto output_path =
+        std::filesystem::absolute(std::filesystem::path{output}, ec).lexically_normal();
+    if (!ec && source_path == output_path) {
+      tools.error.set(tr_text(az::msg::ui::tools::same_path()));
+      return;
+    }
+
+    az::JobSpec job;
+    job.action = convert ? az::AzAction::Convert : az::AzAction::Merge;
+    job.archive = output;
+    job.inputs = {source};
+    job.quiet = true;
+    if (convert) {
+      job.format = tools.format.get() == 1 ? "7z"
+                   : tools.format.get() == 2 ? "tar"
+                                             : "zip";
+    }
+    job.volume = tools.volume.get();
+    const std::string password = tools.password.get();
+    if (!password.empty()) {
+      job.password = std::make_shared<az::SecureBuffer>(password);
+    }
+    tools.error.set(std::string{});
+    submit(job, state);
+    tools.password.set(std::string{});
+    if (auto *dialog = tools.dialog; dialog != nullptr) {
+      dialog->close();
+    }
+  });
+
+  std::vector<au::Node> fields;
+  fields.emplace_back(std::move(source_field));
+  fields.emplace_back(std::move(output_field));
+  if (convert) {
+    fields.emplace_back(wizard_row(az::msg::ui::wizard::field_format(),
+                                   au::Node{std::move(format)}));
+  }
+  fields.emplace_back(wizard_row(az::msg::ui::wizard::field_volume(),
+                                 au::Node{std::move(volume_input)}));
+  fields.emplace_back(wizard_row(az::msg::ui::wizard::field_password(),
+                                 au::Node{std::move(password_input)}));
+  fields.emplace_back(au::Node{std::move(error)});
+
+  auto buttons = au::Row({au::Node{au::Spacer()}, au::Node{std::move(cancel)},
+                          au::Node{std::move(start)}});
+  buttons.set_gap(8.0F);
+  buttons.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  buttons.set_modifier(au::Modifier{}.height(32.0F));
+
+  auto heading = au::Row({au::Node{std::move(title)}, au::Node{au::Spacer()},
+                          au::Node{std::move(close_button)}});
+  heading.set_cross_axis_alignment(au::CrossAxisAlignment::Center);
+  heading.set_modifier(au::Modifier{}.height(28.0F));
+  std::vector<au::Node> content;
+  content.emplace_back(std::move(heading));
+  content.emplace_back(std::move(mode));
+  for (auto &field : fields) {
+    content.emplace_back(std::move(field));
+  }
+  content.emplace_back(std::move(buttons));
+  auto column = au::Column(std::move(content));
+  column.set_gap(12.0F);
+  column.set_main_axis_size(au::MainAxisSize::Min);
+  column.set_cross_axis_alignment(au::CrossAxisAlignment::Stretch);
+  // 内容根必须显式给高：Dialog 会把 Min 轴撑到整窗，标题会被顶到中部。
+  column.set_modifier(au::Modifier{}
+                          .width(560.0F)
+                          .height(convert ? 424.0F : 372.0F)
+                          .padding(au::EdgeInsets{.left = 24.0F,
+                                                  .top = 20.0F,
+                                                  .right = 24.0F,
+                                                  .bottom = 18.0F}));
+  ThemedPanel panel(au::Node{std::move(column)}, ThemedPanel::Role::Surface, 14.0F);
+  return au::Node{std::move(panel)};
+}
+
+/// @brief Open the convert/merge dialog in the requested mode.
+void open_tools(AppState &state, int mode) {
+  auto *dialog = state.tools.dialog;
+  if (dialog == nullptr) {
+    return;
+  }
+  state.tools.mode.set(std::clamp(mode, 0, 1));
+  state.tools.error.set(std::string{});
+  dialog->set_content(build_tools_dialog(state));
+  dialog->show();
+}
+
 /// @brief Rebuild every open dialog so `std::string`-only controls pick the new locale.
 void refresh_localized_dialogs(AppState &state) {
   auto &ui = state.settings_ui;
@@ -6177,6 +6453,9 @@ void refresh_localized_dialogs(AppState &state) {
   }
   if (auto *dialog = state.risky.dialog; dialog != nullptr && dialog->is_open()) {
     dialog->set_content(build_risky_gate(state));
+  }
+  if (auto *dialog = state.tools.dialog; dialog != nullptr && dialog->is_open()) {
+    dialog->set_content(build_tools_dialog(state));
   }
 }
 
@@ -6333,6 +6612,11 @@ void refresh_prompts(AppState &state) {
   state.risky.dialog = risky_dialog.get();
   risky_dialog->set_content(au::Node{au::Text(std::string{})});
   (void)host->add_overlay(au::Node{risky_dialog});
+  auto tools_dialog =
+      std::make_shared<au::Dialog>(au::Node{au::Text(std::string{})});
+  state.tools.dialog = tools_dialog.get();
+  tools_dialog->set_content(build_tools_dialog(state));
+  (void)host->add_overlay(au::Node{tools_dialog});
   au::NotificationCenter::set_on_notification_activated(
       [&state](std::string tag) {
         constexpr const char *prefix = "aztask/";
@@ -6364,6 +6648,15 @@ void refresh_prompts(AppState &state) {
       state.wizard.step.set(std::clamp(step, 0, 3));
     }
     state.wizard.dialog->show();
+  }
+  if (std::getenv("AURORAZIP_GUI_TOOLS_OPEN") != nullptr) {
+    // 手工验收入口：AURORAZIP_GUI_TOOLS_OPEN=0/1 直接打开转换/合并对话框。
+    if (const char *raw = std::getenv("AURORAZIP_GUI_TOOLS_MODE");
+        raw != nullptr) {
+      open_tools(state, std::atoi(raw));
+    } else {
+      open_tools(state, 0);
+    }
   }
   return au::Node{host};
 }

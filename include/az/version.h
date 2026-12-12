@@ -16,6 +16,9 @@ inline constexpr const char *kCliCommand = "aurorazip";
 /// @brief JobSpec wire schema id (versioned contract, azapi §3.2).
 inline constexpr const char *kJobspecSchema = "az.jobspec.v1";
 
+/// @brief JobSpec v2 adds the `convert` and `merge` actions; keys are unchanged.
+inline constexpr const char *kJobspecSchemaV2 = "az.jobspec.v2";
+
 /// @brief Build version string.
 /// @return Dotted version (falls back to the project default when not injected).
 [[nodiscard]] auto version_string() -> std::string;

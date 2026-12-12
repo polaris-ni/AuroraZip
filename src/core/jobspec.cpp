@@ -9,10 +9,12 @@
 #include "az/jobspec.h"
 
 #include "az/format/format.h"
+#include "az/io/path.h"
 #include "az/version.h"
 
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -508,6 +510,21 @@ auto find_mode(const T (&rows)[N], const std::string &name) -> std::optional<dec
     return std::nullopt;
 }
 
+/// @brief Compare two user paths after making both absolute and lexically normal.
+auto same_path(const std::string &left, const std::string &right) -> bool {
+    std::error_code ec;
+    const auto a = std::filesystem::absolute(io::to_path(left), ec).lexically_normal();
+    if (ec) {
+        return left == right;
+    }
+    ec.clear();
+    const auto b = std::filesystem::absolute(io::to_path(right), ec).lexically_normal();
+    if (ec) {
+        return left == right;
+    }
+    return a == b;
+}
+
 }  // namespace
 
 auto JobSpec::action_name(AzAction action) noexcept -> const char * {
@@ -534,6 +551,10 @@ auto JobSpec::action_name(AzAction action) noexcept -> const char * {
         return "checksum";
     case AzAction::Info:
         return "info";
+    case AzAction::Convert:
+        return "convert";
+    case AzAction::Merge:
+        return "merge";
     }
     return "add";
 }
@@ -554,6 +575,8 @@ auto JobSpec::action_from_name(const std::string &name, AzAction &out) noexcept 
         {"benchmark", AzAction::Benchmark},
         {"checksum", AzAction::Checksum},
         {"info", AzAction::Info},
+        {"convert", AzAction::Convert},
+        {"merge", AzAction::Merge},
     };
     for (const auto &row : kActions) {
         if (name == row.name) {
@@ -597,7 +620,8 @@ auto JobSpec::extract_mode_name() const noexcept -> const char * {
 auto JobSpec::to_json() const -> std::string {
     std::string out = "{";
     bool first = true;
-    append_str(out, first, "schema", kJobspecSchema);
+    const bool v2 = action == AzAction::Convert || action == AzAction::Merge;
+    append_str(out, first, "schema", v2 ? kJobspecSchemaV2 : kJobspecSchema);
     append_str(out, first, "action", action_name(action));
     append_str(out, first, "archive", archive);
     append_str_array(out, first, "inputs", inputs);
@@ -657,6 +681,46 @@ auto JobSpec::validate() const -> Result<void> {
         inputs.empty() && !use_stdin) {
         return Result<void>::failure(
             make_error(AzErrorCode::JobspecInvalid, "no input paths given", "add paths, a wildcard, or @listfile"));
+    }
+    if (action == AzAction::Convert) {
+        if (inputs.size() != 1) {
+            return Result<void>::failure(make_error(AzErrorCode::JobspecInvalid,
+                                                    "convert needs exactly one source archive",
+                                                    "pass the source after the output path"));
+        }
+        if (same_path(archive, inputs.front())) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "convert source and target are the same file"));
+        }
+        format::Format target = format::Format::Unknown;
+        if (!format.empty()) {
+            if (!format::from_slug(format, target)) {
+                return Result<void>::failure(make_error(AzErrorCode::CliOptionInvalid,
+                                                        "unknown archive format \"" + format + "\""));
+            }
+        } else {
+            target = format::probe({}, archive);
+        }
+        if (target == format::Format::Unknown) {
+            return Result<void>::failure(make_error(AzErrorCode::FormatUnsupported,
+                                                    "cannot infer the target format from \"" + archive + "\"",
+                                                    "pass --format or use a known archive extension"));
+        }
+        if (auto creatable = format::ensure_creatable(format::slug(target)); !creatable) {
+            return creatable;
+        }
+    }
+    if (action == AzAction::Merge) {
+        if (inputs.empty()) {
+            return Result<void>::failure(
+                make_error(AzErrorCode::JobspecInvalid, "merge needs at least one volume entry point"));
+        }
+        for (const std::string &input : inputs) {
+            if (same_path(archive, input)) {
+                return Result<void>::failure(
+                    make_error(AzErrorCode::JobspecInvalid, "merge output must not overwrite an input volume"));
+            }
+        }
     }
 
     if (!preset.empty() && preset != "fast" && preset != "normal" && preset != "max") {
@@ -778,9 +842,10 @@ auto jobspec_from_json(const std::string &text) -> Result<JobSpec> {
             make_error(AzErrorCode::JobspecInvalid, "missing required key \"schema\"",
                        "emit az.jobspec.v1 from JobSpec::to_json()"));
     }
-    if (schema->text != kJobspecSchema) {
+    if (schema->text != kJobspecSchema && schema->text != kJobspecSchemaV2) {
         return Result<JobSpec>::failure(
-            make_error(AzErrorCode::JobspecInvalid, "schema mismatch: expected " + std::string{kJobspecSchema},
+            make_error(AzErrorCode::JobspecInvalid, "schema mismatch: expected " + std::string{kJobspecSchema} + " or " +
+                                                        std::string{kJobspecSchemaV2},
                        "rebuild the producer against the current engine"));
     }
     const FlatObject::Value *action = obj.find("action");

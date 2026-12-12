@@ -32,6 +32,8 @@ enum class AzAction : int {
     Benchmark,    ///< -b / --benchmark
     Checksum,     ///< -c / --checksum
     Info,         ///< -i / --info
+    Convert,      ///< --convert (v2): re-pack one source archive into another format
+    Merge,        ///< --merge (v2): join split volumes, optionally re-split
 };
 
 /// @brief Existing-entry conflict policy (FR-EXT-03).

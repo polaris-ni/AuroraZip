@@ -11,6 +11,17 @@
     "ui.toolbar.tasks": "Task center",
     "ui.toolbar.settings": "Settings",
 
+    "ui.toolbar.tools": "Tools",
+    "ui.tools.title": "Convert or merge",
+    "ui.tools.mode_convert": "Convert",
+    "ui.tools.mode_merge": "Merge",
+    "ui.tools.field_source": "Source",
+    "ui.tools.field_first_volume": "Volume 1",
+    "ui.tools.dialog_source_title": "Choose source archive",
+    "ui.tools.source_required": "choose a source archive",
+    "ui.tools.output_required": "choose an output file",
+    "ui.tools.same_path": "source and output must differ",
+
     "ui.nav.recent": "RECENT",
     "ui.nav.this_pc": "THIS PC",
     "ui.nav.favorites": "FAVORITES",

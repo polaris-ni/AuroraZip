@@ -50,7 +50,7 @@ void test_table_validates() {
     expect(&az::cli::command_spec() == &az::cli::command_spec(), "the table keeps static storage");
 }
 
-void test_twelve_actions() {
+void test_fourteen_actions() {
     const auto &spec = az::cli::command_spec();
     int actions = 0;
     for (const auto &option : spec.options) {
@@ -58,13 +58,13 @@ void test_twelve_actions() {
             ++actions;
         }
     }
-    expect(actions == 11, "eleven action flags sit in the Actions group");
-    expect(az::cli::action_names().size() == 11, "the action name table has eleven entries");
+    expect(actions == 13, "thirteen action flags sit in the Actions group");
+    expect(az::cli::action_names().size() == 13, "the action name table has thirteen entries");
 
     const auto help = find_option(spec, "help");
     expect(help != nullptr && help->short_name == '?', "-? is the help short name");
     expect(help != nullptr && help->early_view == aurora::cli::EarlyView::Help, "help is an early view");
-    expect(actions + (help != nullptr ? 1 : 0) == 12, "the table carries twelve actions incl. help");
+    expect(actions + (help != nullptr ? 1 : 0) == 14, "the table carries fourteen actions incl. help");
 
     for (const auto &name : az::cli::action_names()) {
         const auto action = find_option(spec, name);
@@ -72,7 +72,7 @@ void test_twelve_actions() {
         if (action != nullptr) {
             expect(action->kind == aurora::cli::ValueKind::Bool, "actions are boolean flags");
             expect(action->conflicts_with.size() == az::cli::action_names().size() - 1,
-                   "every action conflicts with the other ten");
+                   "every action conflicts with the other twelve");
             expect(action->long_name == name, "the long name matches the action table");
         }
     }
@@ -340,7 +340,7 @@ void test_environment_options() {
 /// @return Number of failed assertions.
 auto main() -> int {
     test_table_validates();
-    test_twelve_actions();
+    test_fourteen_actions();
     test_frozen_short_names();
     test_option_vocabulary();
     test_positionals();

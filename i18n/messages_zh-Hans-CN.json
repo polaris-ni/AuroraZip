@@ -11,6 +11,17 @@
     "ui.toolbar.tasks": "任务中心",
     "ui.toolbar.settings": "设置",
 
+    "ui.toolbar.tools": "工具",
+    "ui.tools.title": "转换或合并",
+    "ui.tools.mode_convert": "转换",
+    "ui.tools.mode_merge": "合并",
+    "ui.tools.field_source": "源档案",
+    "ui.tools.field_first_volume": "第一个分卷",
+    "ui.tools.dialog_source_title": "选择源档案",
+    "ui.tools.source_required": "请选择源档案",
+    "ui.tools.output_required": "请选择输出文件",
+    "ui.tools.same_path": "源档案与输出文件不能相同",
+
     "ui.nav.recent": "最近打开",
     "ui.nav.this_pc": "此电脑",
     "ui.nav.favorites": "收藏",
